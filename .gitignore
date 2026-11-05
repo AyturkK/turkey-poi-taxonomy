@@ -1,0 +1,40 @@
+
+# Python virtual environment
+.venv/
+
+# Python cache and compiled files
+__pycache__/
+*.py[cod]
+
+# Test and tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Local IDE settings
+.vscode/
+
+# Python package build metadata
+*.egg-info/
+
+# Frontend dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# Downloaded model weights (keep model metadata and folder structure in Git)
+resources/models/**/*.safetensors
+resources/models/**/*.bin
+resources/models/**/*.pt
+resources/models/**/*.pth
+resources/models/**/*.onnx
+resources/models/**/*.gguf
+resources/models/**/*.h5
+
+# Personal
+_scratch/

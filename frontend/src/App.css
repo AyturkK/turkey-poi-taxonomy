@@ -1,0 +1,223 @@
+#root {
+  min-height: 100vh;
+}
+
+.app-shell {
+  width: min(1120px, calc(100% - 64px));
+  min-height: 100vh;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  height: 88px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #dfe5da;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: 'Segoe UI', Arial, sans-serif;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -1.2px;
+}
+
+.brand-mark {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: #f8f8f2;
+  background: #1d5549;
+  font-size: 16px;
+  letter-spacing: 0;
+}
+
+.project-label,
+.eyebrow {
+  color: #73847a;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.3px;
+}
+
+.hero {
+  max-width: 760px;
+  padding: 104px 0 82px;
+}
+
+.eyebrow {
+  margin: 0 0 22px;
+  color: #497e65;
+}
+
+h1,
+h2,
+p {
+  margin-top: 0;
+}
+
+h1 {
+  max-width: 700px;
+  margin-bottom: 20px;
+  font-family: 'Segoe UI', Arial, sans-serif;
+  font-size: clamp(42px, 7vw, 76px);
+  font-weight: 600;
+  letter-spacing: -4.5px;
+  line-height: 1.04;
+}
+
+.intro {
+  max-width: 620px;
+  margin-bottom: 30px;
+  color: #687a70;
+  font-size: 17px;
+  line-height: 1.7;
+}
+
+.connection-card {
+  width: fit-content;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  border: 1px solid #dce4da;
+  border-radius: 8px;
+  background: #fbfcf8;
+  color: #64766c;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.connection-card--connected {
+  color: #246a4c;
+}
+
+.connection-card--unavailable {
+  color: #a04e3f;
+}
+
+.status-indicator {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d7a64a;
+}
+
+.connection-card--connected .status-indicator {
+  background: #45a878;
+}
+
+.connection-card--unavailable .status-indicator {
+  background: #c96b57;
+}
+
+.workflow {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-top: 1px solid #dfe5da;
+  border-bottom: 1px solid #dfe5da;
+}
+
+.workflow-step {
+  min-height: 190px;
+  padding: 28px 28px 26px 0;
+}
+
+.workflow-step + .workflow-step {
+  padding-left: 28px;
+  border-left: 1px solid #dfe5da;
+}
+
+.step-number {
+  display: block;
+  margin-bottom: 22px;
+  color: #6e9a7f;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+
+.workflow-step h2 {
+  margin-bottom: 9px;
+  font-family: 'Segoe UI', Arial, sans-serif;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+}
+
+.workflow-step p {
+  max-width: 260px;
+  margin-bottom: 0;
+  color: #718077;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.footer {
+  margin-top: auto;
+  min-height: 74px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #859188;
+  font-size: 12px;
+}
+
+@media (max-width: 700px) {
+  .app-shell {
+    width: min(100% - 40px, 560px);
+  }
+
+  .topbar {
+    height: 72px;
+  }
+
+  .project-label {
+    font-size: 9px;
+  }
+
+  .hero {
+    padding: 76px 0 58px;
+  }
+
+  h1 {
+    letter-spacing: -2.5px;
+  }
+
+  .intro {
+    font-size: 15px;
+  }
+
+  .workflow {
+    grid-template-columns: 1fr;
+  }
+
+  .workflow-step,
+  .workflow-step + .workflow-step {
+    min-height: auto;
+    padding: 22px 0;
+    border-left: 0;
+  }
+
+  .workflow-step + .workflow-step {
+    border-top: 1px solid #dfe5da;
+  }
+
+  .step-number {
+    margin-bottom: 11px;
+  }
+
+  .footer {
+    gap: 12px;
+    font-size: 10px;
+  }
+}
