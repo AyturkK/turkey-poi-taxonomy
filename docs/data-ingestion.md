@@ -3,6 +3,11 @@
 **Status:** design note; the source adapters are prototypes and this is not an
 approved experiment protocol.
 
+**Current scope:** per the project decision on 2026-11-07, detailed license
+review is deferred and is not a blocker for research prototyping. Source license
+and attribution information remains recorded for later review before any
+redistribution or deployment decision.
+
 ## Purpose
 
 Convert source-specific POI files into a consistent internal representation
@@ -106,7 +111,8 @@ for non-commercial use with HGM attribution. HGM also explicitly says the
 boundaries are indicative, derived from different sources, and that neither the
 map nor data derived from it is official. This makes it a documented research
 check, not legal ground truth. Its use conditions also need revisiting before
-any commercial deployment or redistribution. Record the exact downloaded file,
+any commercial deployment or redistribution; that review is deferred under the
+current project scope. Record the exact downloaded file,
 date, checksum, CRS, country-layer selection, and point-in-polygon rule.
 
 ## Reader implementation status

@@ -197,9 +197,9 @@ class AnythingPOITurkeyAdapter:
             with ZipFile(self.path) as archive:
                 members = self._select_members(archive, partitions)
 
-                for partition_index, member in enumerate(members):
+                for member in members:
                     partition = PurePosixPath(member.filename).stem
-                    rng = Random(seed + partition_index)
+                    rng = Random(f"{seed}:{partition}")
                     reservoir: list[POI] = []
 
                     with archive.open(member) as member_file:

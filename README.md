@@ -4,7 +4,9 @@ Türkiye'deki POI verilerinden açıklanabilir ve hiyerarşik mekân taksonomisi
 üretmeye yönelik bitirme çalışması prototipi.
 
 Veri kaynakları ve alım sınırları için [tasarım notuna](docs/data-ingestion.md)
-bakın. Mevcut kaynak adaptörleri ve çıkarıcılar deney amaçlı prototiplerdir.
+bakın. Araştırma problemi ve deney tasarımı için
+[araştırma tasarımına](docs/research-design.md) bakın. Mevcut kaynak adaptörleri
+ve çıkarıcılar deney amaçlı prototiplerdir.
 
 ## Gereksinimler
 
