@@ -35,7 +35,9 @@ def load_pois_from_csv(file_path: str | Path) -> list[POI]:
                 POI(
                     id=poi_id,
                     name=name,
-                    source_category=category,
+                    source_categories=(
+                        {"source_category": (category,)} if category else {}
+                    ),
                 )
             )
 

@@ -8,7 +8,7 @@ from sentence_transformers import SentenceTransformer
 from sklearn.cluster import DBSCAN
 from sklearn.metrics.pairwise import cosine_distances
 
-import core.paths
+from poi_classifier.paths import MODELS_DIR
 from poi_classifier.concept_extraction.name_only import _normalize_name
 from poi_classifier.models import POI, Concept
 
@@ -63,7 +63,7 @@ class EmbeddingExtractor:
             print(f"group_key: {group_key}\ngroup_name: {group_name}")
             print(groups[group_key])
         
-        model = SentenceTransformer(str(core.paths.MODELS_DIR / self.model_name))
+        model = SentenceTransformer(str(MODELS_DIR / self.model_name))
         embeddings = model.encode(
             [f"query: {name}" for name in names],
             batch_size=64,

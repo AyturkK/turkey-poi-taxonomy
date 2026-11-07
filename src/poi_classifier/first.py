@@ -1,10 +1,19 @@
+"""Small, reproducible AnythingPOI sampling example."""
+
 from poi_classifier.data.anythingpoi_turkey import AnythingPOITurkeyAdapter
+from poi_classifier.paths import DATA_DIR
+
+
+def main() -> None:
+    archive_path = DATA_DIR / "raw" / "anythingpoi_turkey_v0.1.zip"
+    adapter = AnythingPOITurkeyAdapter(archive_path)
+    samples = adapter.sample_per_partition(sample_size=5, seed=42)
+
+    for partition, pois in samples.items():
+        print(f"{partition}: {len(pois)} POIs")
+        for poi in pois:
+            print(f"  {poi.id}: {poi.name}")
+
 
 if __name__ == "__main__":
-    adapter = AnythingPOITurkeyAdapter(r"D:\Datasets\anythingpoi_turkey_v0.1.zip")
-    pois = adapter.load()
-
-    print(len(pois))
-
-    for poi in pois[40:50]:
-        print(poi)
+    main()

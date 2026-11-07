@@ -36,5 +36,10 @@ resources/models/**/*.onnx
 resources/models/**/*.gguf
 resources/models/**/*.h5
 
+# Local source and derived datasets; keep small fixtures outside these folders
+data/raw/
+data/interim/
+data/processed/
+
 # Personal
 _scratch/

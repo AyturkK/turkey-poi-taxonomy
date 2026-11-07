@@ -3,13 +3,15 @@ from dataclasses import dataclass, field
 
 @dataclass
 class POI:
-    """Farklı kaynaklardan gelen bir mekân kaydının ortak temsili."""
+    """Common representation of poi records from different sources"""
 
     id: str
     name: str | None
     source_ids: dict[str, str] = field(default_factory=dict)
     source_categories: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    attributes: dict[str, str] = field(default_factory=dict)
+    attributes: dict[str, object] = field(default_factory=dict)
+    sources: tuple[str, ...] = ()
+    geometry_wkb: bytes | None = None
 
 
 @dataclass
