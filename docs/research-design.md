@@ -137,6 +137,42 @@ Bu pilot, tam ölçekli otomatik üretimden önce veri alanlarının gerçekten 
 kavramları desteklediğini ve akademik deney için insan değerlendirmesinin
 kapsamını gösterir.
 
+### Yapılandırılmış alan baseline'ı
+
+İlk kod baseline'ı, seçilmiş yapılandırılmış alanlarda tekrarlanan değerleri
+POI desteği ve kaynak alanıyla birlikte aday terim olarak listeler. Varsayılan
+olarak yalnızca `cuisine` kullanılır; `tier1` ve `tier2` açıkça seçilmedikçe
+aday üretimine girmez. Bu modül kategori hiyerarşisi kurmaz ve adayları doğru
+kabul etmez; farklı alan koşullarını görünür kılmak ve insan incelemesine
+başlangıç listesi vermek içindir.
+
+24 POI'den oluşan, `Food_and_Beverage` bölümünde seed 2026 ile seçilmiş keşif
+örnekleminde `cuisine` değerleri arasında `pub`, `turkish_restaurant`,
+`candy_store`, `smoothie_juice_bar` ve `baseball_stadium` görüldü. Örneklerde
+`tier2` ile anlamı örtüşmeyen kayıtlar da vardı. Bu küçük, dengeli örneklem
+yaygınlık oranı tahmini değildir; yalnızca alanın gürültülü/heterojen olabileceği
+hipotezini ve insan değerlendirmesi ihtiyacını gösterir. Sonraki karşılaştırma,
+aynı POI kimlikleri üzerinde şu koşulları ayırmalıdır:
+
+- yalnızca adlardan çıkarılan ifade adayları,
+- yalnızca `cuisine` gibi yapılandırılmış öznitelik adayları,
+- istenirse kaynak kategori etiketlerinin dahil edildiği etiketli koşul.
+
+Her adayın hangi alandan geldiği ve kaç farklı POI tarafından desteklendiği
+korunur. Bu aday listesinden doğrudan ebeveyn-çocuk ilişkisi türetilmez.
+İlk ad baseline'ı tekrarlanan kesintisiz n-gramları üretir; Türkçe ekleri
+otomatik budamaz, çünkü küçük pilotta bunun anlamsal olarak güvenli olduğu
+gösterilmiş değildir. Sıklık, aday kalitesi yerine geçmez; marka ve yer adları
+da sık tekrar edebilir. Daha gelişmiş bir phrase-mining yöntemi (ör. AutoPhrase)
+ancak uygun dil/veri desteği ve etiketleme maliyeti incelendikten sonra
+karşılaştırmaya eklenmelidir. AutoPhrase'in kaliteyi öğrenmek için pozitif ve
+negatif phrase örnekleri ve bilgi tabanı sinyalleri kullandığı raporlanmıştır.
+
+İlk aynı-örneklem karşılaştırmasının ayarları, 24 POI kimliği ve aday önizlemesi
+[pilot manifestinde](../experiments/pilots/food-and-beverage-seed-2026.json)
+saklanmıştır. Bu çıktı yöntem kalitesi sonucu değil, tekrar çalıştırma ve
+inceleme için başlangıç kaydıdır.
+
 ## Literatür başlangıç noktaları
 
 - HiExpan, tohum taksonomisini alan korpusla iteratif biçimde genişleten görev

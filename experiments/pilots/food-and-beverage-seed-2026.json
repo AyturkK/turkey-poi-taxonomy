@@ -1,0 +1,78 @@
+{
+  "experiment_id": "food-and-beverage-seed-2026",
+  "purpose": "Exploratory comparison of name n-gram and structured-field candidate baselines",
+  "status": "pilot; not representative and not gold-standard labeled",
+  "dataset": {
+    "name": "AnythingPOI Turkey v0.1",
+    "archive": "data/raw/anythingpoi_turkey_v0.1.zip",
+    "sha256": "8693f69d0548f7e3712b68180cade13a2c61526c55ba13832a7dd859d85f0270"
+  },
+  "sampling": {
+    "method": "reservoir sampling per Parquet partition",
+    "seed": 2026,
+    "partition": "Food_and_Beverage",
+    "sample_size": 24,
+    "batch_size": 4096,
+    "poi_ids": [
+      "at_037ade77cb1758f48b96ba4e051edd71",
+      "at_3e03169aafe855b7b2f05a562736b3bb",
+      "at_4709e3ca8cbe57b39482d951603a4bcc",
+      "at_4f4452ce71725c3fb42f86bc59ced9b6",
+      "at_5085af068154507997e25efeee290c57",
+      "at_755f330344c15bce85c164c9f932a604",
+      "at_766008d74ba055aba750ea9cf205dd89",
+      "at_77bec196046f57d6a211f2f8fbf09160",
+      "at_8f1928e64e7e5228b6bc6603d0fe256e",
+      "at_928e65eb33e750ebac0e8275b4e2cd10",
+      "at_9dd542c714cb5e71b9b6ec73d82cef78",
+      "at_9e155fcdf9e65c5aa4ab5c61a0376480",
+      "at_a0c44101aa50530480101f7d5f97d0d0",
+      "at_a3b9a041080b5bd4b2b1b65197f428b3",
+      "at_b1c1053675455769b734ae414e3d77e0",
+      "at_b71280b6690054ba80b3b6a734fef816",
+      "at_bd53aaa706eb52d2b0e0e431f9015719",
+      "at_bec8c69c4c415567b2b701a0547c1f31",
+      "at_bfac891c0ac655049fc3a087d9cd7931",
+      "at_c0893eef8a6652538a5962dcde1c9193",
+      "at_c84269e533de53148a5be3925932af4e",
+      "at_d3b68817dc465190908d039dc6f03854",
+      "at_f732cf44cd215580b02b05cc0f54cf1a",
+      "at_fa54678f3ea95a1380a62c6e93f8a272"
+    ]
+  },
+  "methods": [
+    {
+      "name": "name_ngrams",
+      "parameters": {
+        "min_support": 2,
+        "max_ngram_size": 3,
+        "excluded_tokens": []
+      },
+      "fields": ["name"],
+      "candidate_preview": [
+        {"label": "Pide", "support": 3},
+        {"label": "Cafe", "support": 2},
+        {"label": "Kebap", "support": 2},
+        {"label": "Salonu", "support": 2},
+        {"label": "Çorba", "support": 2}
+      ]
+    },
+    {
+      "name": "structured_field_values",
+      "parameters": {
+        "attribute_fields": ["cuisine"],
+        "category_fields": [],
+        "min_support": 2
+      },
+      "fields": ["attributes.cuisine"],
+      "candidate_preview": [
+        {"label": "restaurant", "support": 3},
+        {"label": "candy_store", "support": 2},
+        {"label": "pub", "support": 2},
+        {"label": "smoothie_juice_bar", "support": 2},
+        {"label": "turkish_restaurant", "support": 2}
+      ]
+    }
+  ],
+  "interpretation": "Candidate frequency is evidence for review, not evidence that a term is a valid category or that a parent-child relation exists."
+}

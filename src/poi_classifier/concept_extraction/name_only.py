@@ -1,22 +1,12 @@
-import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 
 from poi_classifier.models import POI, Concept
+from poi_classifier.text import normalize_label
 
 
 def _normalize_name(name: str) -> str:
-    normalized = unicodedata.normalize("NFKC", name)
-    normalized = normalized.translate(
-        str.maketrans(
-            {
-                "I": "ı",
-                "İ": "i",
-            }
-        )
-    ).casefold()
-
-    return " ".join(normalized.split())
+    return normalize_label(name)
 
 
 class NameOnlyExtractor:

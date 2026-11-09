@@ -23,6 +23,16 @@ class Concept:
     poi_ids: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class TermCandidate:
+    """A candidate term with POI-level evidence from source fields."""
+
+    id: str
+    label: str
+    poi_ids: tuple[str, ...]
+    evidence_fields: tuple[str, ...]
+
+
 @dataclass
 class Relation:
     """İki kavram arasındaki ilişki."""

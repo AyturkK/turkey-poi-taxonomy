@@ -3,8 +3,8 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from hashlib import sha256
 
-from poi_classifier.concept_extraction.name_only import _normalize_name
 from poi_classifier.models import POI, Concept
+from poi_classifier.text import normalize_label
 
 TOKEN_PATTERN = re.compile(r"[^\W_]+", re.UNICODE)
 
@@ -23,7 +23,7 @@ SUFFIXES = (
 
 
 def normalize_token(token: str) -> str:
-    token = _normalize_name(token)
+    token = normalize_label(token)
 
     for suffix in SUFFIXES:
         if token.endswith(suffix) and len(token) - len(suffix) >= 4:
