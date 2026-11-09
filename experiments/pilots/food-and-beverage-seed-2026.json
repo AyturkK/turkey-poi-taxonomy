@@ -1,7 +1,7 @@
 {
   "experiment_id": "food-and-beverage-seed-2026",
-  "purpose": "Exploratory comparison of name n-gram and structured-field candidate baselines",
-  "status": "pilot; not representative and not gold-standard labeled",
+  "purpose": "End-to-end feasibility check and annotation-template preparation",
+  "status": "tiny exploratory pilot; not a method-performance comparison",
   "dataset": {
     "name": "AnythingPOI Turkey v0.1",
     "archive": "data/raw/anythingpoi_turkey_v0.1.zip",
@@ -13,6 +13,7 @@
     "partition": "Food_and_Beverage",
     "sample_size": 24,
     "batch_size": 4096,
+    "columns": ["cuisine"],
     "poi_ids": [
       "at_037ade77cb1758f48b96ba4e051edd71",
       "at_3e03169aafe855b7b2f05a562736b3bb",

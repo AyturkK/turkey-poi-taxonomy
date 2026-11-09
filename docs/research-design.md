@@ -46,6 +46,46 @@ Etiketler hem giriş hem değerlendirme referansı yapılırsa veri sızıntıs�
 döngüsel değerlendirme oluşabilir. Kaynak etiketleri altın standart kabul
 edilmemelidir; kayıt kalitesi ve etiket güvenilirliği ayrıca incelenmelidir.
 
+`cuisine` de otomatik olarak masum bir metin alanı sayılamaz. OpenStreetMap
+belgelemesinde bu etiket, bir yerde servis edilen yemeğin türünü anlatır ve
+restaurant/cafe gibi mekânlara ek bilgi olarak verilir; bazı değerler mekân
+stiline de yaklaşır. Dolayısıyla hedef tür için faydalı ama hedefe yakın bir
+sinyaldir. AnythingPOI içindeki bu alanın hangi kaynaklardan ve hangi
+dönüşümlerle geldiğini henüz doğrulamadık. Ana etiketsiz koşulda kullanmıyoruz;
+hedef uygulamada bu alan varsa etkisini ayrı metadata destekli koşulda ölçüyoruz.
+
+Mevcut 24 POI'lik çalışma, ad alanı ile `cuisine` alanını karşı karşıya
+koyduğu için **özellik kaynağı keşfi** gösterir; çıkarım algoritmalarını adil
+biçimde kıyaslamaz. İleride iki etkiyi ayrı deneylerle ölçmeliyiz:
+
+- **Algoritma karşılaştırması:** aynı sabit metin ve POI kümesi üzerinde farklı
+  aday çıkarım yöntemleri.
+- **Özellik ablation'ı:** aynı yöntem ve aynı POI kümesi üzerinde adlar ile
+  adlar + `cuisine` koşulları.
+
+## Örneklem ve değerlendirme boyutu
+
+24 kayıt; adaptörün, örneklemenin, çıktı biçiminin ve değerlendirme yönergesinin
+çalıştığını görmek için yeterlidir. Yöntem performansını temsil etmek için
+yeterli değildir: yalnızca bir veri bölümündendir, nadir türleri yakalama
+olasılığı düşüktür ve `min_support=2` eşiği bu örnekte yalnızca iki kaydın aynı
+ifadeyi taşımasını ister. Örnekte görülen aday sayıları veya oranları genellenemez.
+
+Ana keşif deneyinde mümkünse daha büyük bir sabit veri kümesi; kaynak verinin
+uzun kuyruğunu incelemek için de açıkça tanımlanmış ek bir stratifiye örneklem
+kullanılmalıdır. Genel dağılım iddiaları doğal dağılıma uygun örnekten; az
+görülen kategoriler hakkındaki analizler ise ayrı, tabakalı örnekten
+çıkarılmalıdır. Bütün yöntemler aynı POI kimlikleriyle çalışmalıdır. Sabit bir
+"doğru POI sayısı" yoktur; kapsam, nadir türleri bulma hedefi, hesaplama ve
+insan etiketleme bütçesi belirlendikten sonra örneklem boyutu gerekçelendirilir.
+
+Yöntemlerin birleştirilmiş aday listesinden kör/bağımsız bir örnek etiketlemek,
+üretilen adayların ne kadarının geçerli tür olduğunu (precision) incelemeye
+yardım eder. Bu tek başına recall ölçmez: hiçbir yöntemin önermediği doğru
+kavramları görmek için bağımsız bir uzman listesi veya POI örneklerinin
+bağımsızca incelenmesi gerekir. Bu nedenle 24 kayıtlık pilot sonuçlarına
+performans metriği atfetmeyeceğiz.
+
 İki temel problem koşulu ayrı tutulur:
 
 - **Tohumlu genişletme:** Kullanıcı tarafından sağlanan başlangıç hiyerarşisi
@@ -130,8 +170,9 @@ bildirildiğinden, derinlik tek başına başarı hedefi yapılmamalıdır.
    belirle; bunu otomatik çıktı olarak değil, görev koşulu olarak kullan.
 4. Basit, açıklanabilir bir genişletme baseline'ı kur ve önerilen çocuk
    kavramları destek POI'leriyle birlikte göster.
-5. Aynı POI örneklerinde aday kavramları ve hiyerarşi kenarlarını insanlara
-   değerlendirterek yönergeyi ve ölçütleri kalibre et.
+5. Aynı POI örneklerinde aday kavramları bağımsız insan değerlendirmesine
+   sunarak aday yönergesini kalibre et; hiyerarşi kenarlarını daha sonra ayrı
+   bir değerlendirme olarak ele al.
 
 Bu pilot, tam ölçekli otomatik üretimden önce veri alanlarının gerçekten hangi
 kavramları desteklediğini ve akademik deney için insan değerlendirmesinin
@@ -139,24 +180,30 @@ kapsamını gösterir.
 
 ### Yapılandırılmış alan baseline'ı
 
-İlk kod baseline'ı, seçilmiş yapılandırılmış alanlarda tekrarlanan değerleri
-POI desteği ve kaynak alanıyla birlikte aday terim olarak listeler. Varsayılan
-olarak yalnızca `cuisine` kullanılır; `tier1` ve `tier2` açıkça seçilmedikçe
-aday üretimine girmez. Bu modül kategori hiyerarşisi kurmaz ve adayları doğru
-kabul etmez; farklı alan koşullarını görünür kılmak ve insan incelemesine
-başlangıç listesi vermek içindir.
+Yapılandırılmış alan baseline'ı, seçilmiş alanlarda tekrarlanan değerleri POI
+desteği ve kaynak alanıyla birlikte aday terim olarak listeler. `cuisine`, hedef
+mekân türüyle anlamsal olarak ilişkili olabileceği için etiketsiz temel koşula
+karıştırılmaz; ayrı bir **metadata destekli koşul** olarak değerlendirilir.
+`tier1`, `tier2`, `osm_category` ve `overture_category(ies)` gibi doğrudan
+kategori alanları temel keşif koşulundan çıkarılır. Bunlar ayrı bir etiketli
+karşılaştırmada girdi olabilir, ancak o koşul etiketsiz keşif başarısı diye
+raporlanamaz. Bu modül hiyerarşi kurmaz ve adayları doğru kabul etmez.
 
-24 POI'den oluşan, `Food_and_Beverage` bölümünde seed 2026 ile seçilmiş keşif
-örnekleminde `cuisine` değerleri arasında `pub`, `turkish_restaurant`,
+24 POI'den oluşan, `Food_and_Beverage` bölümünde seed 2026 ile seçilmiş küçük
+akış kontrolü örnekleminde `cuisine` değerleri arasında `pub`, `turkish_restaurant`,
 `candy_store`, `smoothie_juice_bar` ve `baseball_stadium` görüldü. Örneklerde
 `tier2` ile anlamı örtüşmeyen kayıtlar da vardı. Bu küçük, dengeli örneklem
-yaygınlık oranı tahmini değildir; yalnızca alanın gürültülü/heterojen olabileceği
-hipotezini ve insan değerlendirmesi ihtiyacını gösterir. Sonraki karşılaştırma,
-aynı POI kimlikleri üzerinde şu koşulları ayırmalıdır:
+yaygınlık oranı veya yöntem başarısı tahmini değildir; yalnızca alanın
+heterojen olabileceği hipotezini ve insan değerlendirmesi ihtiyacını gösterir.
+Bu pilotta `min_support=2`, yalnızca 24 kaydın 2'sinde görülmeyi gerektirir;
+çıkan adaylar örnekleme ve eşik değişimine duyarlıdır. Sonraki karşılaştırma,
+aynı daha geniş POI kümesi üzerinde şu koşulları ayırmalıdır:
 
 - yalnızca adlardan çıkarılan ifade adayları,
-- yalnızca `cuisine` gibi yapılandırılmış öznitelik adayları,
-- istenirse kaynak kategori etiketlerinin dahil edildiği etiketli koşul.
+- adlar ve hedef kategoriye yakın olmayan, önceden tanımlanmış betimleyici
+  öznitelikler,
+- `cuisine` gibi kategoriye anlamca yakın metadata alanlarını ekleyen koşul,
+- istenirse doğrudan kaynak kategori etiketlerinin dahil edildiği ayrı koşul.
 
 Her adayın hangi alandan geldiği ve kaç farklı POI tarafından desteklendiği
 korunur. Bu aday listesinden doğrudan ebeveyn-çocuk ilişkisi türetilmez.
@@ -168,15 +215,26 @@ ancak uygun dil/veri desteği ve etiketleme maliyeti incelendikten sonra
 karşılaştırmaya eklenmelidir. AutoPhrase'in kaliteyi öğrenmek için pozitif ve
 negatif phrase örnekleri ve bilgi tabanı sinyalleri kullandığı raporlanmıştır.
 
-İlk aynı-örneklem karşılaştırmasının ayarları, 24 POI kimliği ve aday önizlemesi
+24 POI'lik çalışma yalnızca adaptör, örnekleme, aday biçimi ve inceleme
+yönergesini uçtan uca denemek içindir; yöntem performansı kıyaslaması değildir.
+Yöntem performansını değerlendirmek için aday çıkarımını daha geniş, aynı
+örneklem üzerinde çalıştırmalı ve insan değerlendirmesi için adaylardan ayrı bir
+değerlendirme örneklemi belirlemeliyiz. Aday listesinden örnekleme precision
+hakkında bilgi verebilir; recall için yöntemlerin hiç önermediği geçerli
+kavramları da bulabilecek bağımsız bir referans/inceleme gerekir.
+
+İlk akış kontrolünün ayarları, 24 POI kimliği ve aday önizlemesi
 [pilot manifestinde](../experiments/pilots/food-and-beverage-seed-2026.json)
 saklanmıştır. Bu çıktı yöntem kalitesi sonucu değil, tekrar çalıştırma ve
-inceleme için başlangıç kaydıdır.
+inceleme için başlangıç kaydıdır. Adaylara yönelik inceleme yönergesi ve boş
+[etiketleme şablonu](annotation-guide.md) ayrıca hazırlanmıştır.
 
 ## Literatür başlangıç noktaları
 
 - HiExpan, tohum taksonomisini alan korpusla iteratif biçimde genişleten görev
-  güdümlü bir yaklaşım sunar: [Shen et al., KDD 2018](https://doi.org/10.1145/3219819.3220115).
+  güdümlü bir yaklaşım sunar; değerlendirmesinde üretilen ebeveyn-çocuk
+  kenarlarını bağımsız insan yargısıyla da inceler:
+  [Shen et al., KDD 2018](https://doi.org/10.1145/3219819.3220115).
 - TaxaMiner, küme hiyerarşisi üretimi, konu hiyerarşisi çıkarımı ve düğüm
   etiketlemeyi ayrı aşamalar olarak ele alan bir deney çerçevesi tanımlar:
   [Kashyap et al., 2005](https://doi.org/10.1504/IJWGS.2005.008052).
@@ -186,3 +244,7 @@ inceleme için başlangıç kaydıdır.
 - POI kategori tahmini çalışmaları, kategorileri POI özelliklerinden tahmin
   etme görevini inceler; bu görev tür taksonomisi üretimiyle ilişkili ama
   farklıdır: [Milias & Psyllidis, 2021](https://doi.org/10.1016/j.compenvurbsys.2021.101597).
+- OpenStreetMap `cuisine` etiketinin amacı ve kapsadığı değer türleri:
+  [Key:cuisine](https://wiki.openstreetmap.org/wiki/Key:cuisine).
+- AnythingPOI'nin mevcut Tier-1/Tier-2 sınıflandırma yapısının veri kaynağı:
+  [Zenodo veri kümesi kaydı](https://doi.org/10.5281/zenodo.20013733).

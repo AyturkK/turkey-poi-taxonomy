@@ -124,6 +124,11 @@ fixed-seed reservoir sampling over each category partition, so it does not
 select only the first rows. The per-partition sample is intentionally balanced;
 it does not represent the full category distribution. Keep the archive SHA-256,
 seed, partition names, sample size, and selected POI IDs with each experiment.
+Both reader methods can project optional columns while always retaining `id`
+and `name`; use this for experiments that do not need every attribute or the
+geometry payload. Sampling still scans every row in the selected Parquet files;
+projection reduces decoded fields and retained payload, but its runtime impact
+on the ZIP-compressed archive has not yet been measured.
 `load()` remains a convenience for small fixtures and should not be used for
 the full archive.
 

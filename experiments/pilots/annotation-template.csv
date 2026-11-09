@@ -1,0 +1,11 @@
+review_id,candidate_label,support_count,supporting_poi_names,semantic_role,place_type_candidate,include_in_taxonomy,notes
+C001,restaurant,3,İnli Balikli Göl || Safran Pide & Börek || Şat'o Park Cafe,,,,
+C002,pub,2,21 Masa || Club Summer Love Mahmutlar Alanya,,,,
+C003,smoothie_juice_bar,2,Vişnelik Playstation || Cinefest Cafe,,,,
+C004,Salonu,2,Çiçek Pide & Kebap Salonu || Beyoglu Sofrasi Kebap Pide Salonu,,,,
+C005,Cafe,2,Cinefest Cafe || Şat'o Park Cafe,,,,
+C006,candy_store,2,Zeugma Gaziantep Baklavacisi || Güllüzade 2,,,,
+C007,turkish_restaurant,2,Yeşilova Çorba & Pilav || Sahinler Corbacisi,,,,
+C008,Çorba,2,Meşhur Polatlı Çorba ve Sakatat || Yeşilova Çorba & Pilav,,,,
+C009,Kebap,2,Çiçek Pide & Kebap Salonu || Beyoglu Sofrasi Kebap Pide Salonu,,,,
+C010,Pide,3,Çiçek Pide & Kebap Salonu || Beyoglu Sofrasi Kebap Pide Salonu || Safran Pide & Börek,,,,

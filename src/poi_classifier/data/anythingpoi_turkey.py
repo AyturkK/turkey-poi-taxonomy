@@ -17,7 +17,8 @@ CATEGORY_COLUMNS = (
     "overture_category",
     "overture_categories",
 )
-REQUIRED_COLUMNS = {"id", "name"}
+REQUIRED_COLUMN_NAMES = ("id", "name")
+REQUIRED_COLUMNS = set(REQUIRED_COLUMN_NAMES)
 MISSING_STRINGS = {"", "nan", "none", "null", "<na>"}
 STRUCTURAL_COLUMNS = {
     "id",
@@ -127,16 +128,33 @@ class AnythingPOITurkeyAdapter:
         ]
 
     @staticmethod
-    def _iter_member(member_file, member_name: str, batch_size: int) -> Iterator[POI]:
+    def _iter_member(
+        member_file,
+        member_name: str,
+        batch_size: int,
+        columns: Sequence[str] | None,
+    ) -> Iterator[POI]:
         parquet = pq.ParquetFile(member_file)
-        missing_columns = REQUIRED_COLUMNS - set(parquet.schema_arrow.names)
+        available_columns = set(parquet.schema_arrow.names)
+        required_columns = REQUIRED_COLUMNS
+        selected_columns = None
+        if columns is not None:
+            selected_columns = list(
+                dict.fromkeys((*REQUIRED_COLUMN_NAMES, *columns))
+            )
+            required_columns = set(selected_columns)
+
+        missing_columns = required_columns - available_columns
         if missing_columns:
             missing = ", ".join(sorted(missing_columns))
             raise ValueError(
-                f"Missing required AnythingPOI columns in {member_name}: {missing}"
+                f"Missing selected AnythingPOI columns in {member_name}: {missing}"
             )
 
-        for batch in parquet.iter_batches(batch_size=batch_size):
+        for batch in parquet.iter_batches(
+            batch_size=batch_size,
+            columns=selected_columns,
+        ):
             for row in batch.to_pylist():
                 yield _record_to_poi(row)
 
@@ -145,12 +163,15 @@ class AnythingPOITurkeyAdapter:
         *,
         partitions: Sequence[str] | None = None,
         batch_size: int = 4096,
+        columns: Sequence[str] | None = None,
     ) -> Iterator[POI]:
         """Yield records without materializing the full archive in memory.
 
         ``partitions`` contains Parquet file stems, such as ``"Retail"`` or
         ``"Food_and_Beverage"``. Each yielded POI retains source columns in
-        ``attributes`` and the WKB point in ``geometry_wkb``.
+        ``attributes`` and the WKB point in ``geometry_wkb``. When ``columns``
+        is set, it selects additional fields to read; ``id`` and ``name`` are
+        always included. Omitting it reads the full schema.
         """
 
         if batch_size < 1:
@@ -168,6 +189,7 @@ class AnythingPOITurkeyAdapter:
                             member_file,
                             member.filename,
                             batch_size,
+                            columns,
                         )
         except BadZipFile as error:
             raise ValueError(f"Invalid ZIP archive: {self.path}") from error
@@ -179,12 +201,14 @@ class AnythingPOITurkeyAdapter:
         seed: int = 42,
         partitions: Sequence[str] | None = None,
         batch_size: int = 4096,
+        columns: Sequence[str] | None = None,
     ) -> dict[str, list[POI]]:
         """Return a reproducible reservoir sample from each Parquet partition.
 
         This scans records in batches but keeps at most ``sample_size`` POIs per
         partition in memory. The result is stratified by source partition; it is
-        not a sample proportional to the full dataset distribution.
+        not a sample proportional to the full dataset distribution. ``columns``
+        selects additional fields to read; ``id`` and ``name`` are always read.
         """
 
         if sample_size < 1:
@@ -207,6 +231,7 @@ class AnythingPOITurkeyAdapter:
                             member_file,
                             member.filename,
                             batch_size,
+                            columns,
                         )
                         for seen, poi in enumerate(records, start=1):
                             if len(reservoir) < sample_size:
