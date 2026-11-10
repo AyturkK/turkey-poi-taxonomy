@@ -120,6 +120,13 @@ Bu ayrım, otomatik taksonomi çalışmalarında görülen terim/kavram çıkar�
 hiyerarşik ilişki kurma ve düğüm etiketleme aşamalarıyla; POI kategorisi
 tahminini ele alan çalışmalardaki sınıflandırma probleminden yararlanır.
 
+Taksonomi çıktısında kategori düğümleri, ebeveyn-çocuk `is-a` kenarları ve POI
+kategori atamaları ayrı kaydedilir. İlk veri modeli kategori yapısını tek
+ebeveynli bir orman olarak, POI atamalarını ise çoklu etiketli olarak temsil
+eder. Bu, okunabilir kategori yollarını korur ve kategori bulmayı POI
+sınıflandırmasından ayırır. Çoklu ebeveynli kategori yapısına ancak veri/uzman
+değerlendirmesi bunu gerektirirse geçilir.
+
 ## Deney altyapısı ve karşılaştırılabilirlik
 
 Araştırma hattı, sabit girdiler üzerinde değiştirilebilir yöntem adımlarına
