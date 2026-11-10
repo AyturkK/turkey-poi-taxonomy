@@ -35,10 +35,23 @@ dağılımı ve insan değerlendirmesiyle gösterilmelidir.
 
 ## Girdi koşulları
 
-Her deney, kaynak adaptöründen gelen ortak POI temsili ile çalışır. Ad, mevcut
-kategori etiketleri, açıklama/özellik alanları ve coğrafi çevre bilgisi ayrı
-özellik grupları olarak ele alınır; deney koşulunda hangilerinin kullanıldığı
-açıkça kaydedilir.
+Her deney, kaynak bağlantıları ve adaptörlerinden gelen ortak POI temsili ile
+çalışır. Sistem farklı API'lerden ve web scraping kaynaklarından beslenebilir;
+tek bir sağlayıcıya bağlı değildir. Ad, mevcut kategori etiketleri,
+açıklama/özellik alanları ve coğrafi çevre bilgisi ayrı özellik grupları olarak
+ele alınır; deney koşulunda hangilerinin kullanıldığı açıkça kaydedilir.
+Kayıtlar eşleştirilip birleştirilse bile her alan değerinin kaynak kökeni
+korunur.
+
+POI'nin ortak çekirdek alanları küçük tutulur; yalnızca bazı POI türlerinde
+anlamlı olan bilgiler genişletilebilir, kaynaklı öznitelik gözlemleri olarak
+saklanabilir. Özniteliklerin mevcut olması, onların otomatik olarak taksonomi
+çıkarımında kullanılacağı anlamına gelmez: her deney koşulu kullanılacak alan
+gruplarını açıkça belirtir. Değişebilen değerler geçmiş gözlemleri silinmeden
+tutulmalı; gerçek dünyadaki geçerlilik zamanı ile sistemin bu değeri kaydettiği
+zaman ayrılmalıdır. Kaynağın alınma tarihi, bir değişikliğin gerçek dünyada ne
+zaman gerçekleştiğini tek başına kanıtlamaz. Bu ayrım veri alım tasarımında
+ayrıntılandırılmıştır.
 
 Mevcut AnythingPOI `tier1`/`tier2` etiketleri bir kaynak koşulunda kullanılabilir,
 ancak etiketleri kullanmayan metin tabanlı keşif koşulundan çıkarılmalıdır.

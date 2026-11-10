@@ -16,16 +16,64 @@ to concept discovery and taxonomy construction.
 
 ## Proposed boundaries
 
-1. **Source adapter:** recognizes one declared source and version; inspects its
-   schema and streams records or batches into the internal representation.
-2. **Quality report:** records missing fields, invalid values, duplicates,
+1. **Source connector:** acquires source records from a local file, API, or web
+   page. API and scraping concerns such as pagination, retries, and response
+   capture belong here, not in taxonomy methods.
+2. **Raw capture:** stores each retrieved source snapshot unchanged with its
+   retrieval/run metadata. Reprocessing should not require refetching a mutable
+   endpoint or repeating a scrape.
+3. **Source adapter:** recognizes one declared source and version; inspects its
+   schema and maps records or batches into the internal representation.
+4. **Quality report:** records missing fields, invalid values, duplicates,
    coordinate/geometry issues, and jurisdiction checks as counts and reviewable
    examples. A finding is not an instruction to delete a record.
-3. **Dataset manifest:** records source/version, retrieval date, file checksum,
-   adapter version, license/attribution, schema mapping, and processing options.
-4. **Research pipeline:** consumes the normalized dataset after intake. Candidate
-   extraction and taxonomy methods remain independent of source-specific file
-   formats.
+5. **Dataset manifest:** records source/version, retrieval date, file checksum,
+   connector and adapter versions, field mappings, and processing options.
+6. **Research pipeline:** consumes normalized records after intake. Candidate
+   extraction and taxonomy methods remain independent of source-specific APIs,
+   scraping, and file formats.
+
+The target system is expected to receive POIs from multiple independent sources,
+including APIs and web scraping, rather than depending on one provider. Keep
+source-specific acquisition and schema mapping behind separate connectors and
+adapters so a source can be added without changing candidate or hierarchy
+methods.
+
+Preserve provenance at the **field-value level**, not only as a record-level
+source list. A conflated POI may have its name from one source, a category from
+another, and a phone number from a third. Store the original value and its
+source alongside any chosen normalized value; otherwise fields with identical
+names (such as the audited AnythingPOI `cuisine` column) can silently combine
+different meanings. Cross-source entity matching and value selection are
+separate, reviewable steps; neither should overwrite the raw captures.
+
+### Flexible attributes and temporal history
+
+Keep the shared POI core small and stable (identity, name, geometry, and source
+links). Source- or POI-type-specific facts should be representable as named
+attribute observations rather than requiring a new core field for every type.
+An observation should retain at least the attribute key, raw value, normalized
+value when available, source, and retrieval/recorded time. Units and language
+may be attached when relevant. Attribute availability alone does not make an
+attribute a feature for taxonomy induction; experiment configurations decide
+which attribute groups are used.
+
+Do not overwrite a changed value. Keep successive observations so the current
+view can be rebuilt and prior evidence remains inspectable. Where supported,
+distinguish **valid time** (when the value applied in the real world) from
+**recorded time** (when the system learned or stored it). A source's retrieval
+date establishes recorded time, not necessarily when a real-world change took
+effect. Leave valid-time boundaries unknown unless evidence supports them.
+This follows the established temporal-database distinction between valid and
+transaction time ([Clifford & Isakowitz, 1992](https://archive.nyu.edu/jspui/handle/2451/14356?mode=full)).
+
+For example, if evidence says a venue was named “Bakkal Hüseyin” in 2011 and
+“Hüseyin Big Shop” in 2013, preserve both name observations and their sources.
+If the evidence only shows the two values at those dates, do not claim an exact
+change date between them. The current-name view can select the latest supported
+value while the history remains available. This temporal design applies to
+attributes that change; immutable source snapshots and ingestion runs also keep
+their own capture times.
 
 The adapter boundary should support streaming. A method that requires every
 record to be held in a Python list is not suitable as the default for the large
@@ -139,6 +187,16 @@ current project scope. Record the exact downloaded file,
 date, checksum, CRS, country-layer selection, and point-in-polygon rule.
 
 ## Reader implementation status
+
+`POI.attribute_observations` can represent additional field-value evidence,
+including optional dataset/record provenance, recorded time, and real-world
+valid-time bounds. The AnythingPOI adapter currently keeps its source snapshot
+values in the existing `attributes` mapping and does not duplicate them as
+observations. That archive does not establish upstream provenance for each
+field, and reading it does not provide a reliable ingestion timestamp. This
+prototype therefore does not yet persist historical revisions; those require
+an ingestion-run and observation store rather than fabricated timestamps
+during a read.
 
 `AnythingPOITurkeyAdapter.iter_pois()` now streams all direct
 `data/*.parquet` members in batches, retaining source IDs, source categories,

@@ -72,18 +72,18 @@ def _record_to_poi(row: dict[str, object]) -> POI:
     }
     sources = _parse_values(row.get("sources"))
     geometry = row.get("geometry")
-
+    attributes = {
+        key: value
+        for key, value in row.items()
+        if key not in STRUCTURAL_COLUMNS
+    }
     return POI(
         id=poi_id,
         name=_clean_string(row.get("name")),
         sources=sources,
         source_ids=source_ids,
         source_categories=source_categories,
-        attributes={
-            key: value
-            for key, value in row.items()
-            if key not in STRUCTURAL_COLUMNS
-        },
+        attributes=attributes,
         geometry_wkb=geometry if isinstance(geometry, bytes) else None,
     )
 
