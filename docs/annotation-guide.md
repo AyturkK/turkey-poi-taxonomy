@@ -13,6 +13,11 @@ destek sayısı ve destekleyen POI adları bulunur. Yöntem adı, kaynak alanı 
 AnythingPOI `tier1`/`tier2` etiketleri gösterilmez. Bu tam körleme değildir;
 aday etiketi veya örnek POI adları kullanılan yönteme dair ipucu verebilir.
 
+Önemli: şablon, AnythingPOI `cuisine` sütununun kaynaklar arasında kategoriye
+yakın değerler taşıdığı keşfedilmeden önce hazırlanmıştı. Bu nedenle şablon
+aday çıkarma yöntemlerini puanlamak için kullanılmamalı; yalnızca o küçük
+örnekteki adayları ve alanın semantiğini incelemek için kullanılmalıdır.
+
 Birden fazla değerlendirici kullanılacaksa her biri için şablonun ayrı kopyasını
 oluşturun. Boş şablonu değiştirmeyin. Tamamlanan kopyaları `experiments/pilots/`
 altında ayrı dosyalar olarak saklayın.

@@ -1,7 +1,7 @@
 {
   "experiment_id": "food-and-beverage-seed-2026",
-  "purpose": "End-to-end feasibility check and annotation-template preparation",
-  "status": "tiny exploratory pilot; not a method-performance comparison",
+  "purpose": "End-to-end feasibility check and audit of the raw cuisine column",
+  "status": "tiny exploratory pilot; source field is semantically mixed; not a method-performance comparison",
   "dataset": {
     "name": "AnythingPOI Turkey v0.1",
     "archive": "data/raw/anythingpoi_turkey_v0.1.zip",
@@ -59,7 +59,7 @@
       ]
     },
     {
-      "name": "structured_field_values",
+      "name": "raw_cuisine_column_values",
       "parameters": {
         "attribute_fields": ["cuisine"],
         "category_fields": [],

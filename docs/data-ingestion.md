@@ -93,6 +93,29 @@ be “fixed” by dropping rows or trusting the bundled counts without a documen
 choice. The source `confidence_score` measures source conflation evidence; it
 must not be treated as confidence in a newly inferred place type.
 
+### `cuisine` field semantic audit
+
+The archive README describes `cuisine` as cuisine types for food POIs and lists
+`cuisine_match` as one of the conflation signals. A full projected scan of the
+Parquet records found non-empty `cuisine` values across source groups as follows:
+
+| `sources` value | Records | Non-empty `cuisine` |
+| --- | ---: | ---: |
+| `osm` | 303,433 | 6,198 |
+| `overture` | 1,864,146 | 766,856 |
+| `osm,overture` | 30,895 | 2,705 |
+
+For Overture-only records, frequent values include `shopping` (28,143),
+`restaurant` (26,084), `cafe` (22,961), `accommodation` (21,418), and `motel`
+(17,965). Non-empty values also occur under all 18 `tier1` partitions, including
+Accommodation, Healthcare, and Transportation. These values are category-like,
+not cuisines in the ordinary sense. The archive does not document the exact
+field-level provenance or transformation that produced these values, and the
+`sources` label describes the POI record, not necessarily the source of each
+attribute. Treat this column as source-mixed and potentially target-leaking
+until its mapping is verified. The pilot's raw-column candidate list is a field
+audit only; it is not a valid input condition for the main taxonomy experiment.
+
 ## Pilot sampling implications
 
 The data are already partitioned by the source's `tier1` labels, and each

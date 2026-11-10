@@ -13,19 +13,21 @@ MISSING_VALUES = {"", "nan", "none", "null", "<na>"}
 class FieldValueCandidateExtractor:
     """Group repeated structured values without treating them as taxonomy truth.
 
-    The default uses only the ``cuisine`` attribute. Provider category fields
-    such as ``tier1`` and ``tier2`` are opt-in to make label leakage explicit.
+    Callers must explicitly select fields. Provider category fields such as
+    ``tier1`` and ``tier2`` are opt-in to make label leakage explicit.
     """
 
     def __init__(
         self,
         *,
-        attribute_fields: Sequence[str] = ("cuisine",),
+        attribute_fields: Sequence[str] = (),
         category_fields: Sequence[str] = (),
         min_support: int = 2,
     ) -> None:
         if min_support < 1:
             raise ValueError("min_support must be positive.")
+        if not attribute_fields and not category_fields:
+            raise ValueError("Select at least one POI field to extract from.")
 
         self.attribute_fields = tuple(attribute_fields)
         self.category_fields = tuple(category_fields)

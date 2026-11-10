@@ -38,7 +38,7 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     parser = argparse.ArgumentParser(
-        description="Compare exploratory POI candidate extraction baselines."
+        description="Inspect candidate sources; this is not a performance comparison."
     )
     parser.add_argument("--partition", default=DEFAULT_PARTITION)
     parser.add_argument("--sample-size", type=int, default=24)
@@ -64,8 +64,9 @@ def main() -> None:
 
     print(f"Partition: {args.partition}")
     print(f"Sample: {len(pois)} POIs | seed={args.seed}")
-    print("Fields used: name; cuisine (for the structured-field condition)")
-    print("Existing tier1/tier2 category labels are not used.")
+    print("Fields used: name; raw dataset column 'cuisine'")
+    print("Raw 'cuisine' values are source-mixed and may contain category labels.")
+    print("Existing tier1/tier2 columns are not directly read.")
 
     name_candidates = NameNgramCandidateExtractor(
         min_support=args.min_support,
@@ -76,7 +77,11 @@ def main() -> None:
     ).extract(pois)
 
     _print_candidates("Name n-gram candidates", name_candidates, pois_by_id)
-    _print_candidates("Cuisine-field candidates", cuisine_candidates, pois_by_id)
+    _print_candidates(
+        "Raw 'cuisine' column values (unverified semantics)",
+        cuisine_candidates,
+        pois_by_id,
+    )
     print("\nThese are unreviewed candidates, not validated categories or a taxonomy.")
 
 

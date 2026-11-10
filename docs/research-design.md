@@ -46,22 +46,34 @@ Etiketler hem giriş hem değerlendirme referansı yapılırsa veri sızıntıs�
 döngüsel değerlendirme oluşabilir. Kaynak etiketleri altın standart kabul
 edilmemelidir; kayıt kalitesi ve etiket güvenilirliği ayrıca incelenmelidir.
 
-`cuisine` de otomatik olarak masum bir metin alanı sayılamaz. OpenStreetMap
-belgelemesinde bu etiket, bir yerde servis edilen yemeğin türünü anlatır ve
-restaurant/cafe gibi mekânlara ek bilgi olarak verilir; bazı değerler mekân
-stiline de yaklaşır. Dolayısıyla hedef tür için faydalı ama hedefe yakın bir
-sinyaldir. AnythingPOI içindeki bu alanın hangi kaynaklardan ve hangi
-dönüşümlerle geldiğini henüz doğrulamadık. Ana etiketsiz koşulda kullanmıyoruz;
-hedef uygulamada bu alan varsa etkisini ayrı metadata destekli koşulda ölçüyoruz.
+AnythingPOI'nin `cuisine` sütunu şu aşamada güvenilir bir mutfak alanı gibi
+kullanılamaz. Arşiv README'si bunu yemek POI'lerinin cuisine değerleri diye
+açıklasa da tam veri taramasında Overture-only kayıtların **766.856** tanesinde
+alan dolu bulundu; bu değerler arasında `shopping`, `restaurant`, `cafe`,
+`accommodation` ve `motel` gibi açık kategori/mekân türü etiketleri var. Aynı
+alan OSM-only kayıtların 6.198'inde, iki kaynakta eşleşmiş kayıtların
+2.705'inde doluydu. Bu durum, alanın AnythingPOI sütununda kaynaklar arasında
+aynı anlama gelmediğini veya kategori benzeri sinyal taşıdığını gösteriyor.
+Tam dönüşüm/provenance kuralını kaynak kodundan henüz doğrulamadık.
 
-Mevcut 24 POI'lik çalışma, ad alanı ile `cuisine` alanını karşı karşıya
-koyduğu için **özellik kaynağı keşfi** gösterir; çıkarım algoritmalarını adil
-biçimde kıyaslamaz. İleride iki etkiyi ayrı deneylerle ölçmeliyiz:
+OpenStreetMap'in kendi `cuisine` etiketi servis edilen yemek türünü tanımlar ve
+restaurant/cafe gibi mekânlara eklenir. Ancak bu semantik, AnythingPOI'nin
+aynı adlı birleştirilmiş sütununun tamamı için geçerli varsayılamaz. Bu nedenle
+sütun varsayılan aday çıkarım alanı değildir. Onu kullanmak, bu veri sürümünde
+çoğu Overture-only kayıtta kategoriye çok yakın bilgiyi girdi olarak vermek
+olabilir; keşif amacıyla hazırlanmış pilotta da yöntem girdisi sayılmamalı,
+yalnızca kaynak alanı denetimi olarak görülmelidir.
+
+Mevcut 24 POI'lik çalışma, ad n-gramlarını ve kaynağı karışık `cuisine`
+sütununu yan yana gösterdiği için yalnızca **akış/alan denetimi** sağlar; ikinci
+koşulun kategori sızıntısı riski taşıması nedeniyle geçerli yöntem kıyaslaması
+değildir. İleride iki etkiyi ayrı deneylerle ölçmeliyiz:
 
 - **Algoritma karşılaştırması:** aynı sabit metin ve POI kümesi üzerinde farklı
   aday çıkarım yöntemleri.
 - **Özellik ablation'ı:** aynı yöntem ve aynı POI kümesi üzerinde adlar ile
-  adlar + `cuisine` koşulları.
+  adlar + provenance'ı doğrulanmış, kategori etiketini kopyalamayan metadata
+  koşulları.
 
 ## Örneklem ve değerlendirme boyutu
 
@@ -188,16 +200,17 @@ kapsamını gösterir.
 ### Yapılandırılmış alan baseline'ı
 
 Yapılandırılmış alan baseline'ı, seçilmiş alanlarda tekrarlanan değerleri POI
-desteği ve kaynak alanıyla birlikte aday terim olarak listeler. `cuisine`, hedef
-mekân türüyle anlamsal olarak ilişkili olabileceği için etiketsiz temel koşula
-karıştırılmaz; ayrı bir **metadata destekli koşul** olarak değerlendirilir.
+desteği ve kaynak alanıyla birlikte aday terim olarak listeler. Alan seçimi
+zorunludur; varsayılan olarak hiçbir alan alınmaz. `cuisine` ancak kaynak
+provenance'ı doğrulandıktan sonra ayrı bir metadata koşulunda yeniden
+değerlendirilebilir.
 `tier1`, `tier2`, `osm_category` ve `overture_category(ies)` gibi doğrudan
 kategori alanları temel keşif koşulundan çıkarılır. Bunlar ayrı bir etiketli
 karşılaştırmada girdi olabilir, ancak o koşul etiketsiz keşif başarısı diye
 raporlanamaz. Bu modül hiyerarşi kurmaz ve adayları doğru kabul etmez.
 
 24 POI'den oluşan, `Food_and_Beverage` bölümünde seed 2026 ile seçilmiş küçük
-akış kontrolü örnekleminde `cuisine` değerleri arasında `pub`, `turkish_restaurant`,
+akış kontrolü örnekleminde ham `cuisine` sütununda `pub`, `turkish_restaurant`,
 `candy_store`, `smoothie_juice_bar` ve `baseball_stadium` görüldü. Örneklerde
 `tier2` ile anlamı örtüşmeyen kayıtlar da vardı. Bu küçük, dengeli örneklem
 yaygınlık oranı veya yöntem başarısı tahmini değildir; yalnızca alanın
@@ -209,7 +222,8 @@ aynı daha geniş POI kümesi üzerinde şu koşulları ayırmalıdır:
 - yalnızca adlardan çıkarılan ifade adayları,
 - adlar ve hedef kategoriye yakın olmayan, önceden tanımlanmış betimleyici
   öznitelikler,
-- `cuisine` gibi kategoriye anlamca yakın metadata alanlarını ekleyen koşul,
+- provenance'ı doğrulanmış ve hedef etiketi kopyalamayan metadata alanlarını
+  ekleyen koşul,
 - istenirse doğrudan kaynak kategori etiketlerinin dahil edildiği ayrı koşul.
 
 Her adayın hangi alandan geldiği ve kaç farklı POI tarafından desteklendiği

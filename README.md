@@ -44,8 +44,8 @@ python -m poi_classifier.first
 Bu işlem tüm kategori dosyalarını tarar, ancak bellekte her kategori için yalnızca
 beş POI tutar. Tam veri kümesini belleğe yüklemez.
 
-Aynı küçük örnek üzerinde ad n-gramlarını ve `cuisine` alanı değerlerini
-gözlemlemek için:
+Aynı küçük örnekte ad n-gramlarını ve kaynaklar arasında anlamı karışık olabilen
+ham `cuisine` sütununu gözlemlemek için:
 
 ```powershell
 python -m poi_classifier.pilot
@@ -58,8 +58,10 @@ seed, örnek sayısı ve aday destek eşiğini değiştirebilirsiniz:
 python -m poi_classifier.pilot --partition Food_and_Beverage --sample-size 50 --seed 2026 --min-support 3
 ```
 
-Bu demo yöntem başarısı ölçmez; adayları, destekleyen POI adlarıyla birlikte
-incelemeye yarar. İlgili alanlar ve sınırlar için
+Bu demo yöntem başarısı ölçmez. `cuisine` sütunu doğrulanmış mutfak metadatası
+değildir; kategori benzeri değerler içerebildiği için burada yalnızca veri alanı
+denetimi amacıyla gösterilir. Adaylar, destekleyen POI adlarıyla birlikte
+incelenebilir. İlgili alanlar ve sınırlar için
 [araştırma tasarımına](docs/research-design.md) bakın.
 
 Embedding deneylerinin bağımlılıkları gerektiğinde ayrıca eklenebilir:
