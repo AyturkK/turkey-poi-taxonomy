@@ -13,10 +13,15 @@ def main() -> None:
         columns=(),
     )
 
+    # for partition, pois in samples.items():
+    #     print(f"{partition}: {len(pois)} POIs")
+    #     for poi in pois:
+    #         print(f"  {poi.id}: {poi.name}")
+
     for partition, pois in samples.items():
-        print(f"{partition}: {len(pois)} POIs")
-        for poi in pois:
-            print(f"  {poi.id}: {poi.name}")
+        print(partition)
+        print(pois[0])
+        break
 
 
 if __name__ == "__main__":

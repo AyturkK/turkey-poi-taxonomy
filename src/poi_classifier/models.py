@@ -4,20 +4,34 @@ from datetime import datetime
 
 @dataclass(frozen=True)
 class AttributeObservation:
-    """One observed value for an extensible POI attribute.
+    """One sourced value assertion for an extensible POI attribute.
 
-    ``recorded_at`` describes when this system stored the observation;
-    ``valid_from`` and ``valid_to`` describe when it applied in the real world.
-    Unknown times stay ``None`` rather than being inferred from retrieval time.
+    ``recorded_at`` describes when this system stored the observation; use
+    timezone-aware timestamps, preferably UTC. ``valid_from`` and ``valid_to``
+    describe when it applied in the real world. Unknown times stay ``None``
+    rather than being inferred from retrieval time.
     """
 
     key: str
-    value: object
+    raw_value: object
     source: str | None = None
     source_record_id: str | None = None
+    source_field: str | None = None
+    evidence_uri: str | None = None
+    normalized_value: object | None = None
     recorded_at: datetime | None = None
     valid_from: datetime | None = None
     valid_to: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if not self.key.strip():
+            raise ValueError("Attribute observation key must not be empty.")
+        if (
+            self.valid_from is not None
+            and self.valid_to is not None
+            and self.valid_to < self.valid_from
+        ):
+            raise ValueError("Attribute valid_to must not precede valid_from.")
 
 
 @dataclass

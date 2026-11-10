@@ -188,15 +188,36 @@ date, checksum, CRS, country-layer selection, and point-in-polygon rule.
 
 ## Reader implementation status
 
-`POI.attribute_observations` can represent additional field-value evidence,
-including optional dataset/record provenance, recorded time, and real-world
-valid-time bounds. The AnythingPOI adapter currently keeps its source snapshot
-values in the existing `attributes` mapping and does not duplicate them as
-observations. That archive does not establish upstream provenance for each
-field, and reading it does not provide a reliable ingestion timestamp. This
-prototype therefore does not yet persist historical revisions; those require
-an ingestion-run and observation store rather than fabricated timestamps
-during a read.
+`POI.attribute_observations` represents sourced value assertions with the
+canonical attribute key, raw source value, optional normalized value, source
+record/field, evidence URI, recorded time, and real-world valid-time bounds.
+Treat assertions as append-only; a changed value adds another observation. The
+AnythingPOI adapter currently keeps its source snapshot values in the existing
+`attributes` mapping and does not duplicate them as observations. That archive
+does not establish upstream provenance for each field, and reading it does not
+provide a reliable ingestion timestamp. This prototype therefore does not yet
+persist historical revisions; those require an ingestion-run and observation
+store rather than fabricated timestamps during a read.
+
+For an API or scraper, the intake connector should create observations from
+the fields and evidence it actually receives, including the endpoint/page URI
+and source record or field name when available. Set `recorded_at` to the time
+the system captured the evidence. Set `valid_from`/`valid_to` only when the
+source supports those real-world dates. For example, a page fetched today
+stating a venue's current name establishes what the page said today; it does
+not establish when that name first became valid. Keep prior observations when
+the next capture reports another value. Expose a current-value view only after
+a field-specific source-selection rule is defined; latest capture time alone
+does not prove which claim is currently true.
+
+The first persistence implementation is `JsonlObservationStore` in
+`poi_classifier.data.observation_store`. It appends one JSONL row per
+observation, including a schema version, POI ID, optional ingestion run ID, and
+the assertion. The caller supplies timestamps; storage does not invent them.
+This is a single-process research prototype: it does not deduplicate retries,
+coordinate concurrent writers, or choose a current value. Use JSON-compatible
+attribute values. A database-backed store can later implement the same
+append/read boundary if ingestion volume or concurrent workers require it.
 
 `AnythingPOITurkeyAdapter.iter_pois()` now streams all direct
 `data/*.parquet` members in batches, retaining source IDs, source categories,
