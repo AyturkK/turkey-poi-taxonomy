@@ -134,8 +134,10 @@ performans metriği atfetmeyeceğiz.
    özniteliklerden adaylar çıkarır. Kaynak kategori etiketleri, ilgili deney
    koşulunun parçası değilse özellik metnine karıştırılmaz.
 5. **Hiyerarşi kurma:** Tohumlu genişletme ve sıfırdan indüksiyon için uygun
-   algoritmaları ayrı yöntem bileşenleri olarak uygular. Aday ilişki türü
-   (ör. `is-a`) ile kaynak verideki diğer bağlar birbirine karıştırılmaz.
+   algoritmaları ayrı yöntem bileşenleri olarak uygular. İlk ilişki baseline'ı,
+   POI destek kümelerinden asimetrik terim subsumption ilişkileri önerir;
+   önerileri doğrulanmış `is-a` kenarı saymaz. Kaynak verideki diğer bağlar
+   taksonomik ilişkilerle karıştırılmaz.
 6. **Normalleştirme ve destek:** Eşanlamlı/çok dilli etiketler gözden geçirilir;
    her kavram için destekleyen POI kimlikleri, kaynaklar ve gerekçe saklanır.
 7. **Değerlendirme:** Yapı ölçütleri ile insan değerlendirmesini birlikte
@@ -171,6 +173,19 @@ Bir algoritma karşılaştırmasında yalnızca ilgili bileşen değiştirilir; 
 tek seferde bir özellik grubunu veya modülü çıkarır. Böylece değişimin çıktıya
 etkisi yorumlanabilir.
 
+`SupportSubsumptionProposer`, her aday terimin destek POI kimliklerini
+kullanarak `P(parent | child)` ve `P(child | parent)` oranlarını hesaplar.
+Çocuğun destek kümesi ebeveyn adayının içinde daha yüksek oranda yer alıyorsa
+yönlü kenar önerisi üretir. Bu, metin korpuslarında kullanılan term
+subsumption ailesinin POI desteğine uyarlanmış açıklanabilir ilk baseline'ıdır;
+tek başına anlamsal `is-a` ilişkisini kanıtlamaz. Önerilen kenarlar, paylaşılan
+POI örnekleri ve oranlarıyla insan incelemesine sunulmalıdır. Parametreler
+deney manifestinde sabitlenmeli; başka ilişki çıkarım yöntemleri aynı adaylar
+üzerinde karşılaştırılabilir. Literatürde subsumption ve hiyerarşik kümeleme
+farklı kalite/derinlik ödünleşimleri gösterebildiğinden, yöntemler aynı görev ve
+değerlendirme kümesiyle kıyaslanmalıdır
+([de Knijff et al., 2013](https://doi.org/10.1016/j.datak.2012.10.002)).
+
 ## Değerlendirme
 
 Tek bir ölçüt taksonominin “doğru derinlikte” olduğunu gösteremez. İlk
@@ -185,6 +200,21 @@ değerlendirme planı:
   değişiyor; desteklenmeyen veya işletme-özel dallar ne sıklıkta üretiliyor?
 - **Kararlılık:** Seed veya örneklem değişince hangi kavram ve ilişkiler
   korunuyor?
+
+İlk uygulanabilir nicel değerlendirme işlevi `poi_classifier.evaluation` içinde
+yer alır. İnsanlarca gözden geçirilmiş bir referans taksonomiyle tahmin edilen
+taksonomiyi normalize edilmiş tam kategori yolları üzerinden karşılaştırır;
+düğüm, kenar ve POI ataması için ayrı precision/recall/F1 ve atama kapsamı
+raporlar. Bu katı eşleşme, farklı ayrıntı düzeylerini ve ebeveyn seçimlerini
+hata sayar; kabul edilebilir alternatifleri belirlemek için uzman incelemesinin
+yerine geçmez. Referans taksonomi aynı değerlendirilen POI örneği ve açık bir
+etiketleme yönergesi kullanılarak oluşturulmalıdır.
+
+Kavram, `is-a` ilişkisi ve POI ataması için insan karar yönergesi
+[taksonomi değerlendirme kılavuzunda](taxonomy-review-guide.md), kayıt biçimi
+ise boş [inceleme şablonunda](../experiments/templates/taxonomy-review-template.csv)
+tanımlanmıştır. Bu değerlendirme çalışması, yöntem kodundan bağımsız olarak
+küçük bir örnek üzerinde yönergeyi kalibre etmekten başlamalıdır.
 
 Uzman değerlendirmesinde yöntemlerin ürettiği kenarlardan körlenmiş/pool edilmiş
 bir örneklem kullanılmalı; aynı POI örnekleri yöntemler arasında paylaşılmalı.

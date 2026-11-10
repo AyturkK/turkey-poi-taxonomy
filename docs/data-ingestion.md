@@ -210,14 +210,38 @@ the next capture reports another value. Expose a current-value view only after
 a field-specific source-selection rule is defined; latest capture time alone
 does not prove which claim is currently true.
 
+`build_attribute_observations()` in `poi_classifier.data.attribute_mapping`
+implements the source-field mapping step. Each adapter provides an explicit
+canonical-key-to-source-field mapping, an aware capture timestamp, and any
+normalizers it chooses. The helper skips absent/null fields, keeps raw values,
+and stores normalized values separately. It does not infer valid-time dates or
+select the preferred value across sources.
+
+`ingest_attribute_record()` composes mapping with an `ObservationStore` and
+returns the observations it appended. The store is passed through a protocol,
+so a source connector can use the JSONL implementation now and a database
+implementation later without changing field mapping.
+
 The first persistence implementation is `JsonlObservationStore` in
 `poi_classifier.data.observation_store`. It appends one JSONL row per
 observation, including a schema version, POI ID, optional ingestion run ID, and
-the assertion. The caller supplies timestamps; storage does not invent them.
+the assertion. `iter_observations()` streams records back and can filter by POI
+ID or attribute key without loading the full history. The caller supplies
+timestamps; storage does not invent them.
 This is a single-process research prototype: it does not deduplicate retries,
 coordinate concurrent writers, or choose a current value. Use JSON-compatible
 attribute values. A database-backed store can later implement the same
 append/read boundary if ingestion volume or concurrent workers require it.
+
+`RawCaptureStore` in `poi_classifier.data.raw_capture` stores exact response
+bytes under a SHA-256 content path and appends a JSONL capture manifest with
+the source URI, retrieval time, content type, connector version, and run/record
+IDs. Repeated identical bodies reuse the blob but still receive separate
+manifest entries. Store captures under an ignored path such as
+`data/raw/acquisitions/`; adapters can then parse these saved bytes, making
+normalization reproducible without refetching a changing API or webpage.
+Reading a capture verifies its checksum. This is still a local single-process
+prototype; it does not provide coordinated concurrent writes or remote backup.
 
 `AnythingPOITurkeyAdapter.iter_pois()` now streams all direct
 `data/*.parquet` members in batches, retaining source IDs, source categories,

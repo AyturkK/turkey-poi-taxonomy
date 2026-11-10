@@ -33,6 +33,17 @@ class POICategoryAssignment:
 
 
 @dataclass(frozen=True)
+class TaxonomyEdgeCandidate:
+    """A proposed, unreviewed parent-child relation between term candidates."""
+
+    parent_candidate_id: str
+    child_candidate_id: str
+    parent_given_child: float
+    child_given_parent: float
+    shared_poi_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Taxonomy:
     """A category forest with separately stored, potentially multiple POI labels.
 
@@ -121,3 +132,12 @@ class TaxonomyExpander(Protocol):
         seed: Taxonomy,
         candidates: Sequence[TermCandidate],
     ) -> Taxonomy: ...
+
+
+class HierarchyRelationProposer(Protocol):
+    """Propose candidate parent-child relations for later review."""
+
+    def propose(
+        self,
+        candidates: Sequence[TermCandidate],
+    ) -> list[TaxonomyEdgeCandidate]: ...
