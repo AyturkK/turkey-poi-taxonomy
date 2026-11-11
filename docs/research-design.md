@@ -154,6 +154,12 @@ eder. Bu, okunabilir kategori yollarını korur ve kategori bulmayı POI
 sınıflandırmasından ayırır. Çoklu ebeveynli kategori yapısına ancak veri/uzman
 değerlendirmesi bunu gerektirirse geçilir.
 
+Tohum veya üretilmiş taksonomi, `poi_classifier.taxonomy_io` içindeki JSON
+biçimiyle yüklenip kaydedilebilir. Bir tohum dosyasında `nodes` ve `edges`
+zorunludur; henüz POI ataması içermeyen başlangıç hiyerarşilerinde
+`assignments` boş bırakılabilir. Böylece genişletme yöntemleri aynı
+doğrulanmış hiyerarşi girdisini kullanabilir.
+
 ## Deney altyapısı ve karşılaştırılabilirlik
 
 Araştırma hattı, sabit girdiler üzerinde değiştirilebilir yöntem adımlarına
@@ -186,6 +192,23 @@ farklı kalite/derinlik ödünleşimleri gösterebildiğinden, yöntemler aynı 
 değerlendirme kümesiyle kıyaslanmalıdır
 ([de Knijff et al., 2013](https://doi.org/10.1016/j.datak.2012.10.002)).
 
+İlk 500 POI'lik `Food_and_Beverage` akışında ad n-gramı çıkarımı 80 terim adayı
+üretmiştir. Bu listede `Cafe` ve `Restaurant` gibi olası türlerin yanında `ve`,
+`Yeri`, `Usta` ve `Unlu` gibi bağlaç, işletme adı parçası veya tek başına
+belirsiz ifadeler de bulunur. İlk sürüm ilişki önericisi bu adayların tümüne
+uygulandığında 13 kenar hipotezi üretmiş; `Ahmet > Ahmet Usta` ve `Salonu >
+Kebap Salonu` gibi semantik açıdan şüpheli örnekler de çıkarmıştır. Bu, yalnızca
+bu sabit örneklemin niteliksel denetimidir; yöntem başarısı veya tüm Türkiye
+POI'lerine genellenebilirlik sonucu değildir.
+
+Bu nedenle ilk deney akışı terim adaylarını önce insan değerlendirmesine sunar.
+`hierarchy_pilot` komutu birinci aşamada aday etiketlerini, destek sayılarını ve
+POI kanıtlarını inceleme CSV'sine yazar. İnceleme dosyasında hem
+`place_type_candidate` hem de `include_in_taxonomy` olumlu işaretlenmeden bir
+aday ilişki önericisine verilmez. Örneklem ve ayarlarla uyuşmayan veya eksik
+karar içeren inceleme dosyası reddedilir. Böylece kavram keşfi ile
+ilişki çıkarımı ölçülebilir ve ayrı aşamalar olarak kalır.
+
 ## Değerlendirme
 
 Tek bir ölçüt taksonominin “doğru derinlikte” olduğunu gösteremez. İlk
@@ -204,11 +227,16 @@ değerlendirme planı:
 İlk uygulanabilir nicel değerlendirme işlevi `poi_classifier.evaluation` içinde
 yer alır. İnsanlarca gözden geçirilmiş bir referans taksonomiyle tahmin edilen
 taksonomiyi normalize edilmiş tam kategori yolları üzerinden karşılaştırır;
-düğüm, kenar ve POI ataması için ayrı precision/recall/F1 ve atama kapsamı
-raporlar. Bu katı eşleşme, farklı ayrıntı düzeylerini ve ebeveyn seçimlerini
-hata sayar; kabul edilebilir alternatifleri belirlemek için uzman incelemesinin
-yerine geçmez. Referans taksonomi aynı değerlendirilen POI örneği ve açık bir
-etiketleme yönergesi kullanılarak oluşturulmalıdır.
+düğüm, kenar ve tam POI ataması için ayrı precision/recall/F1 ve atama kapsamı
+raporlar. Ayrıca hiyerarşik POI ataması ölçüsü, en özgül atamaların ata
+kategorilerini de hesaba katar; böylece doğru üst dala ama farklı alt türe
+atanan POI, düz atama ölçüsünde olduğu gibi bütünüyle yanlış sayılmaz. Bu
+ancestor-closure yaklaşımı hiyerarşik precision/recall/F1 literatüründe
+kullanılır ([Kiritchenko et al., 2006](https://svkir.com/papers/Kiritchenko-et-hierarchical-AI-2006.pdf)).
+Katı yol eşleşmesi farklı ayrıntı düzeylerini hata sayar; kabul edilebilir
+alternatifleri belirlemek için uzman incelemesinin yerine geçmez. Referans
+taksonomi aynı değerlendirilen POI örneği ve açık bir etiketleme yönergesi
+kullanılarak oluşturulmalıdır.
 
 Kavram, `is-a` ilişkisi ve POI ataması için insan karar yönergesi
 [taksonomi değerlendirme kılavuzunda](taxonomy-review-guide.md), kayıt biçimi

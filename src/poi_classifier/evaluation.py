@@ -4,7 +4,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from poi_classifier.taxonomy import Taxonomy
+from poi_classifier.taxonomy import POICategoryAssignment, Taxonomy
 from poi_classifier.text import normalize_label
 
 CategoryPath = tuple[str, ...]
@@ -29,6 +29,7 @@ class TaxonomyEvaluation:
     nodes: SetMetrics
     edges: SetMetrics
     assignments: SetMetrics
+    hierarchical_assignments: SetMetrics
     prediction_coverage: float
     reference_coverage: float
     poi_count: int
@@ -63,6 +64,14 @@ def evaluate_taxonomy(
         (item.poi_id, reference_paths[item.category_id])
         for item in reference.assignments
     }
+    prediction_ancestor_assignments = _ancestor_assignments(
+        prediction.assignments,
+        prediction_paths,
+    )
+    reference_ancestor_assignments = _ancestor_assignments(
+        reference.assignments,
+        reference_paths,
+    )
 
     prediction_covered = {poi_id for poi_id, _ in prediction_assignments}
     reference_covered = {poi_id for poi_id, _ in reference_assignments}
@@ -75,6 +84,10 @@ def evaluate_taxonomy(
         ),
         edges=_set_metrics(prediction_edges, reference_edges),
         assignments=_set_metrics(prediction_assignments, reference_assignments),
+        hierarchical_assignments=_set_metrics(
+            prediction_ancestor_assignments,
+            reference_ancestor_assignments,
+        ),
         prediction_coverage=(
             len(prediction_covered) / denominator if denominator else 0.0
         ),
@@ -83,6 +96,20 @@ def evaluate_taxonomy(
         ),
         poi_count=denominator,
     )
+
+
+def _ancestor_assignments(
+    assignments: Iterable[POICategoryAssignment],
+    paths: dict[str, CategoryPath],
+) -> set[tuple[str, CategoryPath]]:
+    """Expand each POI label to its complete path, deduplicating ancestors."""
+
+    expanded = set()
+    for assignment in assignments:
+        path = paths[assignment.category_id]
+        for end in range(1, len(path) + 1):
+            expanded.add((assignment.poi_id, path[:end]))
+    return expanded
 
 
 def _category_paths(taxonomy: Taxonomy) -> dict[str, CategoryPath]:

@@ -64,6 +64,31 @@ denetimi amacıyla gösterilir. Adaylar, destekleyen POI adlarıyla birlikte
 incelenebilir. İlgili alanlar ve sınırlar için
 [araştırma tasarımına](docs/research-design.md) bakın.
 
+### Taksonomi ilişki önerileri
+
+İlk aşamada sabit bir örneklemden terim adayları ve destek POI'leri çıkarılır;
+boş kavram değerlendirme dosyası `data/interim/hierarchy-pilot/candidate-review.csv`
+olarak yazılır:
+
+```powershell
+python -m poi_classifier.hierarchy_pilot --partition Food_and_Beverage --sample-size 500 --seed 2026 --min-support 3
+```
+
+İnceleme dosyasını kopyalayıp `place_type_candidate` ve `include_in_taxonomy`
+sütunlarını `yes`, `no` veya `uncertain` ile doldurun. Ardından aynı bölüm,
+örneklem, seed ve destek eşiğini koruyarak ilişki önerilerini üretin:
+
+```powershell
+python -m poi_classifier.hierarchy_pilot --partition Food_and_Beverage --sample-size 500 --seed 2026 --min-support 3 --reviewed-candidates experiments/pilots/reviewed-candidates.csv
+```
+
+İkinci aşama yalnızca insanın mekân türü ve taksonomi kavramı olarak onayladığı
+adayları kullanır. İlişki hipotezleri `data/interim/hierarchy-pilot/hierarchy-proposals.csv`
+dosyasına, POI kimlikleri ve yöntem ayarları ise manifestine yazılır. Öneriler
+taksonomi değildir; destek kümesi subsumption'ı anlamsal `is-a` ilişkisini tek
+başına doğrulamaz. Girdi örneklemi veya ayarları değişirse inceleme dosyası
+geçersiz sayılır.
+
 Embedding deneylerinin bağımlılıkları gerektiğinde ayrıca eklenebilir:
 
 ```powershell
