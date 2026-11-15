@@ -9,16 +9,22 @@ from poi_classifier.candidate_extraction import (
     NameNgramCandidateExtractor,
     SupportRangeCandidateFilter,
 )
+from poi_classifier.domain import (
+    detect_venue_idioms,
+    extract_agentive_stem,
+    is_noise_candidate_label,
+)
 from poi_classifier.evaluation import summarize_taxonomy_structure
 from poi_classifier.hierarchy import (
     HierarchicalClusteringTaxonomyInducer,
     HybridRelationProposer,
+    KnowledgeGuidedHybridInducer,
     LexicalHeadSubsumptionProposer,
     RelationGraphTaxonomyInducer,
     SubsumptionTaxonomyExpander,
     SupportSubsumptionProposer,
 )
-from poi_classifier.models import POI, TermCandidate
+from poi_classifier.models import AttributeObservation, POI, TermCandidate
 from poi_classifier.pipeline import (
     DirectTaxonomyPipeline,
     StagedTaxonomyPipeline,
@@ -343,11 +349,12 @@ def test_benchmark_pipelines_and_report():
     from poi_classifier.benchmark import (
         build_benchmark_pipelines,
         format_comparison_report,
+        format_taxonomy_tree,
     )
 
     pois = _sample_turkish_pois()
     pipelines = build_benchmark_pipelines(min_support=2)
-    assert len(pipelines) == 5
+    assert len(pipelines) == 6
 
     results = compare_pipelines(pipelines, pois)
     assert [r.pipeline_name for r in results] == [
@@ -356,6 +363,7 @@ def test_benchmark_pipelines_and_report():
         "3-morph-lexical-hybrid",
         "4-seeded-expansion",
         "5-direct-clustering",
+        "6-turkiye-hybrid-engine",
     ]
     assert all(r.structure_metrics.node_count > 0 for r in results)
 
@@ -369,4 +377,136 @@ def test_benchmark_pipelines_and_report():
     assert "Yöntem Karşılaştırma Tablosu" in report
     assert "`3-morph-lexical-hybrid`" in report
     assert "`5-direct-clustering`" in report
+    assert "`6-turkiye-hybrid-engine`" in report
     assert "Balık Restoranı" in report
+    assert "Örnek Tam Yol Dalları" in report
+    assert "Örnek POI'ler Üzerinde Yöntemlerin Yan Yana Atama Karşılaştırması" in report
+    assert "Çok Kanıtlı Türkiye Vaka İncelemeleri" in report
+
+    tree_md = format_taxonomy_tree(results[-1], pois)
+    assert "Türkiye Özgü Hibrit Taksonomi Ağacı" in tree_md
+    assert "Hiyerarşi Ağacı" in tree_md
+    assert "Yeme & İçme" in tree_md
+
+
+def test_turkish_nlp_noise_agentive_and_idioms():
+    assert is_noise_candidate_label("A.Ş.") is True
+    assert is_noise_candidate_label("Ltd. Şti.") is True
+    assert is_noise_candidate_label("Mahallesi") is True
+    assert is_noise_candidate_label("Sokak") is True
+    assert is_noise_candidate_label("Balık Restoranı") is False
+
+    assert extract_agentive_stem("Hamsici") == "hamsi"
+    assert extract_agentive_stem("Hamsicisi") == "hamsi"
+    assert extract_agentive_stem("Kebapçısı") == "kebap"
+    assert extract_agentive_stem("Kokoreççi") == "kokoreç"
+    assert extract_agentive_stem("Künefecisi") == "künefe"
+
+    eatery_idioms = detect_venue_idioms("Hasan'ın Yeri")
+    assert any(sig.concept_id == "food.restaurants" for sig in eatery_idioms)
+
+    # Archaeological site "Ören Yeri" must not trigger the eatery idiom.
+    assert detect_venue_idioms("Efes Ören Yeri") == []
+
+
+def test_knowledge_guided_hybrid_inducer_case_studies():
+    inducer = KnowledgeGuidedHybridInducer(min_dynamic_support=None)
+
+    # 1. Specialist name: Hamsici Hasan
+    d1 = inducer.classify_poi(POI(id="c1", name="Hamsici Hasan"))
+    assert len(d1) == 1
+    assert d1[0].category_path == (
+        "Yeme & İçme",
+        "Restoranlar",
+        "Balık Restoranları",
+        "Hamsici",
+    )
+    assert d1[0].stopping_reason == "reached_most_specific_concept"
+
+    # 2. Cultural / religious: Ayasofya Camisi
+    d2 = inducer.classify_poi(POI(id="c2", name="Ayasofya Camisi"))
+    assert len(d2) == 1
+    assert d2[0].category_path == (
+        "Kültür",
+        "Dini Mekanlar",
+        "İslami Mekanlar",
+        "Camiler",
+    )
+
+    # 3a. Sparse name-only idiom: Hasan'ın Yeri stops safely at Restoranlar
+    d3a = inducer.classify_poi(POI(id="c3a", name="Hasan'ın Yeri"))
+    assert len(d3a) == 1
+    assert d3a[0].category_path == ("Yeme & İçme", "Restoranlar")
+    assert d3a[0].stopping_reason == "stopped_at_supported_ancestor"
+
+    # 3b. Rich multi-evidence (name + hamsi menu): descends to Hamsici
+    poi_rich = POI(
+        id="c3b",
+        name="Hasan'ın Yeri",
+        attribute_observations=(
+            AttributeObservation(
+                key="menu",
+                raw_value=(
+                    "Karadeniz tava hamsi, ızgara hamsi, hamsi kuşu, "
+                    "hamsili pilav, mısır ekmeği"
+                ),
+                source="menu_scrape",
+            ),
+        ),
+    )
+    d3b = inducer.classify_poi(poi_rich)
+    assert len(d3b) == 1
+    assert d3b[0].category_path == (
+        "Yeme & İçme",
+        "Restoranlar",
+        "Balık Restoranları",
+        "Hamsici",
+    )
+    assert d3b[0].confidence > d3a[0].confidence
+
+    # Mixed kebab menu with only one hamsi dish must NOT trigger Hamsici
+    poi_mixed = POI(
+        id="c4",
+        name="Hasan'ın Yeri",
+        attribute_observations=(
+            AttributeObservation(
+                key="menu",
+                raw_value=(
+                    "Adana kebap, urfa kebap, kuzu şiş, pirzola, hamsi tava"
+                ),
+                source="menu_scrape",
+            ),
+        ),
+    )
+    d4 = inducer.classify_poi(poi_mixed)
+    assert all("Hamsici" not in dec.category_path for dec in d4)
+
+    # Martyr dedication in school name must NOT misclassify as police/gendarmerie
+    d_school = inducer.classify_poi(
+        POI(id="c5", name="Kayapa Şehit Jandarma Er Eyüp Gürsoy İlkokulu")
+    )
+    assert [dec.category_path for dec in d_school] == [
+        ("Eğitim", "Okullar", "İlkokullar")
+    ]
+
+    # Ambulance station must classify as health clinic, NOT rail station
+    d_amb = inducer.classify_poi(
+        POI(id="c6", name="İl Ambulans Servisi 2 Nolu İstasyonu")
+    )
+    assert [dec.category_path for dec in d_amb] == [
+        ("Sağlık", "Poliklinikler ve Merkezler")
+    ]
+
+    # Corporate noise alone produces no spurious taxonomy node
+    taxonomy = inducer.induce_from_pois(
+        [
+            POI(id="c1", name="Hamsici Hasan"),
+            POI(id="c2", name="Ayasofya Camisi"),
+            POI(id="c3a", name="Hasan'ın Yeri"),
+            POI(id="noise", name="ABC A.Ş. Ltd. Şti."),
+        ]
+    )
+    taxonomy.validate({"c1", "c2", "c3a", "noise"})
+    assigned_ids = {a.poi_id for a in taxonomy.assignments}
+    assert assigned_ids == {"c1", "c2", "c3a"}
+    assert "noise" not in assigned_ids

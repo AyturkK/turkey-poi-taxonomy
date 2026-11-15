@@ -3,7 +3,7 @@
 import argparse
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -17,12 +17,13 @@ from poi_classifier.data.anythingpoi_turkey import AnythingPOITurkeyAdapter
 from poi_classifier.hierarchy import (
     HierarchicalClusteringTaxonomyInducer,
     HybridRelationProposer,
+    KnowledgeGuidedHybridInducer,
     LexicalHeadSubsumptionProposer,
     RelationGraphTaxonomyInducer,
     SubsumptionTaxonomyExpander,
     SupportSubsumptionProposer,
 )
-from poi_classifier.models import POI
+from poi_classifier.models import AttributeObservation, POI
 from poi_classifier.paths import DATA_DIR
 from poi_classifier.pipeline import (
     DirectTaxonomyPipeline,
@@ -147,6 +148,12 @@ def build_benchmark_pipelines(*, min_support: int = 3) -> list[TaxonomyPipeline]
                 excluded_tokens=DEFAULT_EXCLUDED_TOKENS,
             ),
         ),
+        DirectTaxonomyPipeline(
+            name="6-turkiye-hybrid-engine",
+            inducer=KnowledgeGuidedHybridInducer(
+                min_dynamic_support=min_support,
+            ),
+        ),
     ]
 
 
@@ -236,6 +243,346 @@ def load_or_create_blind_sample(
     return blind_pois, metadata
 
 
+PREFERRED_COMPARISON_PIPELINES = (
+    "1-ngram-subsumption",
+    "3-morph-lexical-hybrid",
+    "4-seeded-expansion",
+    "5-direct-clustering",
+    "6-turkiye-hybrid-engine",
+)
+
+
+@dataclass(frozen=True)
+class _TaxonomyIndex:
+    nodes_by_id: dict[str, str]
+    children_map: dict[str, list[str]]
+    parents_map: dict[str, str]
+    direct_pois: dict[str, list[str]]
+    subtree_pois: dict[str, list[str]]
+    full_paths: dict[str, str]
+    depths: dict[str, int]
+    root_ids: tuple[str, ...]
+
+
+def _index_taxonomy(taxonomy: Taxonomy) -> _TaxonomyIndex:
+    nodes_by_id = {node.id: node.label for node in taxonomy.nodes}
+    children_map: dict[str, list[str]] = defaultdict(list)
+    parents_map: dict[str, str] = {}
+    for edge in taxonomy.edges:
+        children_map[edge.parent_id].append(edge.child_id)
+        parents_map[edge.child_id] = edge.parent_id
+
+    direct_sets: dict[str, set[str]] = defaultdict(set)
+    for assignment in taxonomy.assignments:
+        direct_sets[assignment.category_id].add(assignment.poi_id)
+    direct_pois = {cat_id: sorted(poi_ids) for cat_id, poi_ids in direct_sets.items()}
+
+    subtree_cache: dict[str, list[str]] = {}
+
+    def _collect_subtree(cat_id: str) -> list[str]:
+        if cat_id in subtree_cache:
+            return subtree_cache[cat_id]
+        collected = set(direct_sets.get(cat_id, ()))
+        for child_id in children_map.get(cat_id, ()):
+            collected.update(_collect_subtree(child_id))
+        ordered = sorted(collected)
+        subtree_cache[cat_id] = ordered
+        return ordered
+
+    full_paths: dict[str, str] = {}
+    depths: dict[str, int] = {}
+    for cat_id in nodes_by_id:
+        _collect_subtree(cat_id)
+        chain: list[str] = []
+        cursor: str | None = cat_id
+        seen: set[str] = set()
+        while cursor is not None and cursor not in seen:
+            seen.add(cursor)
+            chain.append(nodes_by_id[cursor])
+            cursor = parents_map.get(cursor)
+        chain.reverse()
+        full_paths[cat_id] = " > ".join(chain)
+        depths[cat_id] = len(chain)
+
+    root_ids = tuple(node.id for node in taxonomy.nodes if node.id not in parents_map)
+    return _TaxonomyIndex(
+        nodes_by_id=nodes_by_id,
+        children_map=dict(children_map),
+        parents_map=parents_map,
+        direct_pois=direct_pois,
+        subtree_pois=subtree_cache,
+        full_paths=full_paths,
+        depths=depths,
+        root_ids=root_ids,
+    )
+
+
+def _escape_md_cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def _format_poi_examples(
+    poi_ids: Sequence[str],
+    pois_by_id: Mapping[str, POI],
+    *,
+    limit: int = 3,
+) -> str:
+    names = sorted(
+        (pois_by_id[pid].name or pid for pid in poi_ids),
+        key=str.casefold,
+    )
+    shown = names[:limit]
+    if len(names) > limit:
+        return f"{', '.join(shown)}, +{len(names) - limit} diğer"
+    return ", ".join(shown)
+
+
+def _poi_paths_by_id(
+    taxonomy: Taxonomy,
+    index: _TaxonomyIndex,
+) -> dict[str, list[tuple[int, str]]]:
+    per_poi: dict[str, list[tuple[int, str]]] = defaultdict(list)
+    for assignment in taxonomy.assignments:
+        depth = index.depths.get(assignment.category_id, 1)
+        path = index.full_paths.get(assignment.category_id, assignment.category_id)
+        per_poi[assignment.poi_id].append((depth, path))
+
+    deduped: dict[str, list[tuple[int, str]]] = {}
+    for poi_id, items in per_poi.items():
+        items.sort(key=lambda item: (-item[0], item[1].casefold()))
+        seen_paths: set[str] = set()
+        unique_items: list[tuple[int, str]] = []
+        for depth, path in items:
+            if path not in seen_paths:
+                seen_paths.add(path)
+                unique_items.append((depth, path))
+        deduped[poi_id] = unique_items
+    return deduped
+
+
+def _select_showcase_pois(
+    pois: Sequence[POI],
+    columns: Sequence[TaxonomyPipelineResult],
+    paths_by_pipeline: Mapping[str, Mapping[str, list[tuple[int, str]]]],
+    *,
+    max_rows: int = 14,
+) -> list[POI]:
+    hybrid_name = "6-turkiye-hybrid-engine"
+    other_names = [r.pipeline_name for r in columns if r.pipeline_name != hybrid_name]
+    selected: list[POI] = []
+    selected_ids: set[str] = set()
+
+    def _other_cov(poi_id: str) -> int:
+        return sum(1 for pname in other_names if poi_id in paths_by_pipeline.get(pname, {}))
+
+    def _hybrid_info(poi_id: str) -> tuple[int, str, str]:
+        entries = paths_by_pipeline.get(hybrid_name, {}).get(poi_id, [])
+        if not entries:
+            return 0, "", ""
+        top_depth, top_path = entries[0]
+        root_label = top_path.split(" > ", 1)[0]
+        return top_depth, top_path, root_label
+
+    def _take(candidates: Sequence[POI], quota: int, *, diversify_by_path: bool = False, diversify_by_root: bool = False) -> None:
+        taken = 0
+        seen_keys: set[str] = set()
+        for poi in candidates:
+            if len(selected) >= max_rows or taken >= quota:
+                break
+            if poi.id in selected_ids:
+                continue
+            _, top_path, root_label = _hybrid_info(poi.id)
+            if diversify_by_path and top_path in seen_keys:
+                continue
+            if diversify_by_root and root_label in seen_keys:
+                continue
+            if diversify_by_path and top_path:
+                seen_keys.add(top_path)
+            elif diversify_by_root and root_label:
+                seen_keys.add(root_label)
+            selected.append(poi)
+            selected_ids.add(poi.id)
+            taken += 1
+
+    depth4 = [p for p in pois if _hybrid_info(p.id)[0] >= 4]
+    depth4.sort(key=lambda p: (-_other_cov(p.id), p.name.casefold()))
+    _take(depth4, 5, diversify_by_path=True)
+
+    depth3 = [p for p in pois if _hybrid_info(p.id)[0] == 3]
+    depth3.sort(key=lambda p: (-_other_cov(p.id), p.name.casefold()))
+    _take(depth3, 5, diversify_by_root=True)
+    _take(depth3, max(0, 10 - len(selected)), diversify_by_path=True)
+
+    depth2 = [p for p in pois if _hybrid_info(p.id)[0] == 2]
+    depth2.sort(key=lambda p: (-_other_cov(p.id), p.name.casefold()))
+    _take(depth2, 2, diversify_by_root=True)
+
+    contrasts = [
+        p
+        for p in pois
+        if _hybrid_info(p.id)[0] == 0 and _other_cov(p.id) > 0
+    ]
+    contrasts.sort(key=lambda p: (-_other_cov(p.id), p.name.casefold()))
+    _take(contrasts, 3)
+
+    remaining = sorted(
+        pois,
+        key=lambda p: (
+            -(1 if _hybrid_info(p.id)[0] > 0 else 0),
+            -_hybrid_info(p.id)[0],
+            -_other_cov(p.id),
+            p.name.casefold(),
+        ),
+    )
+    _take(remaining, max_rows - len(selected))
+    return selected
+
+
+def format_side_by_side_poi_table(
+    results: Sequence[TaxonomyPipelineResult],
+    pois: Sequence[POI],
+    indices_by_pipeline: Mapping[str, _TaxonomyIndex] | None = None,
+    *,
+    max_rows: int = 14,
+) -> str:
+    """Render a side-by-side table comparing category paths assigned to sample POIs."""
+
+    by_name = {r.pipeline_name: r for r in results}
+    columns = [by_name[name] for name in PREFERRED_COMPARISON_PIPELINES if name in by_name]
+    if not columns:
+        columns = list(results)
+    if not columns or not pois:
+        return ""
+
+    idx_map = dict(indices_by_pipeline or {})
+    paths_by_pipeline: dict[str, dict[str, list[tuple[int, str]]]] = {}
+    for result in columns:
+        idx = idx_map.get(result.pipeline_name) or _index_taxonomy(result.taxonomy)
+        paths_by_pipeline[result.pipeline_name] = _poi_paths_by_id(result.taxonomy, idx)
+
+    showcase_pois = _select_showcase_pois(
+        pois, columns, paths_by_pipeline, max_rows=max_rows
+    )
+    header = "| POI | " + " | ".join(f"`{r.pipeline_name}`" for r in columns) + " |"
+    sep = "| --- | " + " | ".join("---" for _ in columns) + " |"
+    lines = [
+        "## Örnek POI'ler Üzerinde Yöntemlerin Yan Yana Atama Karşılaştırması",
+        "",
+        header,
+        sep,
+    ]
+    for poi in showcase_pois:
+        poi_label = _escape_md_cell(poi.name or poi.id)
+        cells: list[str] = []
+        for col in columns:
+            entries = paths_by_pipeline[col.pipeline_name].get(poi.id, [])
+            if not entries:
+                cells.append("—")
+            else:
+                cells.append(_escape_md_cell(" ; ".join(item[1] for item in entries)))
+        lines.append(f"| {poi_label} | " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def format_taxonomy_tree(
+    result: TaxonomyPipelineResult,
+    pois: Sequence[POI],
+    *,
+    max_examples_per_node: int = 5,
+    max_unassigned_examples: int = 20,
+) -> str:
+    """Render the full populated hierarchy tree of a taxonomy with example POIs."""
+
+    pois_by_id = {poi.id: poi for poi in pois}
+    index = _index_taxonomy(result.taxonomy)
+    metrics = result.structure_metrics
+    active_nodes = sum(
+        1 for node in result.taxonomy.nodes if index.subtree_pois.get(node.id)
+    )
+    lines = [
+        f"# Türkiye Özgü Hibrit Taksonomi Ağacı (`{result.pipeline_name}`)",
+        "",
+        (
+            f"- Kapsanan POI: **{metrics.covered_poi_count} / {len(pois)}** "
+            f"(%{metrics.poi_coverage * 100:.1f})"
+        ),
+        (
+            f"- Aktif / Toplam Düğüm: **{active_nodes} / {metrics.node_count}**, "
+            f"Kök: **{metrics.root_count}**, Maksimum Derinlik: **{metrics.max_depth}**"
+        ),
+        "",
+        "## Hiyerarşi Ağacı",
+        "",
+    ]
+
+    populated_roots = [
+        root_id for root_id in index.root_ids if index.subtree_pois.get(root_id)
+    ]
+    populated_roots.sort(
+        key=lambda rid: (-len(index.subtree_pois[rid]), index.nodes_by_id[rid].casefold())
+    )
+
+    def _render_node(node_id: str, depth_level: int) -> None:
+        total_pois = index.subtree_pois.get(node_id, ())
+        if not total_pois:
+            return
+        direct = index.direct_pois.get(node_id, ())
+        populated_children = [
+            cid
+            for cid in index.children_map.get(node_id, ())
+            if index.subtree_pois.get(cid)
+        ]
+        populated_children.sort(
+            key=lambda cid: (
+                -len(index.subtree_pois[cid]),
+                index.nodes_by_id[cid].casefold(),
+            )
+        )
+        label = index.nodes_by_id[node_id]
+        if direct and populated_children:
+            count_text = f"toplam {len(total_pois)} POI, doğrudan {len(direct)}"
+        else:
+            count_text = f"{len(total_pois)} POI"
+
+        examples = ""
+        if direct:
+            examples = (
+                " — Örnekler: "
+                + _format_poi_examples(
+                    direct, pois_by_id, limit=max_examples_per_node
+                )
+            )
+        indent = "  " * depth_level
+        lines.append(f"{indent}- **{label}** ({count_text}){examples}")
+        for child_id in populated_children:
+            _render_node(child_id, depth_level + 1)
+
+    if not populated_roots:
+        lines.append("- (Hiçbir kategoriye POI atanmadı)")
+    else:
+        for root_id in populated_roots:
+            _render_node(root_id, 0)
+
+    assigned_ids = {a.poi_id for a in result.taxonomy.assignments}
+    unassigned = [poi for poi in pois if poi.id not in assigned_ids]
+    lines.extend(
+        [
+            "",
+            f"## Kapsam Dışı Kalan POI'ler (Yetersiz / Belirsiz Kanıt: {len(unassigned)})",
+            "",
+        ]
+    )
+    if not unassigned:
+        lines.append("- Tüm POI'ler en az bir kategoriye atandı.")
+    else:
+        step = max(1, len(unassigned) // max_unassigned_examples)
+        sampled = unassigned[::step][:max_unassigned_examples]
+        for poi in sampled:
+            lines.append(f"- `{poi.name or poi.id}` (`{poi.id}`)")
+
+    return "\n".join(lines) + "\n"
+
+
 def format_comparison_report(
     results: Sequence[TaxonomyPipelineResult],
     pois: Sequence[POI],
@@ -247,6 +594,7 @@ def format_comparison_report(
     """Render a readable Markdown report comparing pipeline metrics and sample branches."""
 
     pois_by_id = {poi.id: poi for poi in pois}
+    indices = {result.pipeline_name: _index_taxonomy(result.taxonomy) for result in results}
     lines = [
         "# POI Taksonomi Yöntem Karşılaştırma Raporu",
         "",
@@ -271,71 +619,115 @@ def format_comparison_report(
     for result in results:
         lines.extend(["", f"## {result.pipeline_name}"])
         taxonomy = result.taxonomy
-        nodes_by_id = {node.id: node.label for node in taxonomy.nodes}
-        children_map: dict[str, list[str]] = defaultdict(list)
-        parents_map: dict[str, str] = {}
-        for edge in taxonomy.edges:
-            children_map[edge.parent_id].append(edge.child_id)
-            parents_map[edge.child_id] = edge.parent_id
+        idx = indices[result.pipeline_name]
 
-        direct_pois: dict[str, list[str]] = defaultdict(list)
-        for assignment in taxonomy.assignments:
-            direct_pois[assignment.category_id].append(assignment.poi_id)
+        lines.append("### Örnek Tam Yol Dalları (Kök > ... > Alt Kategori)")
+        non_root_nodes = [
+            node.id
+            for node in taxonomy.nodes
+            if idx.depths[node.id] >= 2 and idx.subtree_pois.get(node.id)
+        ]
+        if not non_root_nodes:
+            non_root_nodes = [node.id for node in taxonomy.nodes if idx.depths[node.id] >= 2]
 
-        subtree_cache: dict[str, list[str]] = {}
-
-        def _subtree_pois(cat_id: str) -> list[str]:
-            if cat_id in subtree_cache:
-                return subtree_cache[cat_id]
-            collected = set(direct_pois.get(cat_id, ()))
-            for child_id in children_map.get(cat_id, ()):
-                collected.update(_subtree_pois(child_id))
-            ordered = sorted(collected)
-            subtree_cache[cat_id] = ordered
-            return ordered
-
-        lines.append("### Örnek Hiyerarşi Dalları (Ebeveyn > Çocuk)")
-        if not taxonomy.edges:
+        if not taxonomy.edges or not non_root_nodes:
             lines.append("- (Ebeveyn-çocuk kenarı üretilmedi)")
         else:
-            sorted_edges = sorted(
-                taxonomy.edges,
-                key=lambda edge: (
-                    -len(_subtree_pois(edge.child_id)),
-                    nodes_by_id[edge.parent_id].casefold(),
-                    nodes_by_id[edge.child_id].casefold(),
-                ),
-            )
-            for edge in sorted_edges[:10]:
-                child_pois = _subtree_pois(edge.child_id)
-                examples = ", ".join(
-                    pois_by_id[pid].name or pid for pid in child_pois[:3]
+            non_root_nodes.sort(
+                key=lambda cat_id: (
+                    -idx.depths[cat_id],
+                    -len(idx.subtree_pois.get(cat_id, ())),
+                    idx.full_paths[cat_id].casefold(),
                 )
+            )
+            for cat_id in non_root_nodes[:12]:
+                branch_pois = idx.subtree_pois.get(cat_id, ())
+                examples = _format_poi_examples(branch_pois, pois_by_id, limit=3)
                 suffix = f": {examples}" if examples else ""
                 lines.append(
-                    f"- {nodes_by_id[edge.parent_id]} > {nodes_by_id[edge.child_id]} "
-                    f"({len(child_pois)} POI{suffix})"
+                    f"- {idx.full_paths[cat_id]} ({len(branch_pois)} POI{suffix})"
                 )
 
         lines.append("### En Çok POI Kapsayan Kök Kategoriler")
-        roots = [node.id for node in taxonomy.nodes if node.id not in parents_map]
         roots_with_support = [
-            (root_id, _subtree_pois(root_id))
-            for root_id in roots
-            if _subtree_pois(root_id)
+            (root_id, idx.subtree_pois[root_id])
+            for root_id in idx.root_ids
+            if idx.subtree_pois.get(root_id)
         ]
         if not roots_with_support:
             lines.append("- (Atanan POI yok)")
         else:
             roots_with_support.sort(
-                key=lambda item: (-len(item[1]), nodes_by_id[item[0]].casefold())
+                key=lambda item: (-len(item[1]), idx.nodes_by_id[item[0]].casefold())
             )
             for root_id, poi_ids in roots_with_support[:10]:
-                examples = ", ".join(
-                    pois_by_id[pid].name or pid for pid in poi_ids[:3]
-                )
+                examples = _format_poi_examples(poi_ids, pois_by_id, limit=3)
                 lines.append(
-                    f"- {nodes_by_id[root_id]} ({len(poi_ids)} POI: {examples})"
+                    f"- {idx.nodes_by_id[root_id]} ({len(poi_ids)} POI: {examples})"
+                )
+
+    side_by_side = format_side_by_side_poi_table(results, pois, indices)
+    if side_by_side:
+        lines.extend(["", side_by_side.rstrip()])
+
+    lines.extend(["", run_case_study_showcase().rstrip()])
+    return "\n".join(lines) + "\n"
+
+
+def run_case_study_showcase() -> str:
+    """Demonstrate calibrated multi-evidence classification on Türkiye case studies."""
+
+    inducer = KnowledgeGuidedHybridInducer(min_dynamic_support=None)
+    cases = [
+        (
+            "Uzmanlaşmış İsim (Sadece Ad)",
+            POI(id="case-1", name="Hamsici Hasan"),
+        ),
+        (
+            "Kültürel / Dini Mekân (Sadece Ad)",
+            POI(id="case-2", name="Ayasofya Camisi"),
+        ),
+        (
+            "Türkçe Mekan Deyimi — Yetersiz Kanıt (Sadece Ad)",
+            POI(id="case-3a", name="Hasan'ın Yeri"),
+        ),
+        (
+            "Türkçe Mekan Deyimi + Zengin Menü Gözlemi (Ad + Menü)",
+            POI(
+                id="case-3b",
+                name="Hasan'ın Yeri",
+                attribute_observations=(
+                    AttributeObservation(
+                        key="menu",
+                        raw_value=(
+                            "Karadeniz tava hamsi, ızgara hamsi, hamsi kuşu, "
+                            "hamsili pilav, mısır ekmeği"
+                        ),
+                        source="menu_scrape",
+                    ),
+                ),
+            ),
+        ),
+    ]
+
+    lines = ["## Çok Kanıtlı Türkiye Vaka İncelemeleri (Confidence-Gated)"]
+    for title, poi in cases:
+        decisions = inducer.classify_poi(poi)
+        lines.append(f"### {title}: `{poi.name}`")
+        if not decisions:
+            lines.append("- Atama yapılmadı (yetersiz kanıt)")
+            continue
+        for decision in decisions:
+            path_text = " > ".join(decision.category_path)
+            lines.append(
+                f"- **Taksonomi Yolu:** `{path_text}` "
+                f"(güven: `{decision.confidence:.2f}`, durum: `{decision.stopping_reason}`)"
+            )
+            for sig in decision.evidence:
+                lines.append(
+                    f"  - Kanıt [`{sig.field}` | kaynak=`{sig.source}`]: "
+                    f"`{sig.matched_text}` -> `{sig.concept_id}` "
+                    f"(ağırlık=`{sig.weight:.2f}`; {sig.reason})"
                 )
 
     return "\n".join(lines) + "\n"
@@ -379,6 +771,18 @@ def run_benchmark(
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.write_text(report, encoding="utf-8")
 
+    hybrid_result = next(
+        (r for r in results if r.pipeline_name == "6-turkiye-hybrid-engine"),
+        None,
+    )
+    hybrid_tree_path: Path | None = None
+    if hybrid_result is not None:
+        hybrid_tree_path = output_dir / "turkiye-hybrid-tree.md"
+        hybrid_tree_path.write_text(
+            format_taxonomy_tree(hybrid_result, pois),
+            encoding="utf-8",
+        )
+
     manifest = {
         "experiment_id": "multi-partition-blind-benchmark",
         "sampling": {
@@ -393,6 +797,14 @@ def run_benchmark(
         "parameters": {
             "min_support": min_support,
             "excluded_tokens": list(DEFAULT_EXCLUDED_TOKENS),
+        },
+        "artifacts": {
+            "summary_path": str(summary_path),
+            **(
+                {"hybrid_tree_path": str(hybrid_tree_path)}
+                if hybrid_tree_path is not None
+                else {}
+            ),
         },
         "pipelines": [
             {

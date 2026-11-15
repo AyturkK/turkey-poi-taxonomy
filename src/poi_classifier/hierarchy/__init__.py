@@ -3,6 +3,11 @@
 from poi_classifier.hierarchy.clustering import (
     HierarchicalClusteringTaxonomyInducer,
 )
+from poi_classifier.hierarchy.evidence_classifier import (
+    EvidenceSignal,
+    KnowledgeGuidedHybridInducer,
+    POIClassificationDecision,
+)
 from poi_classifier.hierarchy.expander import SubsumptionTaxonomyExpander
 from poi_classifier.hierarchy.inducer import RelationGraphTaxonomyInducer
 from poi_classifier.hierarchy.lexical import (
@@ -14,9 +19,12 @@ from poi_classifier.taxonomy import DirectTaxonomyInducer
 
 __all__ = [
     "DirectTaxonomyInducer",
+    "EvidenceSignal",
     "HierarchicalClusteringTaxonomyInducer",
     "HybridRelationProposer",
+    "KnowledgeGuidedHybridInducer",
     "LexicalHeadSubsumptionProposer",
+    "POIClassificationDecision",
     "RelationGraphTaxonomyInducer",
     "SubsumptionTaxonomyExpander",
     "SupportSubsumptionProposer",
