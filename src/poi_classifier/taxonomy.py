@@ -5,7 +5,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from poi_classifier.models import TermCandidate
+from poi_classifier.models import POI, TermCandidate
 
 
 @dataclass(frozen=True)
@@ -141,3 +141,9 @@ class HierarchyRelationProposer(Protocol):
         self,
         candidates: Sequence[TermCandidate],
     ) -> list[TaxonomyEdgeCandidate]: ...
+
+
+class DirectTaxonomyInducer(Protocol):
+    """Induce a taxonomy directly from POI records without candidate extraction."""
+
+    def induce_from_pois(self, pois: Sequence[POI]) -> Taxonomy: ...

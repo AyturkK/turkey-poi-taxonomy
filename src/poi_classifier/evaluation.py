@@ -23,6 +23,21 @@ class SetMetrics:
 
 
 @dataclass(frozen=True)
+class TaxonomyStructureMetrics:
+    """Intrinsic structural summary of a taxonomy and its POI coverage."""
+
+    node_count: int
+    root_count: int
+    leaf_count: int
+    edge_count: int
+    max_depth: int
+    mean_branching_factor: float
+    covered_poi_count: int
+    poi_coverage: float
+    mean_categories_per_covered_poi: float
+
+
+@dataclass(frozen=True)
 class TaxonomyEvaluation:
     """Strict reference comparison, with coverage reported separately."""
 
@@ -33,6 +48,84 @@ class TaxonomyEvaluation:
     prediction_coverage: float
     reference_coverage: float
     poi_count: int
+
+
+def summarize_taxonomy_structure(
+    taxonomy: Taxonomy,
+    *,
+    poi_ids: Iterable[str] | None = None,
+) -> TaxonomyStructureMetrics:
+    """Compute intrinsic tree shape and POI assignment coverage metrics."""
+
+    known_poi_ids = set(poi_ids) if poi_ids is not None else None
+    taxonomy.validate(known_poi_ids)
+
+    node_count = len(taxonomy.nodes)
+    edge_count = len(taxonomy.edges)
+    if node_count == 0:
+        return TaxonomyStructureMetrics(
+            node_count=0,
+            root_count=0,
+            leaf_count=0,
+            edge_count=0,
+            max_depth=0,
+            mean_branching_factor=0.0,
+            covered_poi_count=0,
+            poi_coverage=0.0,
+            mean_categories_per_covered_poi=0.0,
+        )
+
+    parents: dict[str, str] = {}
+    children: dict[str, list[str]] = defaultdict(list)
+    for edge in taxonomy.edges:
+        parents[edge.child_id] = edge.parent_id
+        children[edge.parent_id].append(edge.child_id)
+
+    roots = [node.id for node in taxonomy.nodes if node.id not in parents]
+    leaves = [node.id for node in taxonomy.nodes if not children[node.id]]
+    non_leaf_degrees = [
+        len(children[node.id]) for node in taxonomy.nodes if children[node.id]
+    ]
+    mean_branching_factor = (
+        sum(non_leaf_degrees) / len(non_leaf_degrees) if non_leaf_degrees else 0.0
+    )
+
+    max_depth = 0
+    stack = [(root_id, 1) for root_id in roots]
+    while stack:
+        node_id, depth = stack.pop()
+        if depth > max_depth:
+            max_depth = depth
+        for child_id in children[node_id]:
+            stack.append((child_id, depth + 1))
+
+    assigned_by_poi: dict[str, set[str]] = defaultdict(set)
+    for assignment in taxonomy.assignments:
+        assigned_by_poi[assignment.poi_id].add(assignment.category_id)
+
+    covered_poi_count = len(assigned_by_poi)
+    if known_poi_ids is not None:
+        poi_coverage = (
+            covered_poi_count / len(known_poi_ids) if known_poi_ids else 0.0
+        )
+    else:
+        poi_coverage = 1.0 if covered_poi_count > 0 else 0.0
+
+    mean_categories = (
+        len(taxonomy.assignments) / covered_poi_count if covered_poi_count else 0.0
+    )
+
+    return TaxonomyStructureMetrics(
+        node_count=node_count,
+        root_count=len(roots),
+        leaf_count=len(leaves),
+        edge_count=edge_count,
+        max_depth=max_depth,
+        mean_branching_factor=mean_branching_factor,
+        covered_poi_count=covered_poi_count,
+        poi_coverage=poi_coverage,
+        mean_categories_per_covered_poi=mean_categories,
+    )
 
 
 def evaluate_taxonomy(

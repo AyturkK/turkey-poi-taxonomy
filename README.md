@@ -89,6 +89,29 @@ taksonomi değildir; destek kümesi subsumption'ı anlamsal `is-a` ilişkisini t
 başına doğrulamaz. Girdi örneklemi veya ayarları değişirse inceleme dosyası
 geçersiz sayılır.
 
+### Çok bölümlü sızıntısız yöntem karşılaştırması (`benchmark`)
+
+Tüm 18 AnythingPOI Parquet bölümünden eşit sayıda POI'yi (`id` ve `name` dışında
+hiçbir kategori/bölüm sütununu okumadan) kör havuzda toplayıp 5 farklı
+taksonomi yaklaşımını aynı girdi üzerinde yan yana karşılaştırmak için:
+
+```powershell
+.\activate_py.ps1
+python -m poi_classifier.benchmark --per-partition 30 --seed 2026 --min-support 3
+```
+
+Başlıca bayraklar:
+- `--per-partition`: Her bölümden alınacak örneklem sayısı (varsayılan `30`, toplam 540 POI)
+- `--seed`: Tekrarlanabilir reservoir sampling tohumu (varsayılan `2026`)
+- `--min-support`: Aday/küme en az POI desteği eşiği (varsayılan `3`)
+- `--partitions`: İsteğe bağlı alt bölüm listesi (örn. `--partitions Retail Services`)
+- `--output-dir`: Çıktı klasörü (varsayılan `data/interim/benchmark`)
+- `--refresh-sample`: Önbelleğe alınmış örneklem yerine ZIP arşivini yeniden tarar
+
+Karşılaştırma tablosu, örnek hiyerarşi dalları ve üretilen JSON taksonomileri
+`data/interim/benchmark/` altına (`summary.md`, `manifest.json`, `taxonomies/*.json`)
+kaydedilir.
+
 Embedding deneylerinin bağımlılıkları gerektiğinde ayrıca eklenebilir:
 
 ```powershell

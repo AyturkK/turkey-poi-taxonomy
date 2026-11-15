@@ -81,7 +81,7 @@ def test_missing_required_columns_raise_error(tmp_path):
     path = tmp_path / "sample.zip"
     _create_archive(path, pd.DataFrame([{"id": "poi-1"}]))
 
-    with pytest.raises(ValueError, match="Missing required"):
+    with pytest.raises(ValueError, match="Missing selected AnythingPOI columns"):
         AnythingPOITurkeyAdapter(path).load()
 
 
@@ -98,5 +98,5 @@ def test_missing_archive_member_raises_error(tmp_path):
     with zipfile.ZipFile(path, "w"):
         pass
 
-    with pytest.raises(KeyError):
+    with pytest.raises(ValueError, match=r"Archive contains no data/\*\.parquet files"):
         AnythingPOITurkeyAdapter(path).load()

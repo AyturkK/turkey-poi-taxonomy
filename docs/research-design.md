@@ -179,6 +179,35 @@ Bir algoritma karşılaştırmasında yalnızca ilgili bileşen değiştirilir; 
 tek seferde bir özellik grubunu veya modülü çıkarır. Böylece değişimin çıktıya
 etkisi yorumlanabilir.
 
+### Modüler deney hatları ve kavram-çıkarımsız yaklaşım
+
+`poi_classifier.pipeline` modülü, literatürdeki iki temel taksonomi kurma
+paradigmasını aynı `POI` örneklemi üzerinde yan yana karşılaştırılabilir biçimde
+bir araya getirir:
+
+- **Aşamalı terim merkezli hat (`StagedTaxonomyPipeline`):** Değiştirilebilir bir
+  `CandidateExtractor` (ör. `NameNgramCandidateExtractor`,
+  `MorphologicalPhraseCandidateExtractor`, `ExactNameCandidateExtractor`,
+  `FieldValueCandidateExtractor` veya `CompositeCandidateExtractor`) ve isteğe
+  bağlı bir `CandidateFilter` çıktısını, sıfırdan indüksiyon yapan bir
+  `TaxonomyInducer` (`RelationGraphTaxonomyInducer`) veya tohum genişletme yapan
+  bir `TaxonomyExpander` (`SubsumptionTaxonomyExpander`) bileşenine bağlar.
+  İlişki önericisi katmanı (`SupportSubsumptionProposer`,
+  `LexicalHeadSubsumptionProposer`, `HybridRelationProposer`) ayrı bir protokol
+  üzerinden değiştirilebilir.
+- **Kavram çıkarımı adımı içermeyen doğrudan kümeleme hattı
+  (`DirectTaxonomyPipeline` / `HierarchicalClusteringTaxonomyInducer`):**
+  *TaxaMiner* ve hiyerarşik kümeleme literatüründeki yaklaşıma paralel olarak
+  önceden aday terim çıkarma aşaması çalıştırmaz; doğrudan `POI` kayıtlarını
+  vektörleştirir, azalan kosinüs uzaklığı eşiklerinde çok düzeyli kümeleme yapar
+  ve oluşan küme düğümlerini sonradan ayırt edici terimlerle etiketleyip POI'leri
+  en özgül küme düğümlerine atar.
+
+`compare_pipelines()` işlevi her iki paradigmadaki hatları aynı POI kümesi
+üzerinde çalıştırır; yapısal özet metriklerini (`summarize_taxonomy_structure`) ve
+varsa referans taksonomiye göre değerlendirme sonuçlarını (`evaluate_taxonomy`)
+üretir.
+
 `SupportSubsumptionProposer`, her aday terimin destek POI kimliklerini
 kullanarak `P(parent | child)` ve `P(child | parent)` oranlarını hesaplar.
 Çocuğun destek kümesi ebeveyn adayının içinde daha yüksek oranda yer alıyorsa
