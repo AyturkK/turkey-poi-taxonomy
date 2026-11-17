@@ -85,6 +85,7 @@ _NON_EATERY_YERI_PREFIXES = frozenset(
         "piknik",
         "kamp",
         "park",
+        "pazar",
         "iş",
         "dinlenme",
         "ibadet",
@@ -99,6 +100,7 @@ _NON_EATERY_YERI_PREFIXES = frozenset(
 _NON_EATERY_KONAK_PREFIXES = frozenset(
     {
         "hükümet",
+        "hükumet",
         "valilik",
         "kaymakamlık",
         "belediye",
@@ -122,6 +124,10 @@ _SOFRA_MUTFAK_RE = re.compile(
     r"\b([\wçğıöşü]+)\s+(?:sofrası|sofrasi|mutfağı|mutfagi)\b",
     re.IGNORECASE | re.UNICODE,
 )
+_MEDICAL_TITLE_RE = re.compile(
+    r"\b(?:op\.?\s*dr\.?|prof\.?\s*dr\.?|do[çc]\.?\s*dr\.?|uzm\.?\s*dr\.?|dt\.?|dr\.?)\s+[a-zçğıöşü]{2,}",
+    re.IGNORECASE | re.UNICODE,
+)
 _KONAK_RE = re.compile(
     r"\b([\wçğıöşü]+)\s+(?:konağı|konagi)\b",
     re.IGNORECASE | re.UNICODE,
@@ -140,6 +146,7 @@ class IdiomSignal:
     matched_text: str
     weight: float
     reason: str
+    cue_id: str = "cue:idiom:custom"
 
 
 def is_noise_candidate_label(label: str) -> bool:
@@ -188,7 +195,38 @@ def extract_agentive_stem(token: str) -> str | None:
     return None
 
 
-def detect_venue_idioms(name: str) -> list[IdiomSignal]:
+_POSSESSIVE_YERI_HYPOTHESES: tuple[tuple[str, float, str], ...] = (
+    ("food.restaurants", 0.58, "Turkish possessive '... Yeri' eatery naming idiom"),
+    ("food.cafe.kiraathane", 0.42, "Turkish possessive '... Yeri' kahvehane/kıraathane prior"),
+    ("food.cafe.tea_gardens", 0.38, "Turkish possessive '... Yeri' tea garden prior"),
+    ("sports_outdoors.parks.picnic", 0.25, "Turkish possessive '... Yeri' picnic/mesire prior"),
+)
+
+
+def _append_possessive_yeri_signals(
+    signals: list[IdiomSignal],
+    matched_text: str,
+    *,
+    include_secondary_hypotheses: bool,
+) -> None:
+    limit = len(_POSSESSIVE_YERI_HYPOTHESES) if include_secondary_hypotheses else 1
+    for concept_id, weight, reason in _POSSESSIVE_YERI_HYPOTHESES[:limit]:
+        signals.append(
+            IdiomSignal(
+                concept_id=concept_id,
+                matched_text=matched_text,
+                weight=weight,
+                reason=reason,
+                cue_id="cue:idiom:possessive_yeri",
+            )
+        )
+
+
+def detect_venue_idioms(
+    name: str,
+    *,
+    include_secondary_hypotheses: bool = False,
+) -> list[IdiomSignal]:
     """Detect Turkish venue naming idioms in a POI name."""
 
     normalized = normalize_label(name)
@@ -204,6 +242,7 @@ def detect_venue_idioms(name: str) -> list[IdiomSignal]:
                 matched_text="ocakbaşı",
                 weight=0.88,
                 reason="Turkish 'Ocakbaşı' grill-house idiom",
+                cue_id="cue:idiom:ocakbasi",
             )
         )
 
@@ -215,8 +254,19 @@ def detect_venue_idioms(name: str) -> list[IdiomSignal]:
                 matched_text=sofra_match.group(0),
                 weight=0.68,
                 reason="Turkish culinary venue idiom ('Sofrası'/'Mutfağı')",
+                cue_id="cue:idiom:sofrasi_mutfagi",
             )
         )
+        if include_secondary_hypotheses:
+            signals.append(
+                IdiomSignal(
+                    concept_id="food.restaurants.lokanta",
+                    matched_text=sofra_match.group(0),
+                    weight=0.52,
+                    reason="Turkish culinary frame ('Sofrası'/'Mutfağı') lokanta prior",
+                    cue_id="cue:idiom:sofrasi_mutfagi",
+                )
+            )
 
     konak_match = _KONAK_RE.search(normalized)
     if konak_match and konak_match.group(1) not in _NON_EATERY_KONAK_PREFIXES:
@@ -226,18 +276,26 @@ def detect_venue_idioms(name: str) -> list[IdiomSignal]:
                 matched_text=konak_match.group(0),
                 weight=0.62,
                 reason="Turkish 'Konağı' hospitality/eatery idiom",
+                cue_id="cue:idiom:konagi",
             )
         )
+        if include_secondary_hypotheses:
+            signals.append(
+                IdiomSignal(
+                    concept_id="lodging.pensions",
+                    matched_text=konak_match.group(0),
+                    weight=0.42,
+                    reason="Turkish 'Konağı' guesthouse/konak prior",
+                    cue_id="cue:idiom:konagi",
+                )
+            )
 
     possessive_yeri = _POSSESSIVE_YERI_RE.search(normalized)
     if possessive_yeri and possessive_yeri.group(1) not in _NON_EATERY_YERI_PREFIXES:
-        signals.append(
-            IdiomSignal(
-                concept_id="food.restaurants",
-                matched_text=possessive_yeri.group(0),
-                weight=0.58,
-                reason="Turkish possessive '... Yeri' eatery naming idiom",
-            )
+        _append_possessive_yeri_signals(
+            signals,
+            possessive_yeri.group(0),
+            include_secondary_hypotheses=include_secondary_hypotheses,
         )
     else:
         bare_yeri = _BARE_YERI_RE.search(normalized)
@@ -247,13 +305,15 @@ def detect_venue_idioms(name: str) -> list[IdiomSignal]:
             if len(tokens) >= 2 and tokens[-1] == "yeri":
                 prev = tokens[-2]
                 if prev in {"ın", "in", "un", "ün", "nın", "nin", "nun", "nün"}:
-                    signals.append(
-                        IdiomSignal(
-                            concept_id="food.restaurants",
-                            matched_text=" ".join(tokens[-3:]) if len(tokens) >= 3 else bare_yeri.group(0),
-                            weight=0.58,
-                            reason="Turkish possessive '... Yeri' eatery naming idiom",
-                        )
+                    matched = (
+                        " ".join(tokens[-3:])
+                        if len(tokens) >= 3
+                        else bare_yeri.group(0)
+                    )
+                    _append_possessive_yeri_signals(
+                        signals,
+                        matched,
+                        include_secondary_hypotheses=include_secondary_hypotheses,
                     )
                 elif prev not in _NON_EATERY_YERI_PREFIXES:
                     signals.append(
@@ -262,7 +322,30 @@ def detect_venue_idioms(name: str) -> list[IdiomSignal]:
                             matched_text=bare_yeri.group(0),
                             weight=0.54,
                             reason="Turkish '... Yeri' venue naming idiom",
+                            cue_id="cue:idiom:bare_yeri",
                         )
                     )
+                    if include_secondary_hypotheses:
+                        signals.append(
+                            IdiomSignal(
+                                concept_id="food.cafe.kiraathane",
+                                matched_text=bare_yeri.group(0),
+                                weight=0.36,
+                                reason="Turkish '... Yeri' kahvehane/kıraathane prior",
+                                cue_id="cue:idiom:bare_yeri",
+                            )
+                        )
+
+    medical_match = _MEDICAL_TITLE_RE.search(normalized)
+    if medical_match:
+        signals.append(
+            IdiomSignal(
+                concept_id="health.clinics",
+                matched_text=medical_match.group(0),
+                weight=0.72,
+                reason="Turkish medical practitioner title pattern (Dr./Op.Dr./Prof.Dr.)",
+                cue_id="cue:idiom:medical_title",
+            )
+        )
 
     return signals

@@ -1,5 +1,5 @@
 $localVenv = Join-Path $PSScriptRoot ".venv\Scripts\Activate.ps1"
-$fallbackVenv = "D:\Projects\okul\graduation_project\.venv\Scripts\Activate.ps1"
+$fallbackVenv = "D:\Projects\okul\graduation_project_antigravity\.venv\Scripts\Activate.ps1"
 
 if (Test-Path $localVenv) {
     . $localVenv

@@ -10,11 +10,18 @@ from poi_classifier.candidate_extraction import (
     SupportRangeCandidateFilter,
 )
 from poi_classifier.domain import (
+    CuePatternMiner,
+    EmpiricalBayesCueCalibrator,
     detect_venue_idioms,
     extract_agentive_stem,
     is_noise_candidate_label,
 )
-from poi_classifier.evaluation import summarize_taxonomy_structure
+from poi_classifier.evaluation import (
+    evaluate_intrinsic_taxonomy_quality,
+    evaluate_taxonomy_soft,
+    summarize_taxonomy_structure,
+    wu_palmer_path_similarity,
+)
 from poi_classifier.hierarchy import (
     HierarchicalClusteringTaxonomyInducer,
     HybridRelationProposer,
@@ -375,6 +382,8 @@ def test_benchmark_pipelines_and_report():
         partition_counts={"Food_and_Beverage": 9},
     )
     assert "Yöntem Karşılaştırma Tablosu" in report
+    assert "Bilgi-Kuramsal ve Yapısal Kalite Ölçütleri" in report
+    assert "Yarı-Otomatik Kalıp Madenciliği ve Empirical Bayes Kalibrasyonu" in report
     assert "`3-morph-lexical-hybrid`" in report
     assert "`5-direct-clustering`" in report
     assert "`6-turkiye-hybrid-engine`" in report
@@ -497,6 +506,42 @@ def test_knowledge_guided_hybrid_inducer_case_studies():
         ("Sağlık", "Poliklinikler ve Merkezler")
     ]
 
+    # 3c. Kahvehane reviews override name-only eatery prior cleanly
+    poi_kahvehane = POI(
+        id="c3c",
+        name="Hasan'ın Yeri",
+        attribute_observations=(
+            AttributeObservation(
+                key="reviews",
+                raw_value="Köy kahvesi, demleme çay ocağı, tavla, okey, pişti",
+                source="review_text",
+            ),
+        ),
+    )
+    d3c = inducer.classify_poi(poi_kahvehane)
+    assert [dec.category_path for dec in d3c] == [
+        ("Yeme & İçme", "Kafe ve Çay Mekanları", "Kıraathaneler")
+    ]
+    assert all("Restoranlar" not in dec.category_path for dec in d3c)
+
+    # Compound sub-span & morpho-syntactic NP modifier disambiguation
+    assert [
+        d.category_path
+        for d in inducer.classify_poi(POI(id="c7", name="Aytaç Halı Saha"))
+    ] == [("Spor ve Açık Alan", "Spor Tesisleri", "Halı Sahalar")]
+    assert [
+        d.category_path
+        for d in inducer.classify_poi(POI(id="c8", name="Konak Mobilya"))
+    ] == [("Alışveriş", "Mağazalar", "Mobilya ve Halı")]
+    assert [
+        d.category_path
+        for d in inducer.classify_poi(POI(id="c9", name="Hisar Apartmanı"))
+    ] == [("Konaklama", "Konut ve Siteler")]
+    assert [
+        d.category_path
+        for d in inducer.classify_poi(POI(id="c10", name="Adliye Taksi"))
+    ] == [("Ulaşım", "İstasyon ve Duraklar", "Taksi ve Otoparklar")]
+
     # Corporate noise alone produces no spurious taxonomy node
     taxonomy = inducer.induce_from_pois(
         [
@@ -510,3 +555,149 @@ def test_knowledge_guided_hybrid_inducer_case_studies():
     assigned_ids = {a.poi_id for a in taxonomy.assignments}
     assert assigned_ids == {"c1", "c2", "c3a"}
     assert "noise" not in assigned_ids
+
+
+def test_cue_pattern_miner_and_empirical_bayes_calibrator():
+    pois = [
+        POI(id="m1", name="Hasan'ın Yeri"),
+        POI(id="m2", name="Dayının Yeri"),
+        POI(id="m3", name="Necip Usta'nın Yeri Kahvehane"),
+        POI(id="m4", name="19 Mayıs Anadolu Lisesi"),
+        POI(id="m5", name="Atatürk Anadolu Lisesi"),
+        POI(id="m6", name="Hamsici Hasan"),
+        POI(id="m7", name="Hamsici Ali"),
+    ]
+    candidates = CuePatternMiner().mine_from_pois(pois, min_support=2)
+    cue_types = {c.pattern_type for c in candidates}
+    assert "possessive_idiom" in cue_types
+    assert "head_frame" in cue_types
+    assert "agentive_suffix" in cue_types
+    assert any(c.cue_id == "cue:idiom:possessive_yeri" and c.support == 3 for c in candidates)
+
+    anchors = {
+        "m1": ["food.cafe.kiraathane"],
+        "m2": ["food.cafe.kiraathane"],
+        "m3": ["food.cafe.kiraathane"],
+    }
+    calibrated = EmpiricalBayesCueCalibrator().calibrate(pois, anchors)
+    yeri_rule = next(r for r in calibrated if r.cue_id == "cue:idiom:possessive_yeri")
+    assert yeri_rule.support == 3
+    assert yeri_rule.empirical_counts["food.cafe.kiraathane"] == 3
+    assert (
+        yeri_rule.posterior_distribution["food.cafe.kiraathane"]
+        > yeri_rule.prior_distribution["food.cafe.kiraathane"]
+    )
+    assert (
+        yeri_rule.posterior_distribution["food.restaurants"]
+        < yeri_rule.prior_distribution["food.restaurants"]
+    )
+
+
+def test_soft_wu_palmer_and_intrinsic_quality_metrics():
+    sim = wu_palmer_path_similarity(
+        ("Yeme & İçme", "Restoranlar", "Hamsici"),
+        ("Yeme & İçme", "Restoranlar", "Balık Restoranları", "Hamsici"),
+    )
+    assert abs(sim - (6.0 / 7.0)) < 1e-6
+    assert sim > 0.80
+
+    pois = [POI(id="p1", name="Hamsici Hasan"), POI(id="p2", name="Ayasofya Camisi")]
+    pred = Taxonomy(
+        nodes=(
+            TaxonomyNode(id="food", label="Yeme & İçme"),
+            TaxonomyNode(id="rest", label="Restoranlar"),
+            TaxonomyNode(id="hamsi", label="Hamsici"),
+        ),
+        edges=(
+            TaxonomyEdge(parent_id="food", child_id="rest"),
+            TaxonomyEdge(parent_id="rest", child_id="hamsi"),
+        ),
+        assignments=(POICategoryAssignment(poi_id="p1", category_id="hamsi"),),
+    )
+    ref = Taxonomy(
+        nodes=(
+            TaxonomyNode(id="food", label="Yeme & İçme"),
+            TaxonomyNode(id="rest", label="Restoranlar"),
+            TaxonomyNode(id="fish", label="Balık Restoranları"),
+            TaxonomyNode(id="hamsi", label="Hamsici"),
+        ),
+        edges=(
+            TaxonomyEdge(parent_id="food", child_id="rest"),
+            TaxonomyEdge(parent_id="rest", child_id="fish"),
+            TaxonomyEdge(parent_id="fish", child_id="hamsi"),
+        ),
+        assignments=(POICategoryAssignment(poi_id="p1", category_id="hamsi"),),
+    )
+    soft_eval = evaluate_taxonomy_soft(pred, ref, poi_ids=("p1", "p2"))
+    assert soft_eval.covered_pair_count == 1
+    assert soft_eval.mean_wu_palmer_similarity > 0.80
+    assert soft_eval.ancestor_f1 is not None and soft_eval.ancestor_f1 > 0.50
+    assert soft_eval.mean_wu_palmer_similarity > soft_eval.ancestor_f1
+
+    # Clean disjoint hierarchy beats noisy flat clustering on intrinsic quality
+    clean_pois = [
+        POI(id="a1", name="Karadeniz Hamsici Hasan"),
+        POI(id="a2", name="Mavi Hamsici Ali"),
+        POI(id="b1", name="Fatih Camisi"),
+        POI(id="b2", name="Ahmet Camii"),
+    ]
+    clean_tree = KnowledgeGuidedHybridInducer(min_dynamic_support=None).induce_from_pois(clean_pois)
+    flat_tree = Taxonomy(
+        nodes=(TaxonomyNode(id="flat", label="Hepsi"),),
+        edges=(),
+        assignments=tuple(POICategoryAssignment(poi_id=p.id, category_id="flat") for p in clean_pois),
+    )
+    q_clean = evaluate_intrinsic_taxonomy_quality(clean_tree, clean_pois)
+    q_flat = evaluate_intrinsic_taxonomy_quality(flat_tree, clean_pois)
+    assert q_clean.sibling_divergence >= 0.0
+    assert q_clean.structural_balance > q_flat.structural_balance
+    assert q_clean.overall_quality_score > q_flat.overall_quality_score
+
+
+def test_turkiye_general_linguistic_and_domain_coverage() -> None:
+    inducer = KnowledgeGuidedHybridInducer(min_dynamic_support=None)
+
+    # Open-air pazar yeri must NOT be classified as a restaurant
+    d_pazar = inducer.classify_poi(POI(id="g1", name="Gümüşyaka Pazar Yeri"))
+    assert all("Restoranlar" not in dec.category_path for dec in d_pazar)
+
+    # Address-headed street with doctor title must resolve to roads, NOT clinics
+    d_street = inducer.classify_poi(
+        POI(id="g2", name="Prof. Dr. Atakan Yalçın Caddesi")
+    )
+    assert [dec.category_path for dec in d_street] == [
+        ("Ulaşım", "Yollar, Caddeler ve Sokaklar")
+    ]
+
+    # Medical practitioner title without address head resolves to clinics
+    d_doc = inducer.classify_poi(POI(id="g3", name="Op. Dr. Celal Alioğlu"))
+    assert [dec.category_path for dec in d_doc] == [
+        ("Sağlık", "Poliklinikler ve Merkezler")
+    ]
+
+    # Mid-phrase street modifier before a business head resolves to construction, NOT road
+    d_biz = inducer.classify_poi(
+        POI(id="g4", name="Şahinbey Caddesi Edk İnşaat")
+    )
+    assert [dec.category_path for dec in d_biz] == [
+        ("Hizmetler", "İş, İnşaat ve Sanayi", "İnşaat ve Yapı")
+    ]
+
+
+def test_hybrid_inducer_applies_empirical_bayes_cue_calibration() -> None:
+    inducer = KnowledgeGuidedHybridInducer(min_dynamic_support=None, calibrate_cues=True)
+    corpus = [
+        POI(id="eb1", name="Ali'nin Yeri Kebap Salonu"),
+        POI(id="eb2", name="Veli'nin Yeri Restoran"),
+        POI(id="eb3", name="Hasan'ın Yeri"),
+    ]
+    inducer.induce_from_pois(corpus)
+    assert inducer.calibrated_cue_supports.get("cue:idiom:possessive_yeri", 0) >= 2
+
+    decision = inducer.classify_poi(POI(id="eb3", name="Hasan'ın Yeri"))
+    assert len(decision) == 1
+    assert decision[0].category_path == ("Yeme & İçme", "Restoranlar")
+    assert any(
+        "Empirical Bayes calibrated" in ev.reason
+        for ev in decision[0].evidence
+    )

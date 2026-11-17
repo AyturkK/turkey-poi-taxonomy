@@ -9,6 +9,7 @@ from poi_classifier.candidate_extraction.morphological_phrases import (
     normalize_token,
 )
 from poi_classifier.concept_extraction.phrase import TOKEN_PATTERN
+from poi_classifier.domain.cue_graph import EmpiricalBayesCueCalibrator
 from poi_classifier.domain.turkish_nlp import (
     NOISE_TOKENS,
     detect_venue_idioms,
@@ -43,6 +44,40 @@ _RICH_ATTRIBUTE_WEIGHTS: dict[str, float] = {
 _ASCII_FOLD_MAP = str.maketrans(
     {"ç": "c", "ğ": "g", "ı": "i", "ö": "o", "ş": "s", "ü": "u"}
 )
+_ADDRESS_HEAD_FOLD_TOKENS: frozenset[str] = frozenset(
+    {
+        "apartman",
+        "apt",
+        "site",
+        "mahalle",
+        "mah",
+        "sokak",
+        "sk",
+        "cadde",
+        "cad",
+        "bulvar",
+        "koy",
+        "blok",
+    }
+)
+_RIGHT_HEAD_ONLY_CONCEPTS: frozenset[str] = frozenset({"transport.roads"})
+_MODIFIER_POLYSEMOUS_FOLD_TOKENS: frozenset[str] = frozenset(
+    {
+        "konak",
+        "hisar",
+        "altin",
+        "adliye",
+        "saray",
+        "kale",
+        "yildiz",
+        "deniz",
+        "gunes",
+        "izban",
+        "durak",
+        "iskele",
+        "marina",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -55,6 +90,7 @@ class EvidenceSignal:
     concept_id: str
     weight: float
     reason: str
+    cue_group: str | None = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +145,7 @@ class KnowledgeGuidedHybridInducer:
         min_dynamic_support: int | None = 3,
         allow_unverified_cuisine: bool = False,
         secondary_branch_ratio: float = 0.72,
+        calibrate_cues: bool = True,
     ) -> None:
         if not specs:
             raise ValueError("Ontology specs must not be empty.")
@@ -138,6 +175,7 @@ class KnowledgeGuidedHybridInducer:
 
         self.depth_by_id = _compute_depths(self.roots, self.children_by_id)
         self.ancestors_by_id = _compute_ancestors(self.specs_by_id)
+        self.root_by_id = _compute_roots(self.specs_by_id)
         self.compiled = {
             spec.id: _compile_spec(spec) for spec in specs
         }
@@ -145,6 +183,9 @@ class KnowledgeGuidedHybridInducer:
         self.min_dynamic_support = min_dynamic_support
         self.allow_unverified_cuisine = allow_unverified_cuisine
         self.secondary_branch_ratio = secondary_branch_ratio
+        self.calibrate_cues = calibrate_cues
+        self.calibrated_cue_weights: dict[tuple[str, str], float] = {}
+        self.calibrated_cue_supports: dict[str, int] = {}
 
     def extract_poi_evidence(self, poi: POI) -> list[EvidenceSignal]:
         """Extract all traceable signals from a POI's name and allowed attributes."""
@@ -169,30 +210,34 @@ class KnowledgeGuidedHybridInducer:
         """Classify a single POI via bottom-up Noisy-OR and top-down gating."""
 
         signals = self.extract_poi_evidence(poi)
+        return self._classify_from_signals(poi, signals)
+
+    def _classify_from_signals(
+        self,
+        poi: POI,
+        signals: Sequence[EvidenceSignal],
+    ) -> list[POIClassificationDecision]:
         if not signals:
             return []
 
-        direct_probs: dict[str, float] = {}
         direct_signals: dict[str, list[EvidenceSignal]] = defaultdict(list)
         for signal in signals:
             direct_signals[signal.concept_id].append(signal)
 
-        for concept_id, concept_signals in direct_signals.items():
-            # Aggregate independent signals with Noisy-OR.
-            complement = 1.0
-            for sig in concept_signals:
-                complement *= 1.0 - min(max(sig.weight, 0.0), 0.99)
-            direct_probs[concept_id] = 1.0 - complement
-
         subtree_probs: dict[str, float] = {}
+
+        def _collect_subtree_signals(concept_id: str) -> list[EvidenceSignal]:
+            collected = list(direct_signals.get(concept_id, ()))
+            for child_id in self.children_by_id.get(concept_id, ()):
+                collected.extend(_collect_subtree_signals(child_id))
+            return collected
 
         def _compute_subtree_prob(concept_id: str) -> float:
             if concept_id in subtree_probs:
                 return subtree_probs[concept_id]
-            complement = 1.0 - direct_probs.get(concept_id, 0.0)
             for child_id in self.children_by_id.get(concept_id, ()):
-                complement *= 1.0 - _compute_subtree_prob(child_id)
-            prob = 1.0 - complement
+                _compute_subtree_prob(child_id)
+            prob = _aggregate_noisy_or(_collect_subtree_signals(concept_id))
             subtree_probs[concept_id] = prob
             return prob
 
@@ -235,11 +280,49 @@ class KnowledgeGuidedHybridInducer:
             key=lambda item: (-item.confidence, item.category_id),
         )
 
+    def _calibrate_cues_from_pois(self, pois: Sequence[POI]) -> None:
+        """Fit Empirical Bayes posteriors P_hat(c | cue) from non-idiom anchors."""
+
+        self.calibrated_cue_weights.clear()
+        self.calibrated_cue_supports.clear()
+
+        anchor_assignments: dict[str, list[str]] = {}
+        for poi in pois:
+            anchor_signals = [
+                sig
+                for sig in self.extract_poi_evidence(poi)
+                if sig.cue_group is None
+            ]
+            if not anchor_signals:
+                continue
+            anchor_decisions = self._classify_from_signals(poi, anchor_signals)
+            if anchor_decisions:
+                anchor_assignments[poi.id] = [
+                    dec.category_id for dec in anchor_decisions
+                ]
+
+        if not anchor_assignments:
+            return
+
+        calibrator = EmpiricalBayesCueCalibrator(
+            specs=tuple(self.specs_by_id.values())
+        )
+        for rule in calibrator.calibrate(pois, anchor_assignments):
+            if rule.support <= 0:
+                continue
+            self.calibrated_cue_supports[rule.cue_id] = rule.support
+            for cid, posterior in rule.posterior_distribution.items():
+                if posterior > 0.0:
+                    self.calibrated_cue_weights[(rule.cue_id, cid)] = posterior
+
     def induce_from_pois(self, pois: Sequence[POI]) -> Taxonomy:
         """Classify POIs and materialize the active pruned Türkiye taxonomy."""
 
         if not pois:
             return Taxonomy()
+
+        if self.calibrate_cues:
+            self._calibrate_cues_from_pois(pois)
 
         all_decisions = [
             decision for poi in pois for decision in self.classify_poi(poi)
@@ -323,14 +406,30 @@ class KnowledgeGuidedHybridInducer:
 
     def _extract_name_signals(self, name: str) -> list[EvidenceSignal]:
         tokens, norm_tokens, stem_tokens, fold_tokens = _tokenize_text(name)
-        signals: list[EvidenceSignal] = []
+
+        # Rule A (Right-Headed Address NP Guard): If the trailing meaningful head
+        # (ignoring trailing door numbers / block markers) is an address head such as
+        # "Caddesi", "Sokak", "Mahallesi", "Apartmanı", the entire phrase denotes
+        # an address rather than a venue category.
+        effective_last_idx = len(fold_tokens) - 1
+        while effective_last_idx >= 0 and (
+            fold_tokens[effective_last_idx].isdigit()
+            or fold_tokens[effective_last_idx] in {"no", "kat", "blok"}
+        ):
+            effective_last_idx -= 1
+        is_address_headed_name = (
+            effective_last_idx >= 1
+            and fold_tokens[effective_last_idx] in _ADDRESS_HEAD_FOLD_TOKENS
+        )
+
+        # Tuple: (start_idx, end_idx, matched_text, weight, concept_id, reason, is_polysemous_single)
+        candidates: list[tuple[int, int, str, float, str, str, bool]] = []
 
         for concept_id, compiled in self.compiled.items():
-            best_weight = 0.0
-            best_text = ""
-            best_reason = ""
+            best_cand: tuple[int, int, str, float, str, str, bool] | None = None
 
             for kw in compiled.name_keywords:
+                span_len = len(kw.exact_tokens)
                 matches = _find_keyword_match_spans(
                     tokens, norm_tokens, stem_tokens, fold_tokens, kw
                 )
@@ -339,22 +438,45 @@ class KnowledgeGuidedHybridInducer:
                         (idx, text, mult)
                         for idx, text, mult in matches
                         if not _is_honorific_martyr_security_mention(
-                            fold_tokens, idx, len(kw.exact_tokens)
+                            fold_tokens, idx, span_len
                         )
                     ]
-                if matches:
-                    phrase_len = len(kw.exact_tokens)
-                    base = 0.92 if phrase_len >= 2 else 0.88
-                    _, match_text, mult = matches[0]
-                    weight = base * mult
-                    if weight > best_weight:
-                        best_weight = weight
-                        best_text = match_text
-                        best_reason = (
-                            f"Name matches concept keyword '{match_text}'"
-                        )
+                if is_address_headed_name:
+                    matches = [
+                        (idx, text, mult)
+                        for idx, text, mult in matches
+                        if idx + span_len > effective_last_idx
+                    ]
+                if concept_id in _RIGHT_HEAD_ONLY_CONCEPTS and effective_last_idx >= 0:
+                    matches = [
+                        (idx, text, mult)
+                        for idx, text, mult in matches
+                        if idx + span_len - 1 == effective_last_idx
+                    ]
+                if not matches:
+                    continue
 
-            for raw_tok in tokens:
+                idx, match_text, mult = matches[0]
+                base = 0.92 if span_len >= 2 else 0.88
+                weight = base * mult
+                is_poly = (
+                    span_len == 1
+                    and fold_tokens[idx] in _MODIFIER_POLYSEMOUS_FOLD_TOKENS
+                )
+                if best_cand is None or weight > best_cand[3] or (
+                    weight == best_cand[3] and span_len > (best_cand[1] - best_cand[0])
+                ):
+                    best_cand = (
+                        idx,
+                        idx + span_len,
+                        match_text,
+                        weight,
+                        concept_id,
+                        f"Name matches concept keyword '{match_text}'",
+                        is_poly,
+                    )
+
+            for tok_idx, raw_tok in enumerate(tokens):
                 agentive = extract_agentive_stem(raw_tok)
                 if agentive is None:
                     continue
@@ -364,37 +486,93 @@ class KnowledgeGuidedHybridInducer:
                     or (len(agentive) >= 4 and fold_agentive in compiled.agentive_fold_stems)
                 ):
                     weight = 0.92
-                    if weight >= best_weight:
-                        best_weight = weight
-                        best_text = raw_tok
-                        best_reason = (
-                            f"Turkish specialist '-ci/-cı' suffix on '{raw_tok}' -> '{agentive}'"
+                    if best_cand is None or weight >= best_cand[3]:
+                        best_cand = (
+                            tok_idx,
+                            tok_idx + 1,
+                            raw_tok,
+                            weight,
+                            concept_id,
+                            f"Turkish specialist '-ci/-cı' suffix on '{raw_tok}' -> '{agentive}'",
+                            False,
                         )
 
-            if best_weight > 0.0:
-                signals.append(
-                    EvidenceSignal(
-                        field="name",
-                        source="poi.name",
-                        matched_text=best_text,
-                        concept_id=concept_id,
-                        weight=best_weight,
-                        reason=best_reason,
-                    )
-                )
+            if best_cand is not None:
+                candidates.append(best_cand)
 
-        for idiom in detect_venue_idioms(name):
-            if idiom.concept_id in self.specs_by_id:
-                signals.append(
-                    EvidenceSignal(
-                        field="name",
-                        source="poi.name",
-                        matched_text=idiom.matched_text,
-                        concept_id=idiom.concept_id,
-                        weight=idiom.weight,
-                        reason=idiom.reason,
-                    )
+        # Rule B: Suppress shorter sub-spans subsumed by an unrelated multi-token compound span.
+        multi_spans = [c for c in candidates if (c[1] - c[0]) >= 2]
+        filtered_candidates: list[tuple[int, int, str, float, str, str, bool]] = []
+        for cand in candidates:
+            s2, e2, _, _, cid2, _, _ = cand
+            span2 = e2 - s2
+            subsumed = False
+            for s1, e1, _, _, cid1, _, _ in multi_spans:
+                if (e1 - s1) <= span2 or s2 < s1 or e2 > e1:
+                    continue
+                related = (
+                    cid1 == cid2
+                    or cid2 in self.ancestors_by_id.get(cid1, ())
+                    or cid1 in self.ancestors_by_id.get(cid2, ())
                 )
+                if not related:
+                    subsumed = True
+                    break
+            if not subsumed:
+                filtered_candidates.append(cand)
+
+        # Rule C: Discount polysemous pre-modifier tokens when an unambiguous match exists in another root.
+        unambiguous_roots = {
+            self.root_by_id[c[4]]
+            for c in filtered_candidates
+            if not c[6]
+        }
+
+        signals: list[EvidenceSignal] = []
+        for _, _, match_text, weight, concept_id, reason, is_poly in filtered_candidates:
+            adj_weight = weight
+            if (
+                is_poly
+                and unambiguous_roots
+                and any(root_id != self.root_by_id[concept_id] for root_id in unambiguous_roots)
+            ):
+                adj_weight = weight * 0.55
+            signals.append(
+                EvidenceSignal(
+                    field="name",
+                    source="poi.name",
+                    matched_text=match_text,
+                    concept_id=concept_id,
+                    weight=adj_weight,
+                    reason=reason,
+                )
+            )
+
+        if not is_address_headed_name:
+            for idiom in detect_venue_idioms(name, include_secondary_hypotheses=True):
+                if idiom.concept_id in self.specs_by_id:
+                    cal_key = (idiom.cue_id, idiom.concept_id)
+                    if cal_key in self.calibrated_cue_weights:
+                        weight = self.calibrated_cue_weights[cal_key]
+                        support = self.calibrated_cue_supports.get(idiom.cue_id, 0)
+                        reason = (
+                            f"{idiom.reason} "
+                            f"(Empirical Bayes calibrated, n={support})"
+                        )
+                    else:
+                        weight = idiom.weight
+                        reason = idiom.reason
+                    signals.append(
+                        EvidenceSignal(
+                            field="name",
+                            source="poi.name",
+                            matched_text=idiom.matched_text,
+                            concept_id=idiom.concept_id,
+                            weight=weight,
+                            reason=reason,
+                            cue_group=idiom.cue_id,
+                        )
+                    )
 
         return signals
 
@@ -518,10 +696,15 @@ class KnowledgeGuidedHybridInducer:
             else:
                 denom = (hits + competing_hits) if depth >= 3 else hits
                 share = hits / denom if denom else 1.0
+                dom_factor = (
+                    (0.40 + 0.60 * share)
+                    if competing_hits > 0 and depth >= 3
+                    else (0.70 + 0.30 * share)
+                )
                 raw_weight = (
                     field_reliability
                     * (0.64 + 0.10 * min(hits, 3))
-                    * (0.70 + 0.30 * share)
+                    * dom_factor
                 )
                 weight = min(0.90, raw_weight)
 
@@ -640,7 +823,15 @@ class KnowledgeGuidedHybridInducer:
 
             agentive_poi_map: dict[str, set[str]] = defaultdict(set)
             agentive_surfaces: dict[str, Counter[str]] = defaultdict(Counter)
-            parent_norm = normalize_label(self.specs_by_id[parent_id].label)
+            parent_spec = self.specs_by_id[parent_id]
+            parent_norm = normalize_label(parent_spec.label)
+            parent_vocab = {
+                normalize_label(t)
+                for text in (parent_spec.label, *parent_spec.keywords)
+                for t in TOKEN_PATTERN.findall(text)
+                if normalize_label(t)
+            }
+            parent_stems = {normalize_token(t) for t in parent_vocab}
 
             for dec in parent_decisions:
                 poi = pois_by_id.get(dec.poi_id)
@@ -651,7 +842,11 @@ class KnowledgeGuidedHybridInducer:
                     if stem is None:
                         continue
                     tok_norm = normalize_label(tok)
-                    if is_noise_candidate_label(tok_norm):
+                    if (
+                        is_noise_candidate_label(tok_norm)
+                        or tok_norm in parent_vocab
+                        or normalize_token(tok_norm) in parent_stems
+                    ):
                         continue
                     agentive_poi_map[stem].add(poi.id)
                     agentive_surfaces[stem][tok.strip()] += 1
@@ -817,6 +1012,35 @@ def _compute_depths(
     return depths
 
 
+def _aggregate_noisy_or(signals: Sequence[EvidenceSignal]) -> float:
+    """Combine signals via Noisy-OR, taking max within any shared mutually exclusive cue_group."""
+    complement = 1.0
+    grouped_max: dict[str, float] = {}
+    for sig in signals:
+        w = min(max(sig.weight, 0.0), 0.99)
+        if sig.cue_group is None:
+            complement *= 1.0 - w
+        else:
+            prev = grouped_max.get(sig.cue_group, 0.0)
+            if w > prev:
+                grouped_max[sig.cue_group] = w
+    for group_weight in grouped_max.values():
+        complement *= 1.0 - group_weight
+    return 1.0 - complement
+
+
+def _compute_roots(
+    specs_by_id: dict[str, OntologyConceptSpec],
+) -> dict[str, str]:
+    roots: dict[str, str] = {}
+    for cid in specs_by_id:
+        curr = cid
+        while specs_by_id[curr].parent_id is not None:
+            curr = specs_by_id[curr].parent_id  # type: ignore[assignment]
+        roots[cid] = curr
+    return roots
+
+
 def _compute_ancestors(
     specs_by_id: dict[str, OntologyConceptSpec],
 ) -> dict[str, frozenset[str]]:
@@ -836,7 +1060,10 @@ def _has_name_signal_in_subtree(
     direct_signals: dict[str, list[EvidenceSignal]],
     children_by_id: dict[str, list[str]],
 ) -> bool:
-    if any(sig.field == "name" for sig in direct_signals.get(concept_id, ())):
+    if any(
+        sig.field == "name" and sig.weight >= 0.55
+        for sig in direct_signals.get(concept_id, ())
+    ):
         return True
     return any(
         _has_name_signal_in_subtree(child_id, direct_signals, children_by_id)

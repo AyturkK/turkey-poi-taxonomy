@@ -1,9 +1,16 @@
 """Reference-based metrics for taxonomy structure and POI assignments."""
 
-from collections import defaultdict
-from collections.abc import Iterable
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+import math
 
+from poi_classifier.candidate_extraction.morphological_phrases import (
+    normalize_token,
+)
+from poi_classifier.concept_extraction.phrase import TOKEN_PATTERN
+from poi_classifier.domain.turkish_nlp import NOISE_TOKENS
+from poi_classifier.models import POI
 from poi_classifier.taxonomy import POICategoryAssignment, Taxonomy
 from poi_classifier.text import normalize_label
 
@@ -48,6 +55,27 @@ class TaxonomyEvaluation:
     prediction_coverage: float
     reference_coverage: float
     poi_count: int
+
+
+@dataclass(frozen=True)
+class SoftTaxonomyEvaluation:
+    """Structure-tolerant hierarchical comparison using Wu-Palmer LCS and ancestor overlap."""
+
+    mean_wu_palmer_similarity: float
+    ancestor_precision: float | None
+    ancestor_recall: float | None
+    ancestor_f1: float | None
+    covered_pair_count: int
+
+
+@dataclass(frozen=True)
+class IntrinsicTaxonomyQuality:
+    """Reference-free information-theoretic and structural taxonomy quality."""
+
+    intra_branch_coherence: float
+    sibling_divergence: float
+    structural_balance: float
+    overall_quality_score: float
 
 
 def summarize_taxonomy_structure(
@@ -256,4 +284,277 @@ def _set_metrics(predicted: set, reference: set) -> SetMetrics:
         precision=precision,
         recall=recall,
         f1=f1,
+    )
+
+
+def wu_palmer_path_similarity(
+    path_a: CategoryPath,
+    path_b: CategoryPath,
+) -> float:
+    """Compute generalized Wu-Palmer similarity via Longest Common Subsequence (LCS).
+
+    Using ordered label LCS along root-to-node paths tolerates equivalent trees
+    that insert or omit an intermediate layer without over-penalizing granularity.
+    """
+
+    norm_a = [normalize_label(part) for part in path_a if normalize_label(part)]
+    norm_b = [normalize_label(part) for part in path_b if normalize_label(part)]
+    if not norm_a or not norm_b:
+        return 0.0
+
+    m, n = len(norm_a), len(norm_b)
+    dp = [0] * (n + 1)
+    for i in range(1, m + 1):
+        prev = 0
+        for j in range(1, n + 1):
+            temp = dp[j]
+            if norm_a[i - 1] == norm_b[j - 1]:
+                dp[j] = prev + 1
+            elif dp[j - 1] > dp[j]:
+                dp[j] = dp[j - 1]
+            prev = temp
+
+    lcs_len = dp[n]
+    return (2.0 * lcs_len) / (m + n)
+
+
+def evaluate_taxonomy_soft(
+    prediction: Taxonomy,
+    reference: Taxonomy,
+    *,
+    poi_ids: Iterable[str],
+) -> SoftTaxonomyEvaluation:
+    """Compare prediction against an expert reference tolerating granularity shifts."""
+
+    poi_ids_set = set(poi_ids)
+    prediction.validate(poi_ids_set)
+    reference.validate(poi_ids_set)
+
+    pred_paths = _category_paths(prediction)
+    ref_paths = _category_paths(reference)
+
+    pred_by_poi: dict[str, list[CategoryPath]] = defaultdict(list)
+    for item in prediction.assignments:
+        pred_by_poi[item.poi_id].append(pred_paths[item.category_id])
+
+    ref_by_poi: dict[str, list[CategoryPath]] = defaultdict(list)
+    for item in reference.assignments:
+        ref_by_poi[item.poi_id].append(ref_paths[item.category_id])
+
+    shared_pois = sorted(set(pred_by_poi) & set(ref_by_poi))
+    if not shared_pois:
+        mean_wp = 0.0
+    else:
+        sims = [
+            max(
+                wu_palmer_path_similarity(pa, pb)
+                for pa in pred_by_poi[pid]
+                for pb in ref_by_poi[pid]
+            )
+            for pid in shared_pois
+        ]
+        mean_wp = sum(sims) / len(sims)
+
+    hier = _set_metrics(
+        _ancestor_assignments(prediction.assignments, pred_paths),
+        _ancestor_assignments(reference.assignments, ref_paths),
+    )
+    return SoftTaxonomyEvaluation(
+        mean_wu_palmer_similarity=mean_wp,
+        ancestor_precision=hier.precision,
+        ancestor_recall=hier.recall,
+        ancestor_f1=hier.f1,
+        covered_pair_count=len(shared_pois),
+    )
+
+
+def _poi_stem_counter(name: str | None) -> Counter[str]:
+    if not name:
+        return Counter()
+    stems: list[str] = []
+    for raw in TOKEN_PATTERN.findall(name):
+        norm = normalize_label(raw)
+        if len(norm) < 2 or norm.isdigit() or norm in NOISE_TOKENS:
+            continue
+        stem = normalize_token(norm)
+        if stem and stem not in NOISE_TOKENS:
+            stems.append(stem)
+    return Counter(stems)
+
+
+def _mean_pairwise_cosine(counters: Sequence[Counter[str]]) -> float:
+    n = len(counters)
+    if n < 2:
+        return 0.0
+    norms = [math.sqrt(sum(v * v for v in c.values())) for c in counters]
+    total = 0.0
+    pairs = 0
+    for i in range(n):
+        if norms[i] == 0.0:
+            pairs += n - i - 1
+            continue
+        for j in range(i + 1, n):
+            pairs += 1
+            if norms[j] == 0.0:
+                continue
+            dot = sum(
+                val * counters[j].get(tok, 0)
+                for tok, val in counters[i].items()
+            )
+            total += dot / (norms[i] * norms[j])
+    return total / pairs if pairs else 0.0
+
+
+def _jensen_shannon_divergence_base2(
+    counts_a: Counter[str],
+    counts_b: Counter[str],
+) -> float:
+    total_a = sum(counts_a.values())
+    total_b = sum(counts_b.values())
+    if total_a == 0 or total_b == 0:
+        return 0.0
+
+    vocab = set(counts_a) | set(counts_b)
+    jsd = 0.0
+    for tok in vocab:
+        pa = counts_a.get(tok, 0) / total_a
+        pb = counts_b.get(tok, 0) / total_b
+        m = 0.5 * (pa + pb)
+        if pa > 0.0:
+            jsd += 0.5 * pa * math.log2(pa / m)
+        if pb > 0.0:
+            jsd += 0.5 * pb * math.log2(pb / m)
+    return min(max(jsd, 0.0), 1.0)
+
+
+def _compute_structural_balance(metrics: TaxonomyStructureMetrics) -> float:
+    if metrics.node_count == 0 or metrics.edge_count == 0:
+        return 0.0
+
+    depth = metrics.max_depth
+    if 3 <= depth <= 5:
+        depth_score = 1.0
+    elif depth == 2:
+        depth_score = 0.55
+    elif depth <= 1:
+        depth_score = 0.0
+    else:
+        depth_score = max(0.4, 1.0 - 0.1 * (depth - 5))
+
+    roots = metrics.root_count
+    if 5 <= roots <= 20:
+        root_compactness = 1.0
+    elif roots < 5:
+        root_compactness = 0.4 + 0.15 * roots
+    else:
+        root_compactness = max(0.05, 20.0 / roots)
+
+    hierarchy_ratio = metrics.edge_count / metrics.node_count
+    return (
+        0.40 * depth_score
+        + 0.35 * root_compactness
+        + 0.25 * hierarchy_ratio
+    )
+
+
+def evaluate_intrinsic_taxonomy_quality(
+    taxonomy: Taxonomy,
+    pois: Sequence[POI],
+) -> IntrinsicTaxonomyQuality:
+    """Measure semantic coherence, sibling separation (JSD), and structural balance."""
+
+    poi_ids = {poi.id for poi in pois}
+    metrics = summarize_taxonomy_structure(taxonomy, poi_ids=poi_ids)
+    if metrics.node_count == 0:
+        return IntrinsicTaxonomyQuality(
+            intra_branch_coherence=0.0,
+            sibling_divergence=0.0,
+            structural_balance=0.0,
+            overall_quality_score=0.0,
+        )
+
+    poi_stems = {poi.id: _poi_stem_counter(poi.name) for poi in pois}
+    parents: dict[str, str] = {}
+    children: dict[str, list[str]] = defaultdict(list)
+    for edge in taxonomy.edges:
+        parents[edge.child_id] = edge.parent_id
+        children[edge.parent_id].append(edge.child_id)
+
+    direct_pois: dict[str, set[str]] = defaultdict(set)
+    for assignment in taxonomy.assignments:
+        direct_pois[assignment.category_id].add(assignment.poi_id)
+
+    subtree_cache: dict[str, set[str]] = {}
+
+    def _subtree(node_id: str) -> set[str]:
+        if node_id in subtree_cache:
+            return subtree_cache[node_id]
+        collected = set(direct_pois.get(node_id, ()))
+        for child_id in children.get(node_id, ()):
+            collected.update(_subtree(child_id))
+        subtree_cache[node_id] = collected
+        return collected
+
+    subtree_token_counts: dict[str, Counter[str]] = {}
+    for node in taxonomy.nodes:
+        pids = _subtree(node.id)
+        agg: Counter[str] = Counter()
+        for pid in pids:
+            agg.update(poi_stems.get(pid, Counter()))
+        subtree_token_counts[node.id] = agg
+
+    # 1. Intra-branch coherence across populated non-root nodes (or all populated if 0 edges).
+    coherence_targets = [
+        node.id
+        for node in taxonomy.nodes
+        if node.id in parents and len(_subtree(node.id)) >= 2
+    ]
+    if not coherence_targets and metrics.edge_count == 0:
+        coherence_targets = [
+            node.id
+            for node in taxonomy.nodes
+            if len(_subtree(node.id)) >= 2
+        ]
+
+    if coherence_targets:
+        coherence_scores = [
+            _mean_pairwise_cosine(
+                [poi_stems.get(pid, Counter()) for pid in sorted(_subtree(cid))]
+            )
+            for cid in coherence_targets
+        ]
+        intra_coherence = sum(coherence_scores) / len(coherence_scores)
+    else:
+        intra_coherence = 0.0
+
+    # 2. Normalized Jensen-Shannon divergence between sibling subtrees sharing a parent.
+    jsd_values: list[float] = []
+    for parent_id, child_ids in children.items():
+        populated_children = [
+            cid for cid in child_ids if sum(subtree_token_counts[cid].values()) > 0
+        ]
+        for i in range(len(populated_children)):
+            for j in range(i + 1, len(populated_children)):
+                jsd_values.append(
+                    _jensen_shannon_divergence_base2(
+                        subtree_token_counts[populated_children[i]],
+                        subtree_token_counts[populated_children[j]],
+                    )
+                )
+    sibling_div = sum(jsd_values) / len(jsd_values) if jsd_values else 0.0
+
+    # 3. Structural balance and composite scientific quality score.
+    structural_bal = _compute_structural_balance(metrics)
+    overall = (
+        0.30 * intra_coherence
+        + 0.30 * sibling_div
+        + 0.25 * structural_bal
+        + 0.15 * metrics.poi_coverage
+    )
+
+    return IntrinsicTaxonomyQuality(
+        intra_branch_coherence=intra_coherence,
+        sibling_divergence=sibling_div,
+        structural_balance=structural_bal,
+        overall_quality_score=overall,
     )

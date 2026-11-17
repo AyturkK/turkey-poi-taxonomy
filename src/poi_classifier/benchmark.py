@@ -14,6 +14,8 @@ from poi_classifier.candidate_extraction import (
     NameNgramCandidateExtractor,
 )
 from poi_classifier.data.anythingpoi_turkey import AnythingPOITurkeyAdapter
+from poi_classifier.domain import CuePatternMiner, EmpiricalBayesCueCalibrator
+from poi_classifier.evaluation import evaluate_intrinsic_taxonomy_quality
 from poi_classifier.hierarchy import (
     HierarchicalClusteringTaxonomyInducer,
     HybridRelationProposer,
@@ -616,6 +618,23 @@ def format_comparison_report(
             f"{m.mean_branching_factor:.2f} | {m.covered_poi_count} | {m.poi_coverage * 100:.1f}% |"
         )
 
+    lines.extend(
+        [
+            "",
+            "### Bilgi-Kuramsal ve Yapısal Kalite Ölçütleri (Referans Ağaçtan Bağımsız)",
+            "",
+            "| Pipeline | Dal İçi Kohezyon | Kardeş Ayrışması (JSD) | Yapısal Denge | Bilgi-Kuramsal Kalite |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for result in results:
+        q = evaluate_intrinsic_taxonomy_quality(result.taxonomy, pois)
+        lines.append(
+            f"| `{result.pipeline_name}` | {q.intra_branch_coherence:.3f} | "
+            f"{q.sibling_divergence:.3f} | {q.structural_balance:.3f} | "
+            f"{q.overall_quality_score:.3f} |"
+        )
+
     for result in results:
         lines.extend(["", f"## {result.pipeline_name}"])
         taxonomy = result.taxonomy
@@ -670,7 +689,75 @@ def format_comparison_report(
     if side_by_side:
         lines.extend(["", side_by_side.rstrip()])
 
+    cue_section = format_cue_discovery_and_calibration(pois)
+    if cue_section:
+        lines.extend(["", cue_section.rstrip()])
+
     lines.extend(["", run_case_study_showcase().rstrip()])
+    return "\n".join(lines) + "\n"
+
+
+def format_cue_discovery_and_calibration(pois: Sequence[POI]) -> str:
+    """Render semi-automatic Turkish cue mining and Empirical Bayes calibration summary."""
+
+    if not pois:
+        return ""
+
+    min_sup = 3 if len(pois) >= 20 else 2
+    mined = CuePatternMiner().mine_from_pois(pois, min_support=min_sup)
+
+    anchor_inducer = KnowledgeGuidedHybridInducer(min_dynamic_support=None)
+    anchor_assignments: dict[str, list[str]] = {}
+    for poi in pois:
+        sigs = anchor_inducer.extract_poi_evidence(poi)
+        if not any(sig.cue_group is None for sig in sigs):
+            continue
+        decs = anchor_inducer.classify_poi(poi)
+        if decs:
+            anchor_assignments[poi.id] = [d.category_id for d in decs]
+
+    calibrated = EmpiricalBayesCueCalibrator().calibrate(pois, anchor_assignments)
+
+    lines = [
+        "## Yarı-Otomatik Kalıp Madenciliği ve Empirical Bayes Kalibrasyonu",
+        "",
+        "### Veri Setinden Otomatik Çıkarılan İsim Kalıpları (`CuePatternMiner`)",
+    ]
+    if not mined:
+        lines.append("- (Eşik üstü tekrar eden kalıp bulunamadı)")
+    else:
+        for cand in mined[:10]:
+            concepts_preview = (
+                ", ".join(
+                    f"`{cid}` ({w:.2f})"
+                    for cid, w in list(cand.suggested_concepts.items())[:2]
+                )
+                or "yeni aday kalıp"
+            )
+            examples = ", ".join(cand.example_pois[:3])
+            lines.append(
+                f"- `{cand.surface_pattern}` [`{cand.pattern_type}`, destek={cand.support}] "
+                f"-> {concepts_preview} (örnek: {examples})"
+            )
+
+    lines.extend(
+        [
+            "",
+            "### İsim İpucu Öncüllerinin Empirical Bayes Kalibrasyonu (`P_hat(c | cue)`)",
+            "",
+            "| Kalıp (Cue) | Bağımsız Çapa Destek (`n`) | İlk 2 Aday Kavram (`öncül -> kalibre`) |",
+            "| --- | ---: | --- |",
+        ]
+    )
+    for rule in calibrated:
+        top_concepts = list(rule.posterior_distribution.items())[:3]
+        summary = ", ".join(
+            f"`{cid}`: {rule.prior_distribution.get(cid, 0.0):.2f} -> **{post:.2f}** "
+            f"(n={rule.empirical_counts.get(cid, 0)})"
+            for cid, post in top_concepts
+        )
+        lines.append(f"| {_escape_md_cell(rule.label)} | {rule.support} | {summary or '—'} |")
+
     return "\n".join(lines) + "\n"
 
 
@@ -704,6 +791,20 @@ def run_case_study_showcase() -> str:
                             "hamsili pilav, mısır ekmeği"
                         ),
                         source="menu_scrape",
+                    ),
+                ),
+            ),
+        ),
+        (
+            "Türkçe Mekan Deyimi + Kahvehane/Oyun Gözlemi (Ad + Yorum/Özellik)",
+            POI(
+                id="case-3c",
+                name="Hasan'ın Yeri",
+                attribute_observations=(
+                    AttributeObservation(
+                        key="reviews",
+                        raw_value="Köy kahvesi, demleme çay ocağı, tavla, okey, pişti",
+                        source="review_text",
                     ),
                 ),
             ),
