@@ -407,7 +407,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="culture.religious.islamic.turbe",
         label="Türbeler",
         parent_id="culture.religious.islamic",
-        keywords=("türbe", "turbe", "türbesi"),
+        keywords=("türbe", "turbe", "türbesi", "tomb", "tombs", "mausoleum"),
         attribute_keywords=("türbe", "yatır", "ziyaretgah"),
         min_descent_confidence=0.60,
     ),
@@ -465,7 +465,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="culture.heritage.castles",
         label="Kaleler ve Saraylar",
         parent_id="culture.heritage",
-        keywords=("kale", "kalesi", "saray", "sarayı", "hisar", "hisarı", "kule", "kulesi"),
+        keywords=("kale", "kalesi", "saray", "sarayı", "hisar", "hisarı", "kule", "kulesi", "castle", "palace", "tower"),
         min_descent_confidence=0.60,
     ),
     OntologyConceptSpec(

@@ -19,6 +19,7 @@ from poi_classifier.hierarchy.evidence_classifier import (
     KnowledgeGuidedHybridInducer,
     POIClassificationDecision,
 )
+from poi_classifier.hierarchy.semantic_fallback import SemanticFallbackMatcher
 from poi_classifier.models import AttributeObservation, POI
 from poi_classifier.paths import DATA_DIR
 from poi_classifier.taxonomy import Taxonomy
@@ -129,20 +130,29 @@ def _evaluate_condition(
     enriched_ids: set[str],
     min_dynamic_support: int | None,
     collect_calibrated_rules: bool = False,
+    semantic_fallback: SemanticFallbackMatcher | None = None,
 ) -> tuple[
     AblationConditionSummary,
     Taxonomy,
     dict[str, list[POIClassificationDecision]],
     list[CalibratedCueRule],
+    dict[str, POIClassificationDecision],
 ]:
     inducer = KnowledgeGuidedHybridInducer(
         min_dynamic_support=min_dynamic_support,
         calibrate_cues=True,
+        semantic_fallback=semantic_fallback,
     )
     taxonomy = inducer.induce_from_pois(pois)
-    decisions_by_id: dict[str, list[POIClassificationDecision]] = {
-        poi.id: inducer.classify_poi(poi) for poi in pois
-    }
+    semantic_decisions = dict(inducer.last_semantic_decisions)
+    decisions_by_id: dict[str, list[POIClassificationDecision]] = {}
+    for poi in pois:
+        if poi.id in semantic_decisions:
+            decisions_by_id[poi.id] = [semantic_decisions[poi.id]]
+        else:
+            decisions_by_id[poi.id] = inducer._classify_from_signals(
+                poi, inducer.extract_poi_evidence(poi)
+            )
 
     assigned_ids = {a.poi_id for a in taxonomy.assignments}
     enriched_covered = len(assigned_ids & enriched_ids)
@@ -206,7 +216,7 @@ def _evaluate_condition(
         structural_balance=round(quality.structural_balance, 4),
         overall_quality=round(quality.overall_quality_score, 4),
     )
-    return summary, taxonomy, decisions_by_id, calibrated_rules
+    return summary, taxonomy, decisions_by_id, calibrated_rules, semantic_decisions
 
 
 def _collect_diffs(
@@ -291,6 +301,8 @@ def format_ablation_report(
     deepened_count: int,
     examples: Sequence[AblationExampleDiff],
     calibrated_rules: Sequence[CalibratedCueRule],
+    semantic_summary: AblationConditionSummary | None = None,
+    semantic_decisions: Mapping[str, POIClassificationDecision] | None = None,
 ) -> str:
     lines: list[str] = [
         "# Çoklu-Kaynak Gözlem Füzyonu Ablasyonu ve Büyük Ölçekli Empirical Bayes Raporu",
@@ -305,21 +317,37 @@ def format_ablation_report(
         ),
         "- Yasaklı/sızıntı sütunlar (`tier1`, `tier2`, `osm_category`, `overture_category`, `overture_categories`) kesinlikle kullanılmadı.",
         "",
-        "## Ablasyon Karşılaştırması (`Name-Only` vs `Name + Multi-Source`)",
+        "## Ablasyon Karşılaştırması (`Name-Only` vs `Multi-Source` vs `Semantic Fallback`)",
         "",
         "| Koşul | Genel Kapsama | Dış Gözlemli Alt-Küme Kapsaması | Düğüm / Kök | Ort. Derinlik | Kardeş Ayrışması (JSD) | Yapısal Denge | Bilgi-Kuramsal Kalite |",
         "| --- | ---: | ---: | :---: | ---: | ---: | ---: | ---: |",
         f"| `A: Name-Only` | {name_only.covered_pois} ({name_only.coverage_rate * 100:.1f}%) | {name_only.enriched_covered_pois}/{name_only.enriched_subset_size} ({name_only.enriched_coverage_rate * 100:.1f}%) | {name_only.node_count} / {name_only.root_count} | {name_only.mean_assignment_depth:.3f} | {name_only.sibling_divergence:.3f} | {name_only.structural_balance:.3f} | {name_only.overall_quality:.3f} |",
         f"| `B: Name + Multi-Source` | {multi_source.covered_pois} ({multi_source.coverage_rate * 100:.1f}%) | {multi_source.enriched_covered_pois}/{multi_source.enriched_subset_size} ({multi_source.enriched_coverage_rate * 100:.1f}%) | {multi_source.node_count} / {multi_source.root_count} | {multi_source.mean_assignment_depth:.3f} | {multi_source.sibling_divergence:.3f} | {multi_source.structural_balance:.3f} | {multi_source.overall_quality:.3f} |",
-        "",
-        f"- **Yalnızca isimle kapsanamayıp dış gözlemle yeni çözülen POI:** **{newly_covered_count}**",
-        f"- **İsimle üst düğümde kalıp dış gözlemle alt düğüme derinleşen POI:** **{deepened_count}**",
-        "",
-        "## Büyük Ölçekli Empirical Bayes Kalıp Kalibrasyonu (`P_hat(c | cue)`)",
-        "",
-        "| Kalıp (Cue) | Bağımsız Çapa Destek (`n`) | Öncül -> Kalibre Dağılım (İlk 3) |",
-        "| --- | ---: | --- |",
     ]
+    if semantic_summary is not None:
+        lines.append(
+            f"| `C: Multi-Source + Semantic Fallback` | {semantic_summary.covered_pois} ({semantic_summary.coverage_rate * 100:.1f}%) | {semantic_summary.enriched_covered_pois}/{semantic_summary.enriched_subset_size} ({semantic_summary.enriched_coverage_rate * 100:.1f}%) | {semantic_summary.node_count} / {semantic_summary.root_count} | {semantic_summary.mean_assignment_depth:.3f} | {semantic_summary.sibling_divergence:.3f} | {semantic_summary.structural_balance:.3f} | {semantic_summary.overall_quality:.3f} |"
+        )
+    lines.extend(
+        [
+            "",
+            f"- **Yalnızca isimle kapsanamayıp dış gözlemle yeni çözülen POI:** **{newly_covered_count}**",
+            f"- **İsimle üst düğümde kalıp dış gözlemle alt düğüme derinleşen POI:** **{deepened_count}**",
+        ]
+    )
+    if semantic_decisions is not None:
+        lines.append(
+            f"- **Anlamsal (embedding) fallback ile uzun kuyruktan kurtarılan POI:** **{len(semantic_decisions)}**"
+        )
+    lines.extend(
+        [
+            "",
+            "## Büyük Ölçekli Empirical Bayes Kalıp Kalibrasyonu (`P_hat(c | cue)`)",
+            "",
+            "| Kalıp (Cue) | Bağımsız Çapa Destek (`n`) | Öncül -> Kalibre Dağılım (İlk 3) |",
+            "| --- | ---: | --- |",
+        ]
+    )
 
     for rule in calibrated_rules:
         top_items = list(rule.posterior_distribution.items())[:3]
@@ -362,6 +390,27 @@ def format_ablation_report(
                 f"| {_escape_md(ex.poi_name)} | {_escape_md(ex.name_only_path)} | {_escape_md(ex.multi_source_path)} | {_escape_md('; '.join(ex.external_observations))} |"
             )
 
+    if semantic_decisions:
+        sorted_sem = sorted(
+            semantic_decisions.values(),
+            key=lambda d: (-d.confidence, d.poi_name),
+        )
+        lines.extend(
+            [
+                "",
+                "## Somut Örnekler: Anlamsal (Embedding) Fallback ile Uzun Kuyruktan Kurtarılan POI'ler",
+                "",
+                "| POI Adı | Anlamsal Taksonomi Yolu | Güven | Kanıt (Benzerlik & Marj) |",
+                "| --- | --- | ---: | --- |",
+            ]
+        )
+        sample_sem = sorted_sem[:12] + (sorted_sem[-6:] if len(sorted_sem) > 18 else [])
+        for dec in sample_sem:
+            reason = dec.evidence[0].reason if dec.evidence else ""
+            lines.append(
+                f"| {_escape_md(dec.poi_name)} | {_escape_md(' > '.join(dec.category_path))} | {dec.confidence:.2f} | {_escape_md(reason)} |"
+            )
+
     return "\n".join(lines) + "\n"
 
 
@@ -372,6 +421,9 @@ def run_ablation(
     seed: int = 9999,
     min_dynamic_support: int | None = 3,
     output_dir: Path | None = None,
+    with_semantic_fallback: bool = False,
+    min_similarity: float = 0.855,
+    min_margin: float = 0.025,
 ) -> dict[str, object]:
     adapter = AnythingPOITurkeyAdapter(archive)
     sampled = adapter.sample_per_partition(
@@ -383,19 +435,34 @@ def run_ablation(
         build_ablation_datasets(sampled)
     )
 
-    name_summary, _, name_decs, _ = _evaluate_condition(
+    name_summary, _, name_decs, _, _ = _evaluate_condition(
         name="Name-Only",
         pois=name_only_pois,
         enriched_ids=enriched_ids,
         min_dynamic_support=min_dynamic_support,
     )
-    multi_summary, _, multi_decs, cal_rules = _evaluate_condition(
+    multi_summary, _, multi_decs, cal_rules, _ = _evaluate_condition(
         name="Name + Multi-Source",
         pois=multi_source_pois,
         enriched_ids=enriched_ids,
         min_dynamic_support=min_dynamic_support,
         collect_calibrated_rules=True,
     )
+
+    semantic_summary: AblationConditionSummary | None = None
+    semantic_decisions: dict[str, POIClassificationDecision] | None = None
+    if with_semantic_fallback:
+        matcher = SemanticFallbackMatcher(
+            min_similarity=min_similarity,
+            min_margin=min_margin,
+        )
+        semantic_summary, _, _, _, semantic_decisions = _evaluate_condition(
+            name="Multi-Source + Semantic Fallback",
+            pois=multi_source_pois,
+            enriched_ids=enriched_ids,
+            min_dynamic_support=min_dynamic_support,
+            semantic_fallback=matcher,
+        )
 
     newly_count, deepened_count, examples = _collect_diffs(
         multi_source_pois, name_decs, multi_decs
@@ -410,6 +477,8 @@ def run_ablation(
         deepened_count=deepened_count,
         examples=examples,
         calibrated_rules=cal_rules,
+        semantic_summary=semantic_summary,
+        semantic_decisions=semantic_decisions,
     )
 
     out = output_dir or (
@@ -426,6 +495,8 @@ def run_ablation(
         "field_fill_counts": fill_counts,
         "name_only": asdict(name_summary),
         "multi_source": asdict(multi_summary),
+        "semantic_fallback": asdict(semantic_summary) if semantic_summary else None,
+        "semantic_rescued_count": len(semantic_decisions) if semantic_decisions is not None else 0,
         "newly_covered_count": newly_count,
         "deepened_count": deepened_count,
         "examples": [asdict(ex) for ex in examples],
@@ -446,12 +517,15 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8")
 
     parser = argparse.ArgumentParser(
-        description="Run leak-free Name-Only vs Multi-Source observation fusion ablation."
+        description="Run leak-free Name-Only vs Multi-Source vs Semantic Fallback ablation."
     )
     parser.add_argument("--archive", type=Path, default=DEFAULT_ARCHIVE)
     parser.add_argument("--per-partition", type=int, default=500)
     parser.add_argument("--seed", type=int, default=9999)
     parser.add_argument("--min-support", type=int, default=3)
+    parser.add_argument("--with-semantic-fallback", action="store_true")
+    parser.add_argument("--min-similarity", type=float, default=0.855)
+    parser.add_argument("--min-margin", type=float, default=0.025)
     parser.add_argument("--output-dir", type=Path, default=None)
     args = parser.parse_args()
 
@@ -461,6 +535,9 @@ def main() -> None:
         seed=args.seed,
         min_dynamic_support=args.min_support,
         output_dir=args.output_dir,
+        with_semantic_fallback=args.with_semantic_fallback,
+        min_similarity=args.min_similarity,
+        min_margin=args.min_margin,
     )
     print(result["report"])
     print(f"Report written to: {result['report_path']}")

@@ -792,3 +792,81 @@ def test_multi_source_real_observations_and_source_reliability() -> None:
     )
     d_low = inducer.classify_poi(poi_low_rel)
     assert all("Hamsici" not in d.category_path for d in d_low)
+
+    # Wikipedia comma-separated district qualifier ("tr:Çaylaköy, Saray") must NOT trigger castles
+    poi_wiki_disambig = POI(
+        id="ms6",
+        name="Çayla",
+        attribute_observations=(
+            AttributeObservation(
+                key="wikipedia",
+                raw_value="tr:Çaylaköy, Saray",
+                source="wikipedia",
+            ),
+        ),
+    )
+    d_wiki_disambig = inducer.classify_poi(poi_wiki_disambig)
+    assert all("Kaleler ve Saraylar" not in d.category_path for d in d_wiki_disambig)
+
+    # English tourist heritage term ("Tomb") resolves to Türbeler
+    d_tomb = inducer.classify_poi(POI(id="ms7", name="Sultan Tombs Of Hagia Sophia"))
+    assert [d.category_path for d in d_tomb] == [
+        ("Kültür", "Dini Mekanlar", "İslami Mekanlar", "Türbeler")
+    ]
+
+
+def test_semantic_fallback_dual_gate_abstention_and_cascade() -> None:
+    from collections.abc import Sequence
+    import numpy as np
+    from poi_classifier.hierarchy.semantic_fallback import SemanticFallbackMatcher
+
+    def fake_encode(texts: Sequence[str]) -> np.ndarray:
+        vecs = []
+        for t in texts:
+            low = t.lower()
+            if "ayakkabı" in low or "kundura" in low or "giyim" in low:
+                vecs.append([1.0, 0.0, 0.0])
+            elif "restoran" in low or "yemek" in low or "kebap" in low:
+                vecs.append([0.0, 1.0, 0.0])
+            elif "belirsiz iki kök" in low:
+                # Equally close to retail and food -> fails margin gate
+                vecs.append([0.707, 0.707, 0.0])
+            else:
+                vecs.append([0.0, 0.0, 1.0])
+        return np.asarray(vecs, dtype=np.float32)
+
+    matcher = SemanticFallbackMatcher(
+        encode_passages=fake_encode,
+        encode_queries=fake_encode,
+        model_label="fake-e5",
+        min_similarity=0.85,
+        min_margin=0.05,
+        anchor_blend_weight=0.0,
+    )
+    inducer = KnowledgeGuidedHybridInducer(
+        min_dynamic_support=None,
+        semantic_fallback=matcher,
+    )
+
+    pois = [
+        POI(id="s1", name="Hamsici Hasan"),
+        POI(id="s2", name="Menikoğlu Kundura"),
+        POI(id="s3", name="Belirsiz İki Kök"),
+        POI(id="s4", name="Xyz999"),
+    ]
+    taxonomy = inducer.induce_from_pois(pois)
+    assigned_by_poi = {a.poi_id: a.category_id for a in taxonomy.assignments}
+
+    # s1 resolved deterministically (never overwritten by semantic fallback)
+    assert assigned_by_poi["s1"] == "food.restaurants.fish.hamsici"
+    assert "s1" not in inducer.last_semantic_decisions
+
+    # s2 ("Menikoğlu Kundura") resolved cleanly via semantic fallback
+    assert "s2" in inducer.last_semantic_decisions
+    assert inducer.last_semantic_decisions["s2"].stopping_reason == "semantic_fallback_match"
+    assert inducer.last_semantic_decisions["s2"].evidence[0].field == "semantic_fallback"
+    assert assigned_by_poi["s2"].startswith("retail.")
+
+    # s3 (tied across roots -> fails margin gate) & s4 (orthogonal -> fails similarity gate) abstain
+    assert "s3" not in assigned_by_poi
+    assert "s4" not in assigned_by_poi

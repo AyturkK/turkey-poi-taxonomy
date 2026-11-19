@@ -5,7 +5,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 import re
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
+
+if TYPE_CHECKING:
+    from poi_classifier.hierarchy.semantic_fallback import (
+        SemanticFallbackMatcher,
+        SemanticMatch,
+    )
 
 from poi_classifier.candidate_extraction.morphological_phrases import (
     normalize_token,
@@ -48,7 +55,7 @@ _RICH_ATTRIBUTE_WEIGHTS: dict[str, float] = {
     "operator": 0.66,
 }
 _NAME_ONLY_STRUCTURAL_CONCEPTS: frozenset[str] = frozenset(
-    {"transport.roads", "lodging.residential"}
+    {"transport.roads", "lodging.residential", "public.settlements.villages"}
 )
 _URL_STOP_TOKENS: frozenset[str] = frozenset(
     {
@@ -84,6 +91,14 @@ _URL_STOP_TOKENS: frozenset[str] = frozenset(
         "pages",
         "site",
         "web",
+        "iletisim",
+        "hakkimizda",
+        "kurumsal",
+        "anasayfa",
+        "sayfalar",
+        "subeler",
+        "contact",
+        "about",
         "facebook",
         "instagram",
         "twitter",
@@ -242,6 +257,7 @@ class KnowledgeGuidedHybridInducer:
         allow_unverified_cuisine: bool = False,
         secondary_branch_ratio: float = 0.72,
         calibrate_cues: bool = True,
+        semantic_fallback: "SemanticFallbackMatcher | None" = None,
     ) -> None:
         if not specs:
             raise ValueError("Ontology specs must not be empty.")
@@ -280,8 +296,10 @@ class KnowledgeGuidedHybridInducer:
         self.allow_unverified_cuisine = allow_unverified_cuisine
         self.secondary_branch_ratio = secondary_branch_ratio
         self.calibrate_cues = calibrate_cues
+        self.semantic_fallback = semantic_fallback
         self.calibrated_cue_weights: dict[tuple[str, str], float] = {}
         self.calibrated_cue_supports: dict[str, int] = {}
+        self.last_semantic_decisions: dict[str, POIClassificationDecision] = {}
 
     def extract_poi_evidence(self, poi: POI) -> list[EvidenceSignal]:
         """Extract all traceable signals from a POI's name and allowed attributes."""
@@ -307,6 +325,8 @@ class KnowledgeGuidedHybridInducer:
                 )
             elif field_key == "wikipedia":
                 clean_title = _WIKI_LANG_PREFIX_RE.sub("", text).strip()
+                # Strip geographic disambiguation qualifiers such as "tr:Çaylaköy, Saray"
+                clean_title = clean_title.split(",", 1)[0].strip()
                 if clean_title:
                     signals.extend(
                         self._extract_attribute_signals(
@@ -328,11 +348,56 @@ class KnowledgeGuidedHybridInducer:
 
         return signals
 
+    def _build_semantic_decision(
+        self,
+        poi: POI,
+        match: "SemanticMatch",
+    ) -> POIClassificationDecision | None:
+        spec = self.specs_by_id.get(match.concept_id)
+        if spec is None:
+            return None
+        chain: list[str] = []
+        cur: OntologyConceptSpec | None = spec
+        while cur is not None:
+            chain.append(cur.label)
+            cur = (
+                self.specs_by_id.get(cur.parent_id)
+                if cur.parent_id is not None
+                else None
+            )
+        chain.reverse()
+        return POIClassificationDecision(
+            poi_id=poi.id,
+            poi_name=poi.name or "",
+            category_id=match.concept_id,
+            category_path=tuple(chain),
+            confidence=match.confidence,
+            stopping_reason="semantic_fallback_match",
+            evidence=(
+                EvidenceSignal(
+                    field="semantic_fallback",
+                    source=match.source,
+                    matched_text=poi.name or "",
+                    concept_id=match.concept_id,
+                    weight=match.confidence,
+                    reason=match.reason,
+                    cue_group="semantic:prototype",
+                ),
+            ),
+        )
+
     def classify_poi(self, poi: POI) -> list[POIClassificationDecision]:
         """Classify a single POI via bottom-up Noisy-OR and top-down gating."""
 
         signals = self.extract_poi_evidence(poi)
-        return self._classify_from_signals(poi, signals)
+        decisions = self._classify_from_signals(poi, signals)
+        if not decisions and self.semantic_fallback is not None:
+            matches = self.semantic_fallback.match_batch([poi])
+            if poi.id in matches:
+                sem_dec = self._build_semantic_decision(poi, matches[poi.id])
+                if sem_dec is not None:
+                    return [sem_dec]
+        return decisions
 
     def _classify_from_signals(
         self,
@@ -477,9 +542,41 @@ class KnowledgeGuidedHybridInducer:
         if self.calibrate_cues:
             self._calibrate_cues_from_pois(pois)
 
-        all_decisions = [
-            decision for poi in pois for decision in self.classify_poi(poi)
+        self.last_semantic_decisions.clear()
+        deterministic_decisions = [
+            decision
+            for poi in pois
+            for decision in self._classify_from_signals(
+                poi, self.extract_poi_evidence(poi)
+            )
         ]
+
+        all_decisions = list(deterministic_decisions)
+        if self.semantic_fallback is not None:
+            pois_by_id_for_anchors = {poi.id: poi for poi in pois}
+            anchor_texts: dict[str, list[str]] = defaultdict(list)
+            for dec in deterministic_decisions:
+                if dec.confidence < 0.85:
+                    continue
+                poi_obj = pois_by_id_for_anchors.get(dec.poi_id)
+                if poi_obj is None or not poi_obj.name:
+                    continue
+                anchor_texts[dec.category_id].append(poi_obj.name)
+                for anc_id in self.ancestors_by_id.get(dec.category_id, ()):
+                    anchor_texts[anc_id].append(poi_obj.name)
+
+            self.semantic_fallback.fit_anchor_centroids(anchor_texts)
+            resolved_ids = {dec.poi_id for dec in deterministic_decisions}
+            unresolved = [poi for poi in pois if poi.id not in resolved_ids]
+            sem_matches = self.semantic_fallback.match_batch(unresolved)
+            for poi in unresolved:
+                match = sem_matches.get(poi.id)
+                if match is None:
+                    continue
+                sem_dec = self._build_semantic_decision(poi, match)
+                if sem_dec is not None:
+                    self.last_semantic_decisions[poi.id] = sem_dec
+                    all_decisions.append(sem_dec)
 
         if not all_decisions:
             if not self.prune_empty_branches:

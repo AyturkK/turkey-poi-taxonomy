@@ -14,6 +14,11 @@ from poi_classifier.hierarchy.lexical import (
     HybridRelationProposer,
     LexicalHeadSubsumptionProposer,
 )
+from poi_classifier.hierarchy.semantic_fallback import (
+    LocalE5Encoder,
+    SemanticFallbackMatcher,
+    SemanticMatch,
+)
 from poi_classifier.hierarchy.subsumption import SupportSubsumptionProposer
 from poi_classifier.taxonomy import DirectTaxonomyInducer
 
@@ -24,8 +29,11 @@ __all__ = [
     "HybridRelationProposer",
     "KnowledgeGuidedHybridInducer",
     "LexicalHeadSubsumptionProposer",
+    "LocalE5Encoder",
     "POIClassificationDecision",
     "RelationGraphTaxonomyInducer",
+    "SemanticFallbackMatcher",
+    "SemanticMatch",
     "SubsumptionTaxonomyExpander",
     "SupportSubsumptionProposer",
 ]
