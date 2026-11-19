@@ -701,3 +701,94 @@ def test_hybrid_inducer_applies_empirical_bayes_cue_calibration() -> None:
         "Empirical Bayes calibrated" in ev.reason
         for ev in decision[0].evidence
     )
+
+
+def test_multi_source_real_observations_and_source_reliability() -> None:
+    inducer = KnowledgeGuidedHybridInducer(min_dynamic_support=None)
+
+    # Ambiguous foreign name resolved via website slug
+    poi_hotel = POI(
+        id="ms1",
+        name="Die Wassermühle",
+        attribute_observations=(
+            AttributeObservation(
+                key="website",
+                raw_value="https://wassermuehle-hotel.com/",
+                source="osm_website",
+            ),
+        ),
+    )
+    d_hotel = inducer.classify_poi(poi_hotel)
+    assert [d.category_path for d in d_hotel] == [("Konaklama", "Oteller")]
+
+    # Turkish academic domain TLD (.edu.tr) resolves abbreviated university name
+    poi_uni = POI(
+        id="ms2",
+        name="İTÜ",
+        attribute_observations=(
+            AttributeObservation(
+                key="website",
+                raw_value="https://www.itu.edu.tr",
+                source="official_web",
+            ),
+        ),
+    )
+    d_uni = inducer.classify_poi(poi_uni)
+    assert [d.category_path for d in d_uni] == [
+        ("Eğitim", "Yükseköğretim", "Üniversiteler ve Fakülteler")
+    ]
+
+    # Municipal operator / .bel.tr must NOT hijack an explicit park name
+    poi_park = POI(
+        id="ms3",
+        name="Moda Parkı",
+        attribute_observations=(
+            AttributeObservation(
+                key="operator",
+                raw_value="Kadıköy Belediyesi",
+                source="osm_operator",
+            ),
+            AttributeObservation(
+                key="website",
+                raw_value="https://www.kadikoy.bel.tr",
+                source="osm_website",
+            ),
+        ),
+    )
+    d_park = inducer.classify_poi(poi_park)
+    assert [d.category_path for d in d_park] == [
+        ("Spor ve Açık Alan", "Parklar ve Rekreasyon", "Parklar")
+    ]
+
+    # Wikipedia title with language prefix resolves landform
+    poi_wiki = POI(
+        id="ms4",
+        name="Kelebekler",
+        attribute_observations=(
+            AttributeObservation(
+                key="wikipedia",
+                raw_value="tr:Kelebekler Vadisi",
+                source="wikipedia",
+            ),
+        ),
+    )
+    d_wiki = inducer.classify_poi(poi_wiki)
+    assert [d.category_path for d in d_wiki] == [
+        ("Spor ve Açık Alan", "Doğal Alanlar ve Yer Şekilleri", "Tepeler ve Yaylalar")
+    ]
+
+    # Low source_reliability prevents noisy observation from forcing leaf descent
+    poi_low_rel = POI(
+        id="ms5",
+        name="Hasan'ın Yeri",
+        attribute_observations=(
+            AttributeObservation(
+                key="menu",
+                raw_value="Karadeniz tava hamsi, ızgara hamsi, hamsi kuşu, hamsili pilav",
+                source="noisy_scrape",
+                source_reliability=0.30,
+            ),
+        ),
+    )
+    d_low = inducer.classify_poi(poi_low_rel)
+    assert all("Hamsici" not in d.category_path for d in d_low)

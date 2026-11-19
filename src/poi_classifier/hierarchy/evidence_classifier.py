@@ -4,6 +4,8 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
+import re
+from urllib.parse import urlparse
 
 from poi_classifier.candidate_extraction.morphological_phrases import (
     normalize_token,
@@ -32,15 +34,108 @@ from poi_classifier.text import normalize_label
 _RICH_ATTRIBUTE_WEIGHTS: dict[str, float] = {
     "menu": 0.88,
     "specialties": 0.88,
+    "brand": 0.84,
     "products": 0.84,
     "services": 0.84,
     "tags": 0.80,
     "description": 0.80,
     "summary": 0.80,
     "about": 0.80,
+    "wikipedia": 0.82,
+    "website": 0.76,
     "reviews": 0.72,
     "amenities": 0.72,
+    "operator": 0.66,
 }
+_NAME_ONLY_STRUCTURAL_CONCEPTS: frozenset[str] = frozenset(
+    {"transport.roads", "lodging.residential"}
+)
+_URL_STOP_TOKENS: frozenset[str] = frozenset(
+    {
+        "http",
+        "https",
+        "www",
+        "com",
+        "net",
+        "org",
+        "tr",
+        "edu",
+        "gov",
+        "bel",
+        "pol",
+        "k12",
+        "info",
+        "biz",
+        "co",
+        "io",
+        "html",
+        "htm",
+        "php",
+        "aspx",
+        "jsp",
+        "index",
+        "home",
+        "default",
+        "en",
+        "de",
+        "ru",
+        "fr",
+        "page",
+        "pages",
+        "site",
+        "web",
+        "facebook",
+        "instagram",
+        "twitter",
+        "youtube",
+        "linkedin",
+        "tiktok",
+        "google",
+        "maps",
+        "booking",
+        "tripadvisor",
+        "foursquare",
+        "yelp",
+    }
+)
+_TURKIYE_TLD_RULES: tuple[tuple[str, str, float, str, str | None], ...] = (
+    (
+        ".edu.tr",
+        "education.higher.universities",
+        0.78,
+        "Turkish university domain suffix '.edu.tr'",
+        None,
+    ),
+    (
+        ".k12.tr",
+        "education.schools",
+        0.78,
+        "Turkish K-12 school domain suffix '.k12.tr'",
+        None,
+    ),
+    (
+        ".pol.tr",
+        "public.services.police",
+        0.76,
+        "Turkish police domain suffix '.pol.tr'",
+        None,
+    ),
+    (
+        ".bel.tr",
+        "public.local_gov.municipalities",
+        0.62,
+        "Turkish municipality domain suffix '.bel.tr'",
+        "aux:governance",
+    ),
+    (
+        ".gov.tr",
+        "public",
+        0.58,
+        "Turkish government domain suffix '.gov.tr'",
+        "aux:governance",
+    ),
+)
+_WIKI_LANG_PREFIX_RE = re.compile(r"^[a-z]{2,3}:", re.IGNORECASE)
 _ASCII_FOLD_MAP = str.maketrans(
     {"ç": "c", "ğ": "g", "ı": "i", "ö": "o", "ş": "s", "ü": "u"}
 )
@@ -76,6 +171,7 @@ _MODIFIER_POLYSEMOUS_FOLD_TOKENS: frozenset[str] = frozenset(
         "durak",
         "iskele",
         "marina",
+        "moda",
     }
 )
 
@@ -195,14 +291,40 @@ class KnowledgeGuidedHybridInducer:
         if poi.name and poi.name.strip():
             signals.extend(self._extract_name_signals(poi.name))
 
-        for field_key, source_label, text in self._iter_allowed_text_fields(poi):
-            signals.extend(
-                self._extract_attribute_signals(
-                    field_key=field_key,
-                    source_label=source_label,
-                    text=text,
+        for (
+            field_key,
+            source_label,
+            text,
+            source_reliability,
+        ) in self._iter_allowed_text_fields(poi):
+            if field_key == "website":
+                signals.extend(
+                    self._extract_website_signals(
+                        source_label=source_label,
+                        url_text=text,
+                        source_reliability=source_reliability,
+                    )
                 )
-            )
+            elif field_key == "wikipedia":
+                clean_title = _WIKI_LANG_PREFIX_RE.sub("", text).strip()
+                if clean_title:
+                    signals.extend(
+                        self._extract_attribute_signals(
+                            field_key=field_key,
+                            source_label=source_label,
+                            text=clean_title,
+                            source_reliability=source_reliability,
+                        )
+                    )
+            else:
+                signals.extend(
+                    self._extract_attribute_signals(
+                        field_key=field_key,
+                        source_label=source_label,
+                        text=text,
+                        source_reliability=source_reliability,
+                    )
+                )
 
         return signals
 
@@ -220,8 +342,39 @@ class KnowledgeGuidedHybridInducer:
         if not signals:
             return []
 
+        def _is_auxiliary(sig: EvidenceSignal) -> bool:
+            return sig.field == "operator" or sig.cue_group == "aux:governance"
+
+        # Governance/operator signals (e.g. "Kadıköy Belediyesi", ".bel.tr") describe
+        # ownership rather than venue function. When primary signals already support
+        # at least one root, auxiliary signals may only reinforce those primary roots
+        # and must not open competing roots.
+        primary_root_signals: dict[str, list[EvidenceSignal]] = defaultdict(list)
+        for sig in signals:
+            if not _is_auxiliary(sig):
+                root_id = self.root_by_id.get(sig.concept_id)
+                if root_id is not None:
+                    primary_root_signals[root_id].append(sig)
+        primary_supported_roots = {
+            root_id
+            for root_id, root_sigs in primary_root_signals.items()
+            if _aggregate_noisy_or(root_sigs)
+            >= self.specs_by_id[root_id].min_descent_confidence
+        }
+
+        effective_signals = (
+            [
+                sig
+                for sig in signals
+                if not _is_auxiliary(sig)
+                or self.root_by_id.get(sig.concept_id) in primary_supported_roots
+            ]
+            if primary_supported_roots
+            else list(signals)
+        )
+
         direct_signals: dict[str, list[EvidenceSignal]] = defaultdict(list)
-        for signal in signals:
+        for signal in effective_signals:
             direct_signals[signal.concept_id].append(signal)
 
         subtree_probs: dict[str, float] = {}
@@ -579,9 +732,9 @@ class KnowledgeGuidedHybridInducer:
     def _iter_allowed_text_fields(
         self,
         poi: POI,
-    ) -> list[tuple[str, str | None, str]]:
+    ) -> list[tuple[str, str | None, str, float | None]]:
         seen: set[tuple[str, str]] = set()
-        fields: list[tuple[str, str | None, str]] = []
+        fields: list[tuple[str, str | None, str, float | None]] = []
 
         for obs in poi.attribute_observations:
             key = normalize_label(obs.key)
@@ -596,7 +749,14 @@ class KnowledgeGuidedHybridInducer:
                 sig = (key, value.strip())
                 if sig not in seen:
                     seen.add(sig)
-                    fields.append((key, obs.source or "observation", value.strip()))
+                    fields.append(
+                        (
+                            key,
+                            obs.source or "observation",
+                            value.strip(),
+                            obs.source_reliability,
+                        )
+                    )
 
         for raw_key, value in poi.attributes.items():
             key = normalize_label(raw_key)
@@ -610,9 +770,59 @@ class KnowledgeGuidedHybridInducer:
                 sig = (key, value.strip())
                 if sig not in seen:
                     seen.add(sig)
-                    fields.append((key, "attributes", value.strip()))
+                    fields.append((key, "attributes", value.strip(), None))
 
         return fields
+
+    def _extract_website_signals(
+        self,
+        *,
+        source_label: str | None,
+        url_text: str,
+        source_reliability: float | None = None,
+    ) -> list[EvidenceSignal]:
+        raw = url_text.strip()
+        if not raw:
+            return []
+        parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or ""
+        reliability_mult = (
+            source_reliability if source_reliability is not None else 1.0
+        )
+
+        signals: list[EvidenceSignal] = []
+        for suffix, concept_id, base_weight, reason, cue_group in _TURKIYE_TLD_RULES:
+            if host.endswith(suffix) and concept_id in self.specs_by_id:
+                signals.append(
+                    EvidenceSignal(
+                        field="website",
+                        source=source_label,
+                        matched_text=host,
+                        concept_id=concept_id,
+                        weight=round(min(0.90, base_weight * reliability_mult), 4),
+                        reason=reason,
+                        cue_group=cue_group,
+                    )
+                )
+                break
+
+        raw_parts = re.split(r"[^a-zA-Z0-9çğıöşüÇĞİÖŞÜ]+", f"{host} {path}")
+        clean_tokens = [
+            tok
+            for tok in raw_parts
+            if len(tok) >= 3 and tok.lower() not in _URL_STOP_TOKENS and not tok.isdigit()
+        ]
+        if clean_tokens:
+            signals.extend(
+                self._extract_attribute_signals(
+                    field_key="website",
+                    source_label=source_label,
+                    text=" ".join(clean_tokens),
+                    source_reliability=source_reliability,
+                )
+            )
+        return signals
 
     def _extract_attribute_signals(
         self,
@@ -620,16 +830,24 @@ class KnowledgeGuidedHybridInducer:
         field_key: str,
         source_label: str | None,
         text: str,
+        source_reliability: float | None = None,
     ) -> list[EvidenceSignal]:
         tokens, norm_tokens, stem_tokens, fold_tokens = _tokenize_text(text)
         if not tokens:
             return []
 
-        field_reliability = _RICH_ATTRIBUTE_WEIGHTS.get(field_key, 0.72)
+        base_reliability = _RICH_ATTRIBUTE_WEIGHTS.get(field_key, 0.72)
+        field_reliability = (
+            base_reliability * source_reliability
+            if source_reliability is not None
+            else base_reliability
+        )
         concept_hits: dict[str, int] = {}
         concept_examples: dict[str, str] = {}
 
         for concept_id, compiled in self.compiled.items():
+            if concept_id in _NAME_ONLY_STRUCTURAL_CONCEPTS:
+                continue
             matched_spans: set[tuple[int, int]] = set()
             example_text = ""
 

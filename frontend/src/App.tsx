@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react'
 import { fetchHealth } from './api/health'
+import { CalibrationWorkbench } from './components/CalibrationWorkbench'
 import './App.css'
 
 type ApiStatus = 'checking' | 'connected' | 'unavailable'
+type ActivePage = 'overview' | 'calibration'
 
 function App() {
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
+  const [activePage, setActivePage] = useState<ActivePage>('calibration')
 
   useEffect(() => {
     let isMounted = true
@@ -32,44 +35,85 @@ function App() {
   return (
     <main className="app-shell">
       <header className="topbar">
-        <a className="brand" href="/" aria-label="Atlas ana sayfa">
+        <a
+          className="brand"
+          href="#overview"
+          aria-label="Atlas ana sayfa"
+          onClick={(e) => {
+            e.preventDefault()
+            setActivePage('overview')
+          }}
+        >
           <span className="brand-mark" aria-hidden="true">A</span>
           <span>atlas</span>
         </a>
+
+        <nav className="topbar-nav" aria-label="Ana menü">
+          <button
+            type="button"
+            className={`nav-link ${activePage === 'overview' ? 'nav-link--active' : ''}`}
+            onClick={() => setActivePage('overview')}
+          >
+            Genel Bakış
+          </button>
+          <button
+            type="button"
+            className={`nav-link ${activePage === 'calibration' ? 'nav-link--active' : ''}`}
+            onClick={() => setActivePage('calibration')}
+          >
+            Uzman &amp; Kalibrasyon
+          </button>
+        </nav>
+
         <span className="project-label">POI TAXONOMY LAB</span>
       </header>
 
-      <section className="hero" aria-labelledby="page-title">
-        <p className="eyebrow">TÜRKİYE · MEKÂN VERİSİ</p>
-        <h1 id="page-title">Mekânları anlamlandırın.</h1>
-        <p className="intro">
-          Farklı kaynaklardan gelen POI verilerini inceleyin, kavramları keşfedin
-          ve kanıta dayalı bir kategori ağacı oluşturun.
-        </p>
+      {activePage === 'calibration' ? (
+        <CalibrationWorkbench />
+      ) : (
+        <>
+          <section className="hero" aria-labelledby="page-title">
+            <p className="eyebrow">TÜRKİYE · MEKÂN VERİSİ</p>
+            <h1 id="page-title">Mekânları anlamlandırın.</h1>
+            <p className="intro">
+              Farklı kaynaklardan gelen POI verilerini inceleyin, kavramları keşfedin
+              ve kanıta dayalı bir kategori ağacı oluşturun.
+            </p>
 
-        <div className={`connection-card connection-card--${apiStatus}`} role="status">
-          <span className="status-indicator" aria-hidden="true" />
-          <span>{statusLabel}</span>
-        </div>
-      </section>
+            <div className="hero-actions">
+              <div className={`connection-card connection-card--${apiStatus}`} role="status">
+                <span className="status-indicator" aria-hidden="true" />
+                <span>{statusLabel}</span>
+              </div>
+              <button
+                type="button"
+                className="hero-cta"
+                onClick={() => setActivePage('calibration')}
+              >
+                Uzman &amp; Kalibrasyon İncelemesi →
+              </button>
+            </div>
+          </section>
 
-      <section className="workflow" aria-label="Araştırma akışı">
-        <article className="workflow-step">
-          <span className="step-number">01</span>
-          <h2>Veriyi içe aktarın</h2>
-          <p>Kaynak adaptörleri veriyi ortak bir biçime hazırlar.</p>
-        </article>
-        <article className="workflow-step">
-          <span className="step-number">02</span>
-          <h2>Kavramları keşfedin</h2>
-          <p>Yöntemleri aynı koşullarda deneyip sonuçlarını karşılaştırın.</p>
-        </article>
-        <article className="workflow-step">
-          <span className="step-number">03</span>
-          <h2>Taksonomiyi değerlendirin</h2>
-          <p>Önerileri örnekler ve izlenebilir kanıtlarla gözden geçirin.</p>
-        </article>
-      </section>
+          <section className="workflow" aria-label="Araştırma akışı">
+            <article className="workflow-step">
+              <span className="step-number">01</span>
+              <h2>Veriyi içe aktarın</h2>
+              <p>Kaynak adaptörleri veriyi ortak bir biçime hazırlar.</p>
+            </article>
+            <article className="workflow-step">
+              <span className="step-number">02</span>
+              <h2>Kavramları keşfedin</h2>
+              <p>Yöntemleri aynı koşullarda deneyip sonuçlarını karşılaştırın.</p>
+            </article>
+            <article className="workflow-step">
+              <span className="step-number">03</span>
+              <h2>Taksonomiyi değerlendirin</h2>
+              <p>Önerileri örnekler ve izlenebilir kanıtlarla gözden geçirin.</p>
+            </article>
+          </section>
+        </>
+      )}
 
       <footer className="footer">
         <span>Bitirme çalışması araştırma prototipi</span>

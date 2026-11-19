@@ -22,6 +22,7 @@ class AttributeObservation:
     recorded_at: datetime | None = None
     valid_from: datetime | None = None
     valid_to: datetime | None = None
+    source_reliability: float | None = None
 
     def __post_init__(self) -> None:
         if not self.key.strip():
@@ -32,6 +33,10 @@ class AttributeObservation:
             and self.valid_to < self.valid_from
         ):
             raise ValueError("Attribute valid_to must not precede valid_from.")
+        if self.source_reliability is not None and not (
+            0.0 < self.source_reliability <= 1.0
+        ):
+            raise ValueError("Attribute source_reliability must be in (0, 1].")
 
 
 @dataclass
