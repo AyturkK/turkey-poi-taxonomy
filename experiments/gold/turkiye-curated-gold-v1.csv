@@ -1,0 +1,51 @@
+poi_id,poi_name,brand,operator,website,wikipedia,menu,reviews,description,gold_concept_id,gold_path,resolvable_from_evidence,notes
+G001,Hamsici Hasan,,,,,,,,food.restaurants.fish.hamsici,,yes,Türkçe -ci uzmanlık eki
+G002,Ayasofya Camisi,,,,,,,,culture.religious.islamic.mosques,,yes,Dini mekan - cami
+G003,Hasan'ın Yeri,,,,,,,,food.restaurants,,ambiguous_stop_high,Sadece ad ile güvenli üst düğümde durma
+G004,Hasan'ın Yeri,,,,,Karadeniz tava hamsi; ızgara hamsi; hamsi kuşu; hamsili pilav; mısır ekmeği,,,food.restaurants.fish.hamsici,,yes,Menü kanıtıyla yaprağa derinleşme
+G005,Hasan'ın Yeri,,,,,,Köy kahvesi; demleme çay ocağı; tavla; okey; pişti,,food.cafe.kiraathane,,yes,Yorum kanıtıyla kıraathaneye yönelme
+G006,Gaziantep Baklavacısı,,,,,,,,food.bakery_dessert.baklavaci,,yes,Tatlı uzmanlığı
+G007,Şahinler Çorbacısı,,,,,,,,food.restaurants.lokanta.corbaci,,yes,Çorbacı alt türü
+G008,Midyeci Ahmet,,,,,,,,food.restaurants.fish.midyeci,,yes,Midyeci alt türü
+G009,Kızılcahamam Anadolu Lisesi,,,,,,,,education.schools.high_schools.anadolu,,yes,Anadolu lisesi
+G010,Büyükçekmece Mimar Sinan Devlet Hastanesi,,,,,,,,health.hospitals.state,,yes,Devlet hastanesi
+G011,Arhavi Eczanesi,,,,,,,,health.pharmacy_medical.pharmacies,,yes,Eczane
+G012,Ziraat Bankası Gaziantep Şubesi,,,,,,,,services.finance_legal.banks.ziraat,,yes,Ziraat Bankası
+G013,Kuveyt Türk Nizip Şubesi,,,,,,,,services.finance_legal.banks.other_banks,,yes,Katılım bankası
+G014,Die Wassermühle,,,https://wassermuehle-hotel.com/,,,,,lodging.hotels,,yes,Yabancı belirsiz ad + web sitesi slug
+G015,İTÜ,,,https://www.itu.edu.tr,,,,,education.higher.universities,,yes,Kısaltma ad + .edu.tr TLD
+G016,Kelebekler,,,,tr:Kelebekler Vadisi,,,,sports_outdoors.nature.landforms,,yes,Wikipedia başlığı ile doğal yer şekli
+G017,Garanti,Garanti Bankası,Garanti Bankası,,,,,,services.finance_legal.banks.garanti,,yes,Marka gözlemiyle banka çözümlemesi
+G018,karasuhem,,,http://karasuhem.meb.k12.tr/,,,,,education.schools,,yes,.k12.tr TLD ile okul çözümlemesi
+G019,Kosgeb,,,http://www.kosgeb.gov.tr/,,,,,public,,yes,.gov.tr TLD ile kamu kurumu
+G020,Ramada by Wyndham Istanbul Florya,,,http://www.ramada.com/hotels/turkey/istanbul/ramada,,,,,lodging.hotels,,yes,Otel URL yolu ile çözümleme
+G021,Hisar Caddesi 2,,,,,,,,transport.roads,,yes,Sağ-başlı adres NP koruması (kale değil)
+G022,Prof. Dr. Atakan Yalçın Caddesi,,,,,,,,transport.roads,,yes,Adres başı hekim unvanını bastırır
+G023,Op. Dr. Celal Alioğlu,,,,,,,,health.clinics,,yes,Hekim unvanı kalıbı
+G024,Şahinbey Caddesi Edk İnşaat,,,,,,,,services.business.construction,,yes,Orta-konum cadde niteleyicisi inşaatı ezmez
+G025,Kayapa Şehit Jandarma Er Eyüp Gürsoy İlkokulu,,,,,,,,education.schools.primary,,yes,Şehit jandarma ithafı okul kategorisini bozmaz
+G026,Moda Parkı,,Kadıköy Belediyesi,https://www.kadikoy.bel.tr,,,,,sports_outdoors.parks.parks,,yes,Belediye işletmeci/TLD parkı ezmez
+G027,Fındıklı Hükûmet Konağı,,,,,,,,public.local_gov.governorate,,yes,Şapka normalizasyonu + hükümet konağı koruması
+G028,Konak Mobilya,,,,,,,,retail.stores.furniture,,yes,Çok-anlamlı niteleyici Konak bastırılır
+G029,Aytaç Halı Saha,,,,,,,,sports_outdoors.facilities.turf,,yes,Bileşik terim Halı Saha
+G030,Hisar Apartmanı,,,,,,,,lodging.residential,,yes,Apartman konut sınıfı (kale değil)
+G031,Sultan Tombs Of Hagia Sophia,,,,,,,,culture.religious.islamic.turbe,,yes,İngilizce turistik türbe terimi
+G032,İBB AKSARAY SAAT KULESİ,,,,,,,,culture.heritage.castles,,yes,Saat Kulesi kuyumcu değil tarihi yapı
+G033,Atabarı İzmir Sürücü Kursu,,,,,,,,education.courses.driving,,yes,Sürücü kursu
+G034,İl Ambulans Servisi 2 Nolu İstasyonu,,,,,,,,health.clinics,,yes,Ambulans istasyonu tren istasyonu değil
+G035,Adliye Taksi,,,,,,,,transport.hubs.taxi_parking,,yes,Adliye niteleyicisi taksi başını ezmez
+G036,Özkanlar Restorant,,,,,,,,food.restaurants,,yes,Yazım hatalı uzun kuyruk (semantic fallback)
+G037,Pink House Cafee,,,,,,,,food.cafe,,yes,Yazım hatalı kafe (semantic fallback)
+G038,Salon Makas,,,,,,,,services.personal_care,,yes,Dolaylı kuaför adı (semantic fallback)
+G039,Puppy Vet,,,,,,,,health.pharmacy_medical.vet,,yes,İngilizce veteriner (semantic fallback)
+G040,Yikamaji Autocar Care And Wash,,,,,,,,services.automotive.wash_tire,,yes,Karma oto yıkama (semantic fallback)
+G041,Bankamatik,,,,,,,,services.finance_legal.banks,,yes,Tek kelimeli ATM terimi (semantic fallback)
+G042,Yenikent Sports Arena,,,,,,,,sports_outdoors.facilities,,yes,İngilizce spor tesisi (semantic fallback)
+G043,Starz Fit Studios,,,,,,,,sports_outdoors.facilities.gyms,,yes,İngilizce fitness stüdyosu (semantic fallback)
+G044,ABC A.Ş. Ltd. Şti.,,,,,,,,,,,"unresolvable",Salt şirket soneki - çekinmeli
+G045,Beşpınar,,,,,,,,,,,"unresolvable",Belirsiz tek kelimeli yer/özel ad - çekinmeli
+G046,˙·٠•● Bor ●•٠·˙,,,,,,,,,,,"unresolvable",Gürültülü sembollü ad - çekinmeli
+G047,Titus Urla,,,,,,,,,,,"unresolvable",Tür bilgisi içermeyen marka - çekinmeli
+G048,Suat Saraç,,,,,,,,,,,"unresolvable",Sadece kişi adı - çekinmeli
+G049,Xyz 123,,,,,,,,,,,"unresolvable",Anlamsız kod - çekinmeli
+G050,Çayla,,,,"tr:Çaylaköy, Saray",,,,,,unresolvable,Wikipedia ilçe ayrıştırıcısı (Saray) kale sanılmamalı

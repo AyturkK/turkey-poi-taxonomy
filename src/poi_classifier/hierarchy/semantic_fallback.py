@@ -29,6 +29,27 @@ from poi_classifier.paths import MODELS_DIR
 
 DEFAULT_E5_MODEL_SUBPATH = Path("intfloat") / "multilingual-e5-small"
 _ALPHA_RE = re.compile(r"[a-zA-ZçğıöşüÇĞİÖŞÜ]")
+_WORD_RE = re.compile(r"[a-zA-ZçğıöşüÇĞİÖŞÜ]+")
+
+
+def _is_eligible_for_semantic_query(text: str) -> bool:
+    """Reject symbol-heavy noise and short single-word proper names before embedding."""
+
+    stripped = text.strip()
+    if not stripped:
+        return False
+    non_space = re.sub(r"\s+", "", stripped)
+    alpha_chars = _ALPHA_RE.findall(stripped)
+    if len(alpha_chars) < 3:
+        return False
+    if non_space and (len(alpha_chars) / len(non_space)) < 0.55:
+        return False
+    words = _WORD_RE.findall(stripped)
+    if not words:
+        return False
+    if len(words) == 1 and len(words[0]) < 7:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -306,7 +327,7 @@ class SemanticFallbackMatcher:
         query_texts: list[str] = []
         for poi in pois:
             q = _build_poi_query_text(poi)
-            if len(_ALPHA_RE.findall(q)) >= 3:
+            if _is_eligible_for_semantic_query(q):
                 valid_pois.append(poi)
                 query_texts.append(q)
 
