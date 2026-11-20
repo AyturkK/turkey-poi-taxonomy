@@ -10,6 +10,13 @@ from poi_classifier.api.calibration import (
     CalibrationRunRequest,
     run_calibration_inspection,
 )
+from poi_classifier.api.experiment_lab import (
+    LabCatalogResponse,
+    LabRunRequest,
+    LabRunResponse,
+    get_lab_catalog,
+    run_lab_experiment,
+)
 
 
 class HealthResponse(BaseModel):
@@ -54,3 +61,25 @@ def run_calibration(
     """Re-run hybrid induction and discovery inspection with updated calibration."""
 
     return run_calibration_inspection(payload)
+
+
+@app.get(
+    "/api/lab/catalog",
+    response_model=LabCatalogResponse,
+    tags=["experiment-lab"],
+)
+def read_lab_catalog() -> LabCatalogResponse:
+    """Return available AnythingPOI partitions, quick presets, and pipeline stages."""
+
+    return get_lab_catalog()
+
+
+@app.post(
+    "/api/lab/run",
+    response_model=LabRunResponse,
+    tags=["experiment-lab"],
+)
+def run_experiment(payload: LabRunRequest) -> LabRunResponse:
+    """Execute a reproducible step-by-step pipeline run up to stop_after_stage."""
+
+    return run_lab_experiment(payload)

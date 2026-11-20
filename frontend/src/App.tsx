@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 import { fetchHealth } from './api/health'
 import { CalibrationWorkbench } from './components/CalibrationWorkbench'
+import { PipelineLab } from './components/PipelineLab'
 import './App.css'
 
 type ApiStatus = 'checking' | 'connected' | 'unavailable'
-type ActivePage = 'overview' | 'calibration'
+type ActivePage = 'overview' | 'lab' | 'calibration'
 
 function App() {
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
-  const [activePage, setActivePage] = useState<ActivePage>('calibration')
+  const [activePage, setActivePage] = useState<ActivePage>('lab')
 
   useEffect(() => {
     let isMounted = true
@@ -58,6 +59,13 @@ function App() {
           </button>
           <button
             type="button"
+            className={`nav-link ${activePage === 'lab' ? 'nav-link--active' : ''}`}
+            onClick={() => setActivePage('lab')}
+          >
+            Pipeline Deney Stüdyosu
+          </button>
+          <button
+            type="button"
             className={`nav-link ${activePage === 'calibration' ? 'nav-link--active' : ''}`}
             onClick={() => setActivePage('calibration')}
           >
@@ -68,7 +76,9 @@ function App() {
         <span className="project-label">POI TAXONOMY LAB</span>
       </header>
 
-      {activePage === 'calibration' ? (
+      {activePage === 'lab' ? (
+        <PipelineLab />
+      ) : activePage === 'calibration' ? (
         <CalibrationWorkbench />
       ) : (
         <>
@@ -88,9 +98,9 @@ function App() {
               <button
                 type="button"
                 className="hero-cta"
-                onClick={() => setActivePage('calibration')}
+                onClick={() => setActivePage('lab')}
               >
-                Uzman &amp; Kalibrasyon İncelemesi →
+                Pipeline Deney Stüdyosu →
               </button>
             </div>
           </section>
