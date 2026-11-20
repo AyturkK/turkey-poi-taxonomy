@@ -17,6 +17,7 @@ from poi_classifier.domain.turkish_morphosyntax import (
     CompoundNPAndContextResolver,
     DEFAULT_SURFACE_SUFFIX_INVENTORY,
     DEFAULT_TURKISH_MORPHOSYNTAX,
+    DEFAULT_ZEMBEREK_DICT_PATH,
     MorphemeSegmentation,
     MorphotacticAndSenseScorer,
     PhraseAnalysisResult,
@@ -32,6 +33,7 @@ from poi_classifier.domain.turkish_morphosyntax import (
     TypoAndLoanwordWrapper,
     bootstrap_lexicon_from_ontology,
     build_default_morphosyntax_resolver,
+    load_turkish_root_dictionary,
 )
 from poi_classifier.domain.turkish_nlp import (
     IdiomSignal,
@@ -49,6 +51,7 @@ __all__ = [
     "DEFAULT_SURFACE_SUFFIX_INVENTORY",
     "DEFAULT_TURKISH_CUES",
     "DEFAULT_TURKISH_MORPHOSYNTAX",
+    "DEFAULT_ZEMBEREK_DICT_PATH",
     "DiscoveredPatternCandidate",
     "EmpiricalBayesCueCalibrator",
     "IdiomSignal",
@@ -74,4 +77,5 @@ __all__ = [
     "detect_venue_idioms",
     "extract_agentive_stem",
     "is_noise_candidate_label",
+    "load_turkish_root_dictionary",
 ]

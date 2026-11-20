@@ -101,7 +101,9 @@ SuffixFunction = Literal[
     "WITH_ATTR",
     "WITHOUT_ATTR",
     "PLURAL",
+    "POSSESSIVE_2SG",
     "POSSESSIVE_3SG",
+    "ACCUSATIVE",
     "LOCATIVE",
     "ABLATIVE",
     "DATIVE",
@@ -143,6 +145,10 @@ class RootEntry:
     head_role: HeadRole
     bound_allomorphs: tuple[str, ...] = ()
     senses: tuple[SenseHypothesis, ...] = ()
+    allow_voicing: bool | None = None
+    allow_vowel_drop: bool | None = None
+    allow_doubling: bool = False
+    inverse_harmony: bool = False
 
 
 @dataclass(frozen=True)
@@ -333,15 +339,18 @@ Kullanıcı veya ontoloji yükleyicisi `register_root` ile bir kök kaydettiğin
    - Kök ünlü + `k` ile bitiyorsa (en az 2 heceli ise) → `ğ` (`sokak → sokağ-`, `durak → durağ-`, `konak → konağ-`, `meslek → mesleğ-`, `emlak → emlağ-`, `dernek → derneğ-`, `sağlık → sağlığ-`, `muhtarlık → muhtarlığ-`, `müdürlük → müdürlüğ-`, `etlik → etliğ-`)
    - *(Not: Tek heceli sert `p/ç/t/k` sonlu yabancı/alınma kelimelerde ör. `park`, `market`, `bank` yumuşama olmaz: `park → *parğı` üretilmez. Kural: `vowel_count(lemma) >= 2` veya açık tek heceli yumuşama kümesi `{ "yurt", "tat", "kap", "dip", "uç" }`.)*
 
-2. **Ünlü Düşmesi Sözlüğü (Vowel Drop Allomorphs):**
-   - `{"şehir": ("şehr",), "ağız": ("ağz",), "burun": ("burn",), "nehir": ("nehr",), "vakıf": ("vakf",), "kayıp": ("kayb",), "kısım": ("kısm",), "şekil": ("şekl",), "isim": ("ism",)}`
+2. **Algoritmik Ünlü Düşmesi ve Yönlü Ses Düşmesi (`_generate_bound_allomorphs`):**
+   - Sabit 10 kelimelik bir liste yerine **üretken iki genel ses kuralı** uygulanır:
+     - **Orta/Son Hece Dar Ünlü Düşmesi (High-Vowel Syncope):** `len >= 4`, en az 2 ünlülü, sertleşme/yumuşama istisnası olmayan ve `-lIk` yapım ekiyle bitmeyen `C + V_dar + C` (`V_dar ∈ {ı, i, u, ü}`) kökleri otomatik olarak `norm[:-2] + norm[-1]` ön-ünlülü bağlı gövdesini üretir (eğer düşen gövdenin son ünsüzü `p/ç/t` ise yumuşamış biçimi de eklenir: `kayıp → kayb`, `kutup → kutb`, `şehir → şehr`, `burun → burn`, `ağız → ağz`, `karın → karn`, `akıl → akl`, `fikir → fikr`, `ömür → ömr`, `göğüs → göğs`, `nesil → nesl`, `hüküm → hükm`).
+     - **Yön / Gösterme Adlarında Bulunma/Çıkma Öncesi Ünlü Düşmesi (`pre_loc_abl`):** `içeri, dışarı, ileri, yukarı, bura, şura, ora` kökleri yalnızca `-DA` / `-DAn` ekleri öncesinde geçerli olan kısalmış gövdelerini (`içer-de`, `dışar-dan`, `bur-da`) üretir; `içer-i` veya `içer-si` gibi sahte ayrıştırmalar kesinlikle açılmaz. Böylece hem ölçünlü `"içeride"` hem günlük kullanımdaki `"içerde"` Katman 1'de kayıpsız yakalanır; yazım kuralı tercihi üst katmanlara bırakılır.
 
 3. **Kritik Bağlı Gövde Kısıtı (Bound Allomorph Constraint):**
-   - Bağlı gövde (`kebab`, `sokağ`, `şehr`, `yurd`) **tek başına kelime sonunda kalamaz**.
-   - Katman 1 içinde `used_bound_allomorph=True` ile açılan bir dal:
-     - `tail == ""` (hiç ek kalmadıysa) **reddedilir**,
-     - Kökten sonra gelen ilk ek (`suffix_1`) **ünlü ile başlamıyorsa** (ör. `*kebab-cı`, `*sokağ-lar`, `*şehr-de` imkânsızdır!) **reddedilir**.
-     - Yalın olarak `sokağı`, `kebabı`, `yurdu`, `şehri`, `mesleği` geldiğinde ünlüyle başlayan `-ı/-i/-u/-ü` veya `-(y)a` ekini aldığı için geçerli olur.
+   - Bağlı gövdeler (`kebab`, `sokağ`, `şehr`, `kayb`, `içer`) **tek başına kelime sonunda kalamaz**.
+   - **Ön-ünlülü (`prevocalic`) bağlı gövdeler** (`kebab`, `sokağ`, `şehr`): İlk ek ünlü ile başlamıyorsa (`*kebab-cı`, `*şehr-de`) **reddedilir**; yalnızca `-i/-e/-in` vb. ünlüyle başlayan eklerle birleşir (`şehr + -in + -de`, `şehr + -i + -nde`, `kebab + -ı`, `sokağ + -ı`).
+   - **Yön düşmeli (`pre_loc_abl`) bağlı gövdeler** (`içer`, `dışar`, `bur`): Yalnızca `-DA` ve `-DAn` kanonik ekleri öncesinde kabul edilir (`içeri + -de` ← `"içerde"`).
+
+4. **Kısaltma Koruması (`_ABBREVIATION_LEMMAS`):**
+   - `atm`, `ptt`, `ltd`, `şti`, `cad`, `sk`, `mah`, `apt` vb. kısaltmalar yalnızca tekil kelime olarak (`tail == ""`) eşleşir; böylece `"atmamalı"` kelimesinin başı yanlışlıkla `"atm"` kısaltmasına bölünmez.
 
 ### 4.2 Türkçe Ünlü ve Ünsüz Uyumu Denetleyicisi
 
@@ -390,9 +399,12 @@ Ek zincirinde bir sonraki ek (`sfx`) mevcut gövdeye (`stem`) bağlanırken şu 
 | `NESS_ABSTRACTION` | `-lIğ` | `lığ, liğ, luğ, lüğ` | `{NOUN, ADJ}` | `NOUN` | Bağlı allomorf; ardından ünlüyle başlayan ek şart (`muhtarlığ + ı`) |
 | `WITH_ATTR` | `-lI` | `lı, li, lu, lü` | `{NOUN}` | `ADJ` | 4-yönlü uyum (`hamsi + li`, `kaşar + lı`) |
 | `WITHOUT_ATTR` | `-sIz` | `sız, siz, suz, süz` | `{NOUN}` | `ADJ` | 4-yönlü uyum |
-| `PLURAL` | `-lAr` | `lar, ler` | `{NOUN}` | `NOUN` | 2-yönlü uyum (`restoran + lar`, `lise + ler`) |
-| `POSSESSIVE_3SG` | `-(s)I` | `sı, si, su, sü` (ünlü sonu) · `ı, i, u, ü` (ünsüz sonu) | `{NOUN, ADJ}` | `NOUN` | **Tamlanan / Baş İşareti!** (`müze + si`, `banka + sı`, `kebab + ı`) |
-| `GENITIVE` | `-(n)In` | `nın, nin, nun, nün` (ünlü sonu) · `ın, in, un, ün` (ünsüz sonu) | `{NOUN, PROPER}` | `NOUN` | **Tamlayan İşareti!** (`hasan + ın`, `ali + nin`) |
+| `PLURAL` | `-lAr` | `lar, ler` | `{NOUN}` | `NOUN` | 2-yönlü uyum (`restoran + lar`, `lise + ler`, `*kelebek + lar ✗`) |
+| `POSSESSIVE_3SG` | `-sI` | `sı, si, su, sü` (ünlü sonu) | `{NOUN, ADJ}` | `NOUN` | Ünlü sonrası `s` kaynaştırmalı tamlanan (`müze + si`, `araba + sı`) |
+| `POSSESSIVE_3SG` / `ACCUSATIVE` | `-I` | `ı, i, u, ü` (ünsüz sonu) | `{NOUN, ADJ}` | `NOUN` | Katman 1'de tek `-I` yüzeyi; Katman 2'de İyelik 3. tekil (`0.75`) veya Belirtme (`0.25`) |
+| `ACCUSATIVE` | `-yI` · `-nI` | `yı, yi, yu, yü` · `nı, ni, nu, nü` | `{NOUN}` | `NOUN` | Ünlü sonrası `y` (`araba + yı`); 3. tekil iyelik sonrası zamir `n`'si (`araba + sı + nı`) |
+| `POSSESSIVE_2SG` / `GENITIVE` | `-(I)n` | `ın, in, un, ün` (ünsüz sonu) | `{NOUN, ADJ}` | `NOUN` | Katman 1'de tek `-(I)n` yüzeyi; Katman 2'de `POSSESSIVE_2SG` (`şehr + in + de`) veya `GENITIVE` |
+| `GENITIVE` | `-nIn` | `nın, nin, nun, nün` (ünlü sonu) | `{NOUN, PROPER}` | `NOUN` | Ünlü sonrası `n` kaynaştırmalı tamlayan (`ali + nin`, `araba + sı + nın`) |
 | `LOCATIVE` | `-DA` | `da, de, ta, te` · `nda, nde` (iyelik sonrası) | `{NOUN}` | `NOUN` | Benzeşme + 2-yönlü uyum |
 | `ABLATIVE` | `-DAn` | `dan, den, tan, ten` · `ndan, nden` (iyelik sonrası) | `{NOUN}` | `NOUN` | Benzeşme + 2-yönlü uyum |
 | `DATIVE` | `-(y)A` | `ya, ye` (ünlü sonu) · `a, e` (ünsüz sonu) · `na, ne` (iyelik sonrası) | `{NOUN}` | `NOUN` | Ünlü + `y` kaynaştırma |
@@ -696,12 +708,12 @@ Katman 4 (`TypoAndLoanwordWrapper.process_word_with_fallback(word)`), dil kurall
 
 ### 9.1 Yeni Modül: `src/poi_classifier/domain/turkish_morphosyntax.py`
 - Yukarıdaki tüm sınıfları (`RootLexicon`, `RootFirstMorphemeSegmenter`, `MorphotacticAndSenseScorer`, `TypoAndLoanwordWrapper`, `CompoundNPAndContextResolver`) içerir.
-- **`bootstrap_lexicon_from_ontology(specs)`:** `TURKIYE_ONTOLOGY_SPECS` içindeki tüm tekil kök anahtar sözcükleri otomatik tarar, varsayılan olarak:
+- **`bootstrap_lexicon_from_ontology(specs, include_turkish_dictionary=True)`:** `TURKIYE_ONTOLOGY_SPECS` içindeki tüm tekil kök anahtar sözcükleri otomatik tarar, varsayılan olarak:
   - `depth <= 2` veya bilinen mekan adı başlıklarını `CONCRETE_HEAD`,
   - `_CONTAINER_HEAD_LEMMAS` (`hizmet`, `merkez`, `salon`, `tesis`, `kurum`, `ev`, `yer`, `ofis`, `büro`, `mağaza`, `atölye`, `kulüp`, `stüdyo`) kümesini `CONTAINER_HEAD`,
   - `_LEGAL_SHELL_LEMMAS` (`limited`, `şirket`, `anonim`, `sanayi`, `ticaret`, `holding`, `grup`, `şube`, `ltd`, `şti`) kümesini `LEGAL_SHELL`,
   - `_ADDRESS_HEAD_LEMMAS` (`cadde`, `sokak`, `bulvar`, `mahalle`, `apartman`, `site`, `blok`) kümesini `ADDRESS_HEAD`
-  olarak etiketleyip tek merkezden `DEFAULT_TURKISH_MORPHOSYNTAX` sözlüğünü kurar.
+  olarak etiketler; ardından **`load_turkish_root_dictionary(...)`** ile çevrimdışı Zemberek-NLP (`resources/lexicon/zemberek-master-dictionary.dict`, Apache 2.0, ~25.785 benzersiz Türkçe kök) sözlüğünü yükler. Mevcut ontoloji kökleri kopyalanmaz; yalnızca `InverseHarmony`, `Doubling`, `LastVowelDrop`, `Voicing`/`NoVoicing` ses bayraklarıyla zenginleştirilir. Katman 4 yazım düzeltmesi (`typo_candidate_roots()`) hız ve yüksek kesinlik için yalnızca anlam taşıyan POI kökleri üzerinde çalışır.
 
 ### 9.2 `src/poi_classifier/hierarchy/evidence_classifier.py` Entegrasyonu
 - `KnowledgeGuidedHybridInducer.__init__` içine `use_morphosyntax_resolver: bool = True` parametresi eklenir ve `CompoundNPAndContextResolver` başlatılır.
@@ -728,7 +740,7 @@ Katman 4 (`TypoAndLoanwordWrapper.process_word_with_fallback(word)`), dil kurall
 
 ## 10. Doğrulama ve Birim Test Senaryoları (`tests/test_turkish_morphosyntax.py`)
 
-Uygulama tamamlandığında aşağıdaki 9 birim testinin tamamı yazılmalı ve yeşil (`PASSED`) olmalıdır:
+Uygulama tamamlandığında aşağıdaki 12 birim testinin tamamı yazılmalı ve yeşil (`PASSED`) olmalıdır:
 
 1. **`test_root_first_lattice_generates_don_and_dondurma_without_phantom_roots`**
    - `"dondurmacı"`, `"dondurmacılar"`, `"dondurmacısı"` ve saf ASCII `"Dondurmaci"` için `segment_word` çıktısında tekrar olmadan tam 2 benzersiz yüzeysel dal (`don + ...` ve `dondurma + ...`) dönmeli; `"dondur"` kökü hiç üretilmemelidir.
@@ -754,6 +766,12 @@ Uygulama tamamlandığında aşağıdaki 9 birim testinin tamamı yazılmalı ve
    - `"Türkiye İş Bsnkası"` içindeki `"Bsnkası"` kelimesi Katman 4 üzerinden `banka + -sı` olarak kurtarılmalı (`is_typo_corrected=True`) ve doğru kategoriye yönlenmelidir; düz sözcük `"bankası"` ise yavaş yola hiç düşmemelidir.
 9. **`test_consonant_lenition_and_proper_name_context_disambiguation`**
    - Ünsüz yumuşaması (`kebabı` → `kebap`, `sokağı` → `sokak`) ve ön-konum özel ad ayrımı (`"Savaş Erkek Kuaförü"` → `Erkek Berberleri`) doğrulanmalıdır.
+10. **`test_algorithmic_vowel_drop_directional_elision_and_accusative`**
+   - `"şehrinde"` (iki geçerli dal: `şehir + -i[POSSESSIVE_3SG] + -nde[LOCATIVE]` ve `şehir + -in[POSSESSIVE_2SG] + -de[LOCATIVE]`), görünmeyen köklerde algoritmik ünlü düşmesi (`neslinde`, `hükmü`, `zehre`, `kutbu`), `-(y)I` / `-nI` belirtme durumu (`arabayı`, `arabasını`), yön düşmesi (`içerde`/`içeride`) ve ünlü uyumu reddi (`kelebekler` ✓ vs `kelebeklar` ✗) doğrulanmalıdır.
+11. **`test_zemberek_full_dictionary_phonology_doubling_and_inverse_harmony`**
+   - Zemberek sözlüğünden >20.000 benzersiz Türkçe kökün yüklendiği; ters ünlü uyumu (`saati`, `saatler`, `petrolü`, `alkolsüz`, `kalbi`, `harfi`), ünsüz türemesi (`hakkı`, `sırrı`, `affı`, `tıbbı`) ve saf ASCII POI adlarında (`Muzesi`, `Kuaforu`) Türkçe kök önceliğinin korunduğu doğrulanmalıdır.
+12. **`test_abbreviation_guard_and_atmamali_with_optional_atma_root`**
+   - `"ATM"` tek başına eşleşirken `"atmamalı"` için `"atm"` kısaltmasının araya girmemesi (`at + -ma + -malı`, `at + -ma + -ma + -lı`) ve sözlükte `"atma"` kökü varken 4 yüzey dalının Katman 2'de doğru sıralanması doğrulanmalıdır.
 
 ---
 

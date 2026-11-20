@@ -300,3 +300,175 @@ def test_consonant_lenition_and_proper_name_context_disambiguation() -> None:
     assert [d.category_path for d in d_savas] == [
         ("Hizmetler", "Kişisel Bakım", "Kuaförler ve Berberler", "Erkek Berberleri")
     ]
+
+
+def test_algorithmic_vowel_drop_directional_elision_and_accusative() -> None:
+    segmenter = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.segmenter
+    scorer = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.scorer
+
+    # 1. Vowel drop ("şehrinde") yields both POSSESSIVE_3SG + -nde and POSSESSIVE_2SG + -de
+    sehrinde_segs = segmenter.segment_word("şehrinde")
+    assert [s.format_chain() for s in sehrinde_segs] == [
+        "şehir + -i + -nde",
+        "şehir + -in + -de",
+    ]
+    sehrinde_hyps = scorer.score_segmentations(sehrinde_segs)
+    valid_top = {
+        h.format_chain(include_functions=True)
+        for h in sehrinde_hyps
+        if h.combined_word_prob > 0.20
+    }
+    assert "şehir[NOUN] + -i[POSSESSIVE_3SG] + -nde[LOCATIVE]" in valid_top
+    assert "şehir[NOUN] + -in[POSSESSIVE_2SG] + -de[LOCATIVE]" in valid_top
+    gen_loc = [
+        h
+        for h in sehrinde_hyps
+        if [a.function for a in h.applied_suffixes] == ["GENITIVE", "LOCATIVE"]
+    ]
+    assert gen_loc and all(h.combined_word_prob < 0.01 for h in gen_loc)
+
+    # Other core vowel-drop & lenited-syncope nouns
+    for inflected, expected_chain in (
+        ("burnu", "burun + -u"),
+        ("ağzı", "ağız + -ı"),
+        ("aklı", "akıl + -ı"),
+        ("kaybı", "kayıp + -ı"),
+        ("ömrü", "ömür + -ü"),
+        ("vakfı", "vakıf + -ı"),
+    ):
+        assert expected_chain in [s.format_chain() for s in segmenter.segment_word(inflected)]
+
+    # 2. Algorithmic vowel drop on brand-new dynamically registered unseen roots
+    custom_lex = RootLexicon()
+    for unseen in ("nesil", "hüküm", "zehir", "kutup"):
+        custom_lex.register_root(
+            RootEntry(
+                surface=unseen,
+                lemma=unseen,
+                pos="NOUN",
+                head_role="DOMAIN_MODIFIER",
+            )
+        )
+    custom_seg = RootFirstMorphemeSegmenter(custom_lex)
+    assert [s.format_chain() for s in custom_seg.segment_word("neslinde")] == [
+        "nesil + -i + -nde",
+        "nesil + -in + -de",
+    ]
+    assert [s.format_chain() for s in custom_seg.segment_word("hükmü")] == ["hüküm + -ü"]
+    assert [s.format_chain() for s in custom_seg.segment_word("zehre")] == ["zehir + -e"]
+    assert [s.format_chain() for s in custom_seg.segment_word("kutbu")] == ["kutup + -u"]
+
+    # 3. Buffer -(y)I accusative & -(s)I + -nI accusative ("arabayı", "arabasını")
+    arabayi_segs = segmenter.segment_word("arabayı")
+    assert "araba + -yı" in [s.format_chain() for s in arabayi_segs]
+    arabayi_hyps = scorer.score_segmentations(arabayi_segs)
+    assert arabayi_hyps[0].format_chain(include_functions=True) == "araba[NOUN] + -yı[ACCUSATIVE]"
+
+    arabasini_segs = segmenter.segment_word("arabasını")
+    assert "araba + -sı + -nı" in [s.format_chain() for s in arabasini_segs]
+    arabasini_hyps = scorer.score_segmentations(arabasini_segs)
+    assert (
+        arabasini_hyps[0].format_chain(include_functions=True)
+        == "araba[NOUN] + -sı[POSSESSIVE_3SG] + -nı[ACCUSATIVE]"
+    )
+
+    # 4. Directional elision ("içeride" vs "içerde") with Layer-2 disambiguation over verb "içer-"
+    for form, expected_l2 in (
+        ("içeride", "içeri[NOUN] + -de[LOCATIVE]"),
+        ("içerde", "içeri[NOUN] + -de[LOCATIVE]"),
+        ("içerden", "içeri[NOUN] + -den[ABLATIVE]"),
+    ):
+        segs = segmenter.segment_word(form)
+        assert expected_l2.replace("[NOUN]", "").replace("[LOCATIVE]", "").replace("[ABLATIVE]", "") in [
+            s.format_chain() for s in segs
+        ]
+        hyps = scorer.score_segmentations(segs)
+        assert hyps[0].format_chain(include_functions=True) == expected_l2
+    assert "içeri" in [s.format_chain() for s in segmenter.segment_word("içeri")]
+    assert "içeri + -si" in [s.format_chain() for s in segmenter.segment_word("içerisi")]
+
+    # 5. Vowel harmony check ("kelebekler" valid vs "kelebeklar" empty)
+    assert [s.format_chain() for s in segmenter.segment_word("kelebekler")] == [
+        "kelebek + -ler"
+    ]
+    assert segmenter.segment_word("kelebeklar") == []
+
+
+def test_zemberek_full_dictionary_phonology_doubling_and_inverse_harmony() -> None:
+    lexicon = DEFAULT_TURKISH_MORPHOSYNTAX.lexicon
+    segmenter = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.segmenter
+    scorer = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.scorer
+
+    # Full Zemberek root lexicon is loaded (> 20,000 unique Turkish roots)
+    assert len(lexicon.all_root_surfaces()) > 20_000
+
+    # Inverse harmony ([A:InverseHarmony]): saat -> saati/saatler, petrol -> petrolü, alkol -> alkolsüz, kalp -> kalbi
+    assert [s.format_chain() for s in segmenter.segment_word("saati")] == ["saat + -i"]
+    assert [s.format_chain() for s in segmenter.segment_word("saatler")] == ["saat + -ler"]
+    assert [s.format_chain() for s in segmenter.segment_word("petrolü")] == ["petrol + -ü"]
+    assert [s.format_chain() for s in segmenter.segment_word("alkolsüz")] == ["alkol + -süz"]
+    assert "kalp + -i" in [s.format_chain() for s in segmenter.segment_word("kalbi")]
+    assert [s.format_chain() for s in segmenter.segment_word("harfi")] == ["harf + -i"]
+
+    # Consonant doubling ([A:Doubling]): hak -> hakkı, sır -> sırrı, af -> affı, tıp -> tıbbı
+    assert [s.format_chain() for s in segmenter.segment_word("hakkı")] == ["hak + -ı"]
+    assert [s.format_chain() for s in segmenter.segment_word("sırrı")] == ["sır + -ı"]
+    assert [s.format_chain() for s in segmenter.segment_word("affı")] == ["af + -ı"]
+    assert [s.format_chain() for s in segmenter.segment_word("tıbbı")] == ["tıp + -ı"]
+
+    # Pure-ASCII POI tokens ("Muzesi", "Kuaforu") still resolve to Turkish roots despite "muz" in dict
+    assert [s.format_chain() for s in segmenter.segment_word("Muzesi")] == ["müze + -si"]
+    assert scorer.score_word_lattice("Muzesi", segmenter)[0].root_entry.lemma == "müze"
+    assert [s.format_chain() for s in segmenter.segment_word("Kuaforu")] == ["kuaför + -ü"]
+
+
+def test_abbreviation_guard_and_atmamali_with_optional_atma_root() -> None:
+    segmenter = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.segmenter
+    scorer = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.scorer
+
+    # Standalone "ATM" works, while "atmamalı" is NOT hijacked by abbreviation "atm"
+    assert [s.format_chain() for s in segmenter.segment_word("ATM")] == ["atm"]
+    at_segs = segmenter.segment_word("atmamalı")
+    assert [s.format_chain() for s in at_segs] == [
+        "at + -ma + -malı",
+        "at + -ma + -ma + -lı",
+    ]
+    at_hyps = scorer.score_segmentations(at_segs)
+    assert at_hyps[0].format_chain(include_functions=True) == (
+        "at[VERB] + -ma[NEGATION] + -malı[NECESSITATIVE]"
+    )
+    assert at_hyps[0].combined_word_prob > 0.85
+    marginal = [
+        h
+        for h in at_hyps
+        if h.root_entry.pos == "VERB"
+        and [a.function for a in h.applied_suffixes]
+        == ["NEGATION", "VERBAL_NOUN", "WITH_ATTR"]
+    ]
+    assert len(marginal) == 1 and marginal[0].combined_word_prob < 0.15
+
+    # When a separate noun root "atma" IS in the lexicon, Layer 1 adds "atma" branches
+    lex_with_atma = RootLexicon()
+    lex_with_atma.register_root(
+        RootEntry(surface="at", lemma="at", pos="VERB", head_role="DOMAIN_MODIFIER")
+    )
+    lex_with_atma.register_root(
+        RootEntry(surface="atma", lemma="atma", pos="NOUN", head_role="DOMAIN_MODIFIER")
+    )
+    seg_with_atma = RootFirstMorphemeSegmenter(lex_with_atma)
+    assert [s.format_chain() for s in seg_with_atma.segment_word("atmamalı")] == [
+        "at + -ma + -malı",
+        "at + -ma + -ma + -lı",
+        "atma + -malı",
+        "atma + -ma + -lı",
+    ]
+    hyps_with_atma = scorer.score_word_lattice("atmamalı", seg_with_atma)
+    assert hyps_with_atma[0].format_chain(include_functions=True) == (
+        "at[VERB] + -ma[NEGATION] + -malı[NECESSITATIVE]"
+    )
+    atma_noun_mali = [
+        h
+        for h in hyps_with_atma
+        if h.root_entry.lemma == "atma" and h.applied_suffixes[0].function == "NECESSITATIVE"
+    ]
+    assert atma_noun_mali and all(h.morphotactic_prob <= 0.01 for h in atma_noun_mali)

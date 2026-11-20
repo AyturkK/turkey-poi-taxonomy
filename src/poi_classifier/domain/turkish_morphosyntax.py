@@ -30,8 +30,10 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import lru_cache
 import itertools
 import math
+from pathlib import Path
 import re
 from typing import Literal
 
@@ -68,7 +70,9 @@ SuffixFunction = Literal[
     "WITH_ATTR",
     "WITHOUT_ATTR",
     "PLURAL",
+    "POSSESSIVE_2SG",
     "POSSESSIVE_3SG",
+    "ACCUSATIVE",
     "LOCATIVE",
     "ABLATIVE",
     "DATIVE",
@@ -110,6 +114,10 @@ class RootEntry:
     head_role: HeadRole
     bound_allomorphs: tuple[str, ...] = ()
     senses: tuple[SenseHypothesis, ...] = ()
+    allow_voicing: bool | None = None
+    allow_vowel_drop: bool | None = None
+    allow_doubling: bool = False
+    inverse_harmony: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,6 +141,7 @@ class SuffixFunctionSpec:
     function: SuffixFunction
     attaches_to_pos: frozenset[POS]
     resulting_pos: POS
+    function_prior: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -244,26 +253,42 @@ class PhraseAnalysisResult:
 # ---------------------------------------------------------------------------
 
 _VOWELS = frozenset("aeıioöuü")
+_NARROW_VOWELS = frozenset("ıiuü")
 _BACK_VOWELS = frozenset("aıou")
 _FRONT_VOWELS = frozenset("eiöü")
 _VOICELESS_CONSONANTS = frozenset("fstkçşhp")
+_STOP_LENITION_MAP: dict[str, str] = {"p": "b", "ç": "c", "t": "d"}
 _ASCII_FOLD_MAP = str.maketrans(
     {"ç": "c", "ğ": "g", "ı": "i", "ö": "o", "ş": "s", "ü": "u"}
 )
 
-# Turkish vowel-drop roots (ünlü düşmesi)
-_VOWEL_DROP_ALLOMORPHS: dict[str, tuple[str, ...]] = {
-    "şehir": ("şehr",),
-    "ağız": ("ağz",),
-    "burun": ("burn",),
-    "nehir": ("nehr",),
-    "vakıf": ("vakf",),
-    "kayıp": ("kayb",),
-    "kısım": ("kısm",),
-    "şekil": ("şekl",),
-    "isim": ("ism",),
-    "oğul": ("oğl",),
-}
+# Directional / deictic stems ending in r+{ı,i,a} that undergo colloquial final vowel elision
+# before locative/ablative suffixes (e.g. "içerde", "dışarda", "burda", "orda").
+_DIRECTIONAL_ELISION_ROOTS = frozenset(
+    {"içeri", "dışarı", "ileri", "yukarı", "bura", "şura", "ora"}
+)
+_DIRECTIONAL_ELISION_SUFFIX_CANONICALS = frozenset({"-DA", "-DAn"})
+
+# Abbreviations / acronyms that may only match as standalone tokens (tail == "")
+_ABBREVIATION_LEMMAS = frozenset(
+    {
+        "atm",
+        "ptt",
+        "ltd",
+        "şti",
+        "san",
+        "tic",
+        "cad",
+        "sk",
+        "mah",
+        "apt",
+        "asm",
+        "avm",
+        "gsm",
+        "qnb",
+        "teb",
+    }
+)
 
 # Monosyllabic roots that undergo consonant lenition (p/ç/t/k -> b/c/d/ğ)
 _MONO_LENITION_ROOTS = frozenset({"yurt", "tat", "kap", "dip", "uç", "renk"})
@@ -308,6 +333,13 @@ _LENITION_EXCEPTIONS = frozenset(
     }
 )
 
+_INVERSE_HARMONY_FRONT_MAP: dict[str, str] = {
+    "a": "e",
+    "ı": "i",
+    "o": "ö",
+    "u": "ü",
+}
+
 _FOUR_WAY_HARMONY: dict[str, str] = {
     "a": "ı",
     "ı": "ı",
@@ -347,7 +379,9 @@ _INFLECTIONAL_FUNCTIONS: frozenset[SuffixFunction] = frozenset(
     {
         "NECESSITATIVE",
         "PLURAL",
+        "POSSESSIVE_2SG",
         "POSSESSIVE_3SG",
+        "ACCUSATIVE",
         "LOCATIVE",
         "ABLATIVE",
         "DATIVE",
@@ -356,17 +390,17 @@ _INFLECTIONAL_FUNCTIONS: frozenset[SuffixFunction] = frozenset(
 )
 
 _CASE_FUNCTIONS: frozenset[SuffixFunction] = frozenset(
-    {"LOCATIVE", "ABLATIVE", "DATIVE", "GENITIVE"}
+    {"ACCUSATIVE", "LOCATIVE", "ABLATIVE", "DATIVE", "GENITIVE"}
 )
 
 # Purely surface-level set of possessive-like endings that can precede
-# Turkish pronominal-n case suffixes (-nda/-nde/-ndan/-nden/-na/-ne) in Layer 1.
+# Turkish pronominal-n case suffixes (-nda/-nde/-ndan/-nden/-na/-ne/-nı/-ni/-nu/-nü) in Layer 1.
 # Grammatical verification (prev_func == "POSSESSIVE_3SG") happens in Layer 2.
 _PRONOMINAL_N_PRECEDING_SURFACES: frozenset[str] = frozenset(
     {"ı", "i", "u", "ü", "sı", "si", "su", "sü"}
 )
 
-_PRONOMINAL_N_CANONICALS: frozenset[str] = frozenset({"-nDA", "-nDAn", "-nA"})
+_PRONOMINAL_N_CANONICALS: frozenset[str] = frozenset({"-nDA", "-nDAn", "-nA", "-nI"})
 
 
 def _ascii_fold(text: str) -> str:
@@ -395,30 +429,82 @@ def _vowel_count(text: str) -> int:
     return sum(1 for ch in text if ch in _VOWELS)
 
 
-def _generate_bound_allomorphs(lemma: str) -> tuple[str, ...]:
-    """Automatically generate Turkish consonant-lenition & vowel-drop stems."""
+def _generate_bound_allomorphs(
+    lemma: str,
+    *,
+    allow_voicing: bool | None = None,
+    allow_vowel_drop: bool | None = None,
+    allow_doubling: bool = False,
+) -> tuple[str, ...]:
+    """Algorithmically generate Turkish lenition, high-vowel syncope, doubling & elision stems."""
 
     norm = normalize_label(lemma)
-    if len(norm) < 3:
+    if len(norm) < 2:
         return ()
 
     variants: list[str] = []
-    if norm in _VOWEL_DROP_ALLOMORPHS:
-        variants.extend(_VOWEL_DROP_ALLOMORPHS[norm])
 
-    can_lenite = (
-        norm in _MONO_LENITION_ROOTS
-        or (_vowel_count(norm) >= 2 and norm not in _LENITION_EXCEPTIONS)
-    )
+    # 1. Consonant doubling (ünsüz türemesi: hak -> hakk-, sır -> sırr-, af -> aff-, tıp -> tıbb-)
+    if allow_doubling and norm[-1] not in _VOWELS:
+        if allow_voicing is True and norm[-1] in _STOP_LENITION_MAP:
+            voiced = _STOP_LENITION_MAP[norm[-1]]
+            variants.append(norm[:-1] + voiced + voiced)
+        else:
+            variants.append(norm + norm[-1])
+
+    if len(norm) < 3:
+        return tuple(dict.fromkeys(v for v in variants if v and v != norm))
+
+    # 2. High-vowel syncope (orta/son hece dar ünlü düşmesi): C + V_narrow + C
+    #    - allow_vowel_drop=True: explicitly flagged (e.g. Zemberek [A:LastVowelDrop])
+    #    - allow_vowel_drop=None: algorithmic rule for dynamically registered roots
+    #    - allow_vowel_drop=False: explicitly non-syncopating lexicon entry
+    should_syncope = False
+    if (
+        len(norm) >= 4
+        and norm[-1] not in _VOWELS
+        and norm[-2] in _NARROW_VOWELS
+        and norm[-3] not in _VOWELS
+    ):
+        if allow_vowel_drop is True:
+            should_syncope = True
+        elif allow_vowel_drop is None:
+            should_syncope = (
+                _vowel_count(norm) >= 2
+                and norm not in _LENITION_EXCEPTIONS
+                and not norm.endswith(("lık", "lik", "luk", "lük"))
+            )
+    if should_syncope:
+        dropped = norm[:-2] + norm[-1]
+        if allow_voicing is not False and dropped[-1] in _STOP_LENITION_MAP:
+            variants.append(dropped[:-1] + _STOP_LENITION_MAP[dropped[-1]])
+        if allow_voicing is not True or dropped[-1] not in _STOP_LENITION_MAP:
+            variants.append(dropped)
+
+    # 3. Directional / deictic final-vowel elision before locative/ablative (içeri -> içer-)
+    if (
+        norm in _DIRECTIONAL_ELISION_ROOTS
+        and len(norm) >= 4
+        and norm[-2] == "r"
+        and norm[-1] in "ıia"
+    ):
+        variants.append(norm[:-1])
+
+    # 4. Consonant lenition (ünsüz yumuşaması: p/ç/t/k -> b/c/d/ğ, nk -> ng)
+    if allow_voicing is True:
+        can_lenite = True
+    elif allow_voicing is False:
+        can_lenite = False
+    else:
+        can_lenite = (
+            norm in _MONO_LENITION_ROOTS
+            or (_vowel_count(norm) >= 2 and norm not in _LENITION_EXCEPTIONS)
+        )
     if can_lenite:
         if norm.endswith("nk"):
             variants.append(norm[:-2] + "ng")
-        elif norm.endswith("p"):
-            variants.append(norm[:-1] + "b")
-        elif norm.endswith("ç"):
-            variants.append(norm[:-1] + "c")
-        elif norm.endswith("t"):
-            variants.append(norm[:-1] + "d")
+        elif norm.endswith(("p", "ç", "t")):
+            variants.append(norm[:-1] + _STOP_LENITION_MAP[norm[-1]])
         elif norm.endswith("k") and len(norm) >= 3 and norm[-2] in _VOWELS:
             variants.append(norm[:-1] + "ğ")
 
@@ -500,18 +586,30 @@ def _build_default_surface_suffix_inventory() -> tuple[SurfaceSuffix, ...]:
     add_group(("lar", "ler"), "-lAr", harmony_type="2way")
     add_group(
         ("sı", "si", "su", "sü"),
-        "-(s)I",
+        "-sI",
         harmony_type="4way",
         buffer_consonant="s",
     )
-    add_group(("ı", "i", "u", "ü"), "-(s)I", harmony_type="4way")
+    add_group(
+        ("yı", "yi", "yu", "yü"),
+        "-yI",
+        harmony_type="4way",
+        buffer_consonant="y",
+    )
+    add_group(
+        ("nı", "ni", "nu", "nü"),
+        "-nI",
+        harmony_type="4way",
+        requires_preceding_possessive_surface=True,
+    )
+    add_group(("ı", "i", "u", "ü"), "-I", harmony_type="4way")
     add_group(
         ("nın", "nin", "nun", "nün"),
-        "-(n)In",
+        "-nIn",
         harmony_type="4way",
         buffer_consonant="n",
     )
-    add_group(("ın", "in", "un", "ün"), "-(n)In", harmony_type="4way")
+    add_group(("ın", "in", "un", "ün"), "-(I)n", harmony_type="4way")
     add_group(
         ("da", "de", "ta", "te"),
         "-DA",
@@ -602,10 +700,34 @@ SURFACE_CANONICAL_TO_FUNCTIONS: dict[str, tuple[SuffixFunctionSpec, ...]] = {
     "-lAr": (
         SuffixFunctionSpec("PLURAL", frozenset({"NOUN"}), "NOUN"),
     ),
-    "-(s)I": (
+    "-sI": (
         SuffixFunctionSpec("POSSESSIVE_3SG", frozenset({"NOUN", "ADJ"}), "NOUN"),
     ),
-    "-(n)In": (
+    "-yI": (
+        SuffixFunctionSpec("ACCUSATIVE", frozenset({"NOUN", "PROPER"}), "NOUN"),
+    ),
+    "-nI": (
+        SuffixFunctionSpec("ACCUSATIVE", frozenset({"NOUN"}), "NOUN"),
+    ),
+    "-I": (
+        SuffixFunctionSpec(
+            "POSSESSIVE_3SG",
+            frozenset({"NOUN", "ADJ"}),
+            "NOUN",
+            function_prior=0.75,
+        ),
+        SuffixFunctionSpec(
+            "ACCUSATIVE",
+            frozenset({"NOUN", "PROPER"}),
+            "NOUN",
+            function_prior=0.25,
+        ),
+    ),
+    "-nIn": (
+        SuffixFunctionSpec("GENITIVE", frozenset({"NOUN", "PROPER"}), "NOUN"),
+    ),
+    "-(I)n": (
+        SuffixFunctionSpec("POSSESSIVE_2SG", frozenset({"NOUN", "ADJ"}), "NOUN"),
         SuffixFunctionSpec("GENITIVE", frozenset({"NOUN", "PROPER"}), "NOUN"),
     ),
     "-DA": (
@@ -653,6 +775,7 @@ class RootLexicon:
         self._root = _TrieNode()
         self._ascii_root = _TrieNode()
         self._entries_by_surface: dict[str, list[RootEntry]] = defaultdict(list)
+        self._sense_bearing_surfaces: set[str] = set()
 
     def _insert(
         self,
@@ -672,23 +795,56 @@ class RootLexicon:
         if pair not in node.entries:
             node.entries.append(pair)
 
-    def register_root(self, entry: RootEntry) -> None:
+    def _replace_in_trie(
+        self,
+        trie_root: _TrieNode,
+        key: str,
+        old_entry: RootEntry,
+        new_entry: RootEntry,
+        used_bound: bool,
+    ) -> None:
+        node = trie_root
+        for ch in key:
+            nxt = node.children.get(ch)
+            if nxt is None:
+                return
+            node = nxt
+        old_pair = (old_entry, used_bound)
+        new_pair = (new_entry, used_bound)
+        for i, pair in enumerate(node.entries):
+            if pair == old_pair:
+                node.entries[i] = new_pair
+                return
+
+    def register_root(
+        self,
+        entry: RootEntry,
+        *,
+        is_normalized: bool = False,
+    ) -> None:
         """Register one root entry and automatically index bound allomorphs."""
 
-        norm_surface = normalize_label(entry.surface)
-        norm_lemma = normalize_label(entry.lemma)
+        norm_surface = entry.surface if is_normalized else normalize_label(entry.surface)
+        norm_lemma = entry.lemma if is_normalized else normalize_label(entry.lemma)
         if not norm_surface:
             return
 
-        auto_bounds = _generate_bound_allomorphs(norm_lemma)
-        all_bounds = tuple(
-            dict.fromkeys(
-                (
-                    *(normalize_label(b) for b in entry.bound_allomorphs if b.strip()),
-                    *auto_bounds,
-                )
-            )
+        auto_bounds = _generate_bound_allomorphs(
+            norm_lemma,
+            allow_voicing=entry.allow_voicing,
+            allow_vowel_drop=entry.allow_vowel_drop,
+            allow_doubling=entry.allow_doubling,
         )
+        if entry.bound_allomorphs:
+            manual_bounds = (
+                entry.bound_allomorphs
+                if is_normalized
+                else tuple(normalize_label(b) for b in entry.bound_allomorphs if b.strip())
+            )
+            all_bounds = tuple(dict.fromkeys((*manual_bounds, *auto_bounds)))
+        else:
+            all_bounds = auto_bounds
+
         normalized_entry = replace(
             entry,
             surface=norm_surface,
@@ -696,22 +852,111 @@ class RootLexicon:
             bound_allomorphs=all_bounds,
         )
 
-        # Deduplicate exact same (surface, pos, head_role, senses)
+        # Deduplicate exact same entry
         existing = self._entries_by_surface[norm_surface]
         if normalized_entry in existing:
             return
         existing.append(normalized_entry)
+        if normalized_entry.senses:
+            self._sense_bearing_surfaces.add(norm_surface)
 
         self._insert(self._root, norm_surface, normalized_entry, False)
-        folded = _ascii_fold(norm_surface)
-        if folded:
-            self._insert(self._ascii_root, folded, normalized_entry, False)
+        if len(norm_surface) >= 4:
+            folded = _ascii_fold(norm_surface)
+            if folded:
+                self._insert(self._ascii_root, folded, normalized_entry, False)
 
         for bound in all_bounds:
             self._insert(self._root, bound, normalized_entry, True)
-            folded_bound = _ascii_fold(bound)
-            if folded_bound:
-                self._insert(self._ascii_root, folded_bound, normalized_entry, True)
+            if len(norm_surface) >= 4:
+                folded_bound = _ascii_fold(bound)
+                if folded_bound:
+                    self._insert(self._ascii_root, folded_bound, normalized_entry, True)
+
+    def register_dictionary_entry(self, entry: RootEntry) -> None:
+        """Register a general-dictionary root, enriching existing ontology roots without duplicating them."""
+
+        existing = self._entries_by_surface.get(entry.surface)
+        if existing:
+            same_pos_indices = [i for i, e in enumerate(existing) if e.pos == entry.pos]
+            if same_pos_indices:
+                # If a general-dictionary entry with the same (surface, pos) already exists
+                # with a different inverse_harmony mode (e.g. Zemberek homonyms "hak" vs "hak [Index:1; InverseHarmony]"),
+                # register the homonym alongside it so both harmony patterns are preserved.
+                if any(
+                    not existing[i].senses
+                    and existing[i].allow_vowel_drop is not None
+                    and existing[i].inverse_harmony != entry.inverse_harmony
+                    for i in same_pos_indices
+                ):
+                    self.register_root(entry, is_normalized=True)
+                    return
+
+                # Enrich existing ontology/core entry with explicit phonological flags
+                # (e.g. InverseHarmony on "petrol", Doubling, LastVowelDrop) without duplicating it.
+                for idx in same_pos_indices:
+                    old = existing[idx]
+                    new_inv = old.inverse_harmony or entry.inverse_harmony
+                    new_dbl = old.allow_doubling or entry.allow_doubling
+                    new_vd = (
+                        old.allow_vowel_drop
+                        if old.allow_vowel_drop is not None
+                        else entry.allow_vowel_drop
+                    )
+                    new_vo = (
+                        old.allow_voicing
+                        if old.allow_voicing is not None
+                        else entry.allow_voicing
+                    )
+                    if (
+                        new_inv == old.inverse_harmony
+                        and new_dbl == old.allow_doubling
+                        and new_vd == old.allow_vowel_drop
+                        and new_vo == old.allow_voicing
+                    ):
+                        continue
+                    extra_bounds = _generate_bound_allomorphs(
+                        old.lemma,
+                        allow_voicing=new_vo,
+                        allow_vowel_drop=new_vd,
+                        allow_doubling=new_dbl,
+                    )
+                    merged_bounds = tuple(
+                        dict.fromkeys((*old.bound_allomorphs, *extra_bounds))
+                    )
+                    updated = replace(
+                        old,
+                        bound_allomorphs=merged_bounds,
+                        allow_voicing=new_vo,
+                        allow_vowel_drop=new_vd,
+                        allow_doubling=new_dbl,
+                        inverse_harmony=new_inv,
+                    )
+                    existing[idx] = updated
+                    self._replace_in_trie(self._root, old.surface, old, updated, False)
+                    if len(old.surface) >= 4:
+                        folded = _ascii_fold(old.surface)
+                        if folded:
+                            self._replace_in_trie(
+                                self._ascii_root, folded, old, updated, False
+                            )
+                    old_bound_set = set(old.bound_allomorphs)
+                    for b in merged_bounds:
+                        if b in old_bound_set:
+                            self._replace_in_trie(self._root, b, old, updated, True)
+                            if len(old.surface) >= 4:
+                                self._replace_in_trie(
+                                    self._ascii_root, _ascii_fold(b), old, updated, True
+                                )
+                        else:
+                            self._insert(self._root, b, updated, True)
+                            if len(old.surface) >= 4:
+                                self._insert(
+                                    self._ascii_root, _ascii_fold(b), updated, True
+                                )
+                return
+
+        self.register_root(entry, is_normalized=True)
 
     def match_prefixes(
         self,
@@ -741,8 +986,10 @@ class RootLexicon:
                     seen.add(key)
                     hits.append((entry, prefix, used_bound))
 
-        # For pure-ASCII Turkish text (e.g. "Bankasi", "Kuaforu"), consult folded Trie
-        if not hits and allow_ascii_fallback and _is_pure_ascii(norm):
+        # For pure-ASCII Turkish text (e.g. "Bankasi", "Kuaforu", "Muzesi"), also
+        # consult the folded Trie for non-ASCII Turkish roots (len >= 4) so short
+        # ASCII prefixes like "muz" never hide true Turkish roots like "müze".
+        if allow_ascii_fallback and _is_pure_ascii(norm):
             folded_word = _ascii_fold(norm)
             node = self._ascii_root
             for idx, ch in enumerate(folded_word):
@@ -770,6 +1017,12 @@ class RootLexicon:
     def all_root_surfaces(self) -> tuple[str, ...]:
         return tuple(sorted(self._entries_by_surface.keys()))
 
+    def typo_candidate_roots(self) -> tuple[str, ...]:
+        """Return roots eligible for Layer-4 typo recovery (sense-bearing domain roots if present)."""
+        if self._sense_bearing_surfaces:
+            return tuple(sorted(self._sense_bearing_surfaces))
+        return self.all_root_surfaces()
+
     def get_entries(self, surface: str) -> list[RootEntry]:
         return list(self._entries_by_surface.get(normalize_label(surface), ()))
 
@@ -779,12 +1032,17 @@ class RootLexicon:
 # ---------------------------------------------------------------------------
 
 
+BoundKind = Literal["free", "prevocalic", "pre_loc_abl"]
+
+
 def _is_phonologically_compatible(
     stem: str,
     sfx: SurfaceSuffix,
     *,
     prev_was_possessive_surface: bool,
-    prev_was_bound: bool,
+    prev_bound_kind: BoundKind,
+    allow_standard_harmony: bool = True,
+    allow_inverse_harmony: bool = False,
 ) -> bool:
     """Strictly phonological surface compatibility check (function- & POS-agnostic)."""
 
@@ -797,7 +1055,12 @@ def _is_phonologically_compatible(
     ends_with_vowel = stem[-1] in _VOWELS
     starts_with_vowel = sfx.surface[0] in _VOWELS
 
-    if prev_was_bound and not starts_with_vowel:
+    if prev_bound_kind == "prevocalic" and not starts_with_vowel:
+        return False
+    if (
+        prev_bound_kind == "pre_loc_abl"
+        and sfx.canonical not in _DIRECTIONAL_ELISION_SUFFIX_CANONICALS
+    ):
         return False
 
     # Buffer consonant alignment (s, y, n)
@@ -823,16 +1086,48 @@ def _is_phonologically_compatible(
         lv = _last_vowel(stem)
         fv = _first_vowel(sfx.surface)
         if lv is not None and fv is not None:
-            if sfx.harmony_type == "2way":
-                expected = _TWO_WAY_HARMONY.get(lv)
-                if expected is not None and fv != expected:
-                    return False
-            elif sfx.harmony_type == "4way":
-                expected = _FOUR_WAY_HARMONY.get(lv)
-                if expected is not None and fv != expected:
-                    return False
+            harmony_table = (
+                _TWO_WAY_HARMONY if sfx.harmony_type == "2way" else _FOUR_WAY_HARMONY
+            )
+            allowed_vowels: set[str] = set()
+            if allow_standard_harmony:
+                exp = harmony_table.get(lv)
+                if exp is not None:
+                    allowed_vowels.add(exp)
+            if allow_inverse_harmony:
+                front_lv = _INVERSE_HARMONY_FRONT_MAP.get(lv, lv)
+                exp_inv = harmony_table.get(front_lv)
+                if exp_inv is not None:
+                    allowed_vowels.add(exp_inv)
+            if allowed_vowels and fv not in allowed_vowels:
+                return False
 
     return True
+
+
+def _resolve_bound_harmony_stem(
+    root_entry: RootEntry,
+    matched_prefix: str,
+    *,
+    used_bound: bool,
+    ascii_relaxed: bool,
+) -> str:
+    if not used_bound:
+        return root_entry.surface
+    if not ascii_relaxed:
+        return matched_prefix
+    for bound in root_entry.bound_allomorphs:
+        if _ascii_fold(bound) == matched_prefix:
+            return bound
+    return root_entry.bound_allomorphs[0] if root_entry.bound_allomorphs else matched_prefix
+
+
+def _classify_bound_kind(lemma: str, harmony_stem: str, used_bound: bool) -> BoundKind:
+    if not used_bound:
+        return "free"
+    if lemma in _DIRECTIONAL_ELISION_ROOTS and harmony_stem == lemma[:-1]:
+        return "pre_loc_abl"
+    return "prevocalic"
 
 
 class RootFirstMorphemeSegmenter:
@@ -873,10 +1168,11 @@ class RootFirstMorphemeSegmenter:
         # (e.g. NOUN vs VERB sharing a surface) do not duplicate Layer-1 chains.
         grouped_hits: dict[tuple[str, str, str, bool], list[RootEntry]] = {}
         for root_entry, matched_prefix, used_bound in self.lexicon.match_prefixes(norm):
-            harmony_stem = (
-                root_entry.bound_allomorphs[0]
-                if used_bound and root_entry.bound_allomorphs
-                else root_entry.surface
+            harmony_stem = _resolve_bound_harmony_stem(
+                root_entry,
+                matched_prefix,
+                used_bound=used_bound,
+                ascii_relaxed=ascii_relaxed,
             )
             group_key = (root_entry.lemma, matched_prefix, harmony_stem, used_bound)
             bucket = grouped_hits.setdefault(group_key, [])
@@ -914,18 +1210,25 @@ class RootFirstMorphemeSegmenter:
             tail = norm[len(matched_prefix) :]
             if used_bound and not tail:
                 continue
+            if lemma in _ABBREVIATION_LEMMAS and tail:
+                continue
 
             if not tail:
                 record_segmentation(lemma, matched_prefix, entries, ())
                 continue
 
+            initial_bound_kind = _classify_bound_kind(lemma, harmony_stem, used_bound)
+            allow_inv = any(e.inverse_harmony for e in entries)
+            allow_std = any(not e.inverse_harmony for e in entries)
             for chain in self._cover_tail_dfs(
                 stem=harmony_stem,
                 tail=tail,
-                prev_was_bound=used_bound,
+                prev_bound_kind=initial_bound_kind,
                 prev_was_possessive_surface=False,
                 depth=0,
                 ascii_relaxed=ascii_relaxed,
+                allow_standard_harmony=allow_std,
+                allow_inverse_harmony=allow_inv,
             ):
                 record_segmentation(lemma, matched_prefix, entries, tuple(chain))
 
@@ -943,13 +1246,15 @@ class RootFirstMorphemeSegmenter:
         *,
         stem: str,
         tail: str,
-        prev_was_bound: bool,
+        prev_bound_kind: BoundKind,
         prev_was_possessive_surface: bool,
         depth: int,
         ascii_relaxed: bool,
+        allow_standard_harmony: bool = True,
+        allow_inverse_harmony: bool = False,
     ) -> list[list[SurfaceSuffix]]:
         if not tail:
-            if prev_was_bound:
+            if prev_bound_kind != "free":
                 return []
             return [[]]
         if depth >= self.max_suffixes:
@@ -969,21 +1274,26 @@ class RootFirstMorphemeSegmenter:
                 stem,
                 sfx,
                 prev_was_possessive_surface=prev_was_possessive_surface,
-                prev_was_bound=prev_was_bound,
+                prev_bound_kind=prev_bound_kind,
+                allow_standard_harmony=(allow_standard_harmony if depth == 0 else True),
+                allow_inverse_harmony=(allow_inverse_harmony if depth == 0 else False),
             ):
                 continue
 
             next_tail = tail[len(match_surface) :]
             next_stem = stem + sfx.surface
+            next_bound_kind: BoundKind = "prevocalic" if sfx.is_bound_suffix else "free"
             sub_chains = self._cover_tail_dfs(
                 stem=next_stem,
                 tail=next_tail,
-                prev_was_bound=sfx.is_bound_suffix,
+                prev_bound_kind=next_bound_kind,
                 prev_was_possessive_surface=(
                     sfx.surface in _PRONOMINAL_N_PRECEDING_SURFACES
                 ),
                 depth=depth + 1,
                 ascii_relaxed=ascii_relaxed,
+                allow_standard_harmony=True,
+                allow_inverse_harmony=False,
             )
             for sub in sub_chains:
                 chains.append([sfx, *sub])
@@ -999,7 +1309,9 @@ _TRANSITION_PROBS: dict[tuple[SuffixFunction, SuffixFunction], float] = {
     # Forbidden / near-impossible transitions
     ("NEGATION", "NEGATION"): 0.001,
     ("NEGATION", "AGENTIVE"): 0.005,
+    ("NEGATION", "POSSESSIVE_2SG"): 0.005,
     ("NEGATION", "POSSESSIVE_3SG"): 0.005,
+    ("NEGATION", "ACCUSATIVE"): 0.005,
     ("NEGATION", "PLURAL"): 0.005,
     ("NEGATION", "LOCATIVE"): 0.005,
     ("NEGATION", "ABLATIVE"): 0.005,
@@ -1013,6 +1325,12 @@ _TRANSITION_PROBS: dict[tuple[SuffixFunction, SuffixFunction], float] = {
     ("VERBAL_NOUN", "VERBAL_NOUN"): 0.001,
     ("INFINITIVE", "AGENTIVE"): 0.010,
     ("INFINITIVE", "PLURAL"): 0.010,
+    ("POSSESSIVE_2SG", "POSSESSIVE_3SG"): 0.005,
+    ("POSSESSIVE_3SG", "POSSESSIVE_2SG"): 0.005,
+    ("POSSESSIVE_2SG", "PLURAL"): 0.01,
+    ("ACCUSATIVE", "RELATIONAL_KI"): 0.005,
+    ("DATIVE", "RELATIONAL_KI"): 0.005,
+    ("ABLATIVE", "RELATIONAL_KI"): 0.005,
     # Marginal / rare but syntactically conceivable derivations
     ("NEGATION", "VERBAL_NOUN"): 0.55,
     ("VERBAL_NOUN", "WITH_ATTR"): 0.15,
@@ -1024,19 +1342,25 @@ _TRANSITION_PROBS: dict[tuple[SuffixFunction, SuffixFunction], float] = {
     ("CAUSATIVE", "NECESSITATIVE"): 0.92,
     ("NEGATION", "NECESSITATIVE"): 0.95,
     ("VERBAL_NOUN", "AGENTIVE"): 0.85,
+    ("VERBAL_NOUN", "POSSESSIVE_2SG"): 0.90,
     ("VERBAL_NOUN", "POSSESSIVE_3SG"): 0.92,
+    ("VERBAL_NOUN", "ACCUSATIVE"): 0.90,
     ("VERBAL_NOUN", "PLURAL"): 0.90,
     ("VERBAL_NOUN", "LOCATIVE"): 0.90,
     ("VERBAL_NOUN", "DATIVE"): 0.90,
     ("VERBAL_NOUN", "GENITIVE"): 0.90,
     ("AGENTIVE", "PLURAL"): 0.98,
+    ("AGENTIVE", "POSSESSIVE_2SG"): 0.95,
     ("AGENTIVE", "POSSESSIVE_3SG"): 0.98,
     ("AGENTIVE", "NESS_ABSTRACTION"): 0.96,
+    ("AGENTIVE", "ACCUSATIVE"): 0.95,
     ("AGENTIVE", "GENITIVE"): 0.95,
     ("AGENTIVE", "LOCATIVE"): 0.95,
     ("AGENTIVE", "ABLATIVE"): 0.95,
     ("AGENTIVE", "DATIVE"): 0.95,
+    ("NESS_ABSTRACTION", "POSSESSIVE_2SG"): 0.95,
     ("NESS_ABSTRACTION", "POSSESSIVE_3SG"): 0.98,
+    ("NESS_ABSTRACTION", "ACCUSATIVE"): 0.95,
     ("NESS_ABSTRACTION", "PLURAL"): 0.96,
     ("NESS_ABSTRACTION", "LOCATIVE"): 0.95,
     ("NESS_ABSTRACTION", "ABLATIVE"): 0.95,
@@ -1045,16 +1369,24 @@ _TRANSITION_PROBS: dict[tuple[SuffixFunction, SuffixFunction], float] = {
     ("WITH_ATTR", "NESS_ABSTRACTION"): 0.92,
     ("WITH_ATTR", "POSSESSIVE_3SG"): 0.88,
     ("WITHOUT_ATTR", "NESS_ABSTRACTION"): 0.92,
-    # Inflectional ordering: PLURAL -> POSSESSIVE_3SG -> CASE -> RELATIONAL_KI
+    # Inflectional ordering: PLURAL -> POSSESSIVE_{2SG,3SG} -> CASE -> RELATIONAL_KI
+    ("PLURAL", "POSSESSIVE_2SG"): 0.96,
     ("PLURAL", "POSSESSIVE_3SG"): 0.98,
+    ("PLURAL", "ACCUSATIVE"): 0.96,
     ("PLURAL", "LOCATIVE"): 0.96,
     ("PLURAL", "ABLATIVE"): 0.96,
     ("PLURAL", "DATIVE"): 0.96,
     ("PLURAL", "GENITIVE"): 0.96,
+    ("POSSESSIVE_2SG", "LOCATIVE"): 0.96,
+    ("POSSESSIVE_2SG", "ABLATIVE"): 0.96,
+    ("POSSESSIVE_2SG", "DATIVE"): 0.96,
+    ("POSSESSIVE_2SG", "GENITIVE"): 0.96,
+    ("POSSESSIVE_2SG", "ACCUSATIVE"): 0.96,
     ("POSSESSIVE_3SG", "LOCATIVE"): 0.98,
     ("POSSESSIVE_3SG", "ABLATIVE"): 0.98,
     ("POSSESSIVE_3SG", "DATIVE"): 0.98,
     ("POSSESSIVE_3SG", "GENITIVE"): 0.98,
+    ("POSSESSIVE_3SG", "ACCUSATIVE"): 0.98,
     ("LOCATIVE", "RELATIONAL_KI"): 0.90,
     ("GENITIVE", "RELATIONAL_KI"): 0.90,
 }
@@ -1128,7 +1460,9 @@ class MorphotacticAndSenseScorer:
                     # 1. Stepwise POS compatibility + morphotactic transitions
                     curr_pos: POS = root.pos
                     morph_prob = 1.0
+                    func_prior_prod = 1.0
                     for idx, (app, spec) in enumerate(zip(applied, spec_combo)):
+                        func_prior_prod *= spec.function_prior
                         if curr_pos not in spec.attaches_to_pos:
                             morph_prob *= 0.001
                         if app.canonical in _PRONOMINAL_N_CANONICALS:
@@ -1166,7 +1500,7 @@ class MorphotacticAndSenseScorer:
                             if sense.required_pos != root.pos:
                                 sense_prior *= 0.05
 
-                        raw_score = morph_prob * econ_prior * sense_prior
+                        raw_score = morph_prob * econ_prior * sense_prior * func_prior_prod
                         hyp = ScoredWordHypothesis(
                             segmentation=seg,
                             root_entry=root,
@@ -1349,7 +1683,7 @@ class TypoAndLoanwordWrapper:
             return candidates
 
         folded_word = _ascii_fold(norm_word)
-        all_roots = self.lexicon.all_root_surfaces()
+        all_roots = self.lexicon.typo_candidate_roots()
         max_prefix = min(len(norm_word), 14)
 
         scored_mods: list[tuple[int, str]] = []
@@ -1391,10 +1725,10 @@ class TypoAndLoanwordWrapper:
         """Run Layer 1->2 directly; invoke typo/loanword recovery only if empty."""
 
         direct = self.scorer.score_word_lattice(word, self.segmenter)
-        if direct and any(
-            h.morphotactic_prob >= 0.40 and h.combined_word_prob >= 0.30
-            for h in direct
-        ):
+        valid_mass = sum(
+            h.combined_word_prob for h in direct if h.morphotactic_prob >= 0.40
+        )
+        if direct and valid_mass >= 0.50:
             return direct
 
         norm = normalize_label(word)
@@ -2035,22 +2369,75 @@ _DOMAIN_MODIFIER_LEMMAS: frozenset[str] = frozenset(
 )
 
 
+_UNSTRIPPABLE_BOOTSTRAP_LEMMAS: frozenset[str] = frozenset(
+    {
+        "tantuni",
+        "tatlı",
+        "akademi",
+        "galeri",
+        "terzi",
+        "ayakkabı",
+        "teknoloji",
+        "enstitü",
+        "şarküteri",
+        "ortopedi",
+        "ocakbaşı",
+        "ocakbasi",
+        "örenyeri",
+        "öğretmenevi",
+        "kitabevi",
+        "karayolu",
+        "tarihi",
+    }
+)
+
+_BOOTSTRAP_VOWEL_DROP_LEMMAS: dict[str, str] = {
+    "vakfı": "vakıf",
+    "şehri": "şehir",
+    "nehri": "nehir",
+    "ağzı": "ağız",
+    "burnu": "burun",
+    "oğl": "oğul",
+}
+
+_UNLENITE_TAIL_MAP: dict[str, str] = {"b": "p", "c": "ç", "d": "t"}
+
+
 def _strip_inflectional_for_bootstrap(token: str) -> str:
     """Strip common Turkish possessive/plural endings when bootstrapping roots."""
 
     norm = normalize_label(token)
-    if norm in _EXPLICIT_CONCRETE_HEAD_LEMMAS or norm in _LEGAL_SHELL_LEMMAS:
+    if (
+        norm in _EXPLICIT_CONCRETE_HEAD_LEMMAS
+        or norm in _LEGAL_SHELL_LEMMAS
+        or norm in _UNSTRIPPABLE_BOOTSTRAP_LEMMAS
+    ):
         return norm
+    if norm in _BOOTSTRAP_VOWEL_DROP_LEMMAS:
+        return _BOOTSTRAP_VOWEL_DROP_LEMMAS[norm]
+    if norm == "garı":
+        return "gar"
     # Do not strip the final vowel of agentive nouns like "dondurmacı", "kebapçı", "hamsici"
     if len(norm) >= 5 and norm.endswith(("cı", "ci", "cu", "cü", "çı", "çi", "çu", "çü")):
         return norm
-    for suf in ("ları", "leri", "sı", "si", "su", "sü", "ğı", "ği", "ğu", "ğü", "ı", "i", "u", "ü"):
+    # Guard compound plural/possessive endings so "evleri" / "odası" do not fall through to bare -ı/-i
+    for long_suf in ("ları", "leri", "sı", "si", "su", "sü"):
+        if norm.endswith(long_suf):
+            if len(norm) - len(long_suf) >= 4:
+                return norm[: -len(long_suf)]
+            return norm
+    for suf in ("ğı", "ği", "ğu", "ğü", "ı", "i", "u", "ü"):
         if norm.endswith(suf) and len(norm) - len(suf) >= 4:
             stem = norm[: -len(suf)]
             if suf in ("ğı", "ği", "ğu", "ğü"):
                 return stem + "k"
-            if stem.endswith("b") and (stem[:-1] + "p") in _DOMAIN_MODIFIER_LEMMAS:
-                return stem[:-1] + "p"
+            if stem[-1] in _UNLENITE_TAIL_MAP:
+                unlenited = stem[:-1] + _UNLENITE_TAIL_MAP[stem[-1]]
+                if (
+                    unlenited in _EXPLICIT_CONCRETE_HEAD_LEMMAS
+                    or unlenited in _DOMAIN_MODIFIER_LEMMAS
+                ):
+                    return unlenited
             return stem
     return norm
 
@@ -2129,30 +2516,76 @@ def _register_core_linguistic_entries(lexicon: RootLexicon) -> None:
             ),
         )
     )
-    lexicon.register_root(
-        RootEntry(
-            surface="yap",
-            lemma="yap",
-            pos="VERB",
-            head_role="DOMAIN_MODIFIER",
-        )
+    core_verbal_roots = (
+        "yap",
+        "at",
+        "al",
+        "ver",
+        "gel",
+        "git",
+        "kal",
+        "ol",
+        "gör",
+        "bil",
+        "bul",
+        "aç",
+        "kapat",
+        "yaz",
+        "çiz",
+        "kes",
     )
-    lexicon.register_root(
-        RootEntry(
-            surface="su",
-            lemma="su",
-            pos="NOUN",
-            head_role="DOMAIN_MODIFIER",
+    for verb in core_verbal_roots:
+        lexicon.register_root(
+            RootEntry(
+                surface=verb,
+                lemma=verb,
+                pos="VERB",
+                head_role="DOMAIN_MODIFIER",
+            )
         )
+
+    core_neutral_noun_roots = (
+        # Vowel-drop (ünlü düşmesi) core Turkish nouns
+        "şehir",
+        "ağız",
+        "burun",
+        "nehir",
+        "kayıp",
+        "kısım",
+        "şekil",
+        "isim",
+        "oğul",
+        "karın",
+        "akıl",
+        "fikir",
+        "ömür",
+        "ufuk",
+        "zihin",
+        "metin",
+        "resim",
+        "beyin",
+        "boyun",
+        "alın",
+        "göğüs",
+        # Core Turkish nouns & directional stems for general morphological analysis
+        "su",
+        "sumak",
+        "araba",
+        "kelebek",
+        "içeri",
+        "dışarı",
+        "ileri",
+        "yukarı",
     )
-    lexicon.register_root(
-        RootEntry(
-            surface="sumak",
-            lemma="sumak",
-            pos="NOUN",
-            head_role="DOMAIN_MODIFIER",
+    for noun in core_neutral_noun_roots:
+        lexicon.register_root(
+            RootEntry(
+                surface=noun,
+                lemma=noun,
+                pos="NOUN",
+                head_role="DOMAIN_MODIFIER",
+            )
         )
-    )
 
     # 2. Polysemous Turkish proper names / districts / nouns
     polysemous_proper: tuple[tuple[str, str, str, float, float], ...] = (
@@ -2275,10 +2708,141 @@ def _compute_ontology_maps(
     return root_by_id, ancestors_by_id
 
 
+DEFAULT_ZEMBEREK_DICT_PATH: Path = (
+    Path(__file__).resolve().parents[3]
+    / "resources"
+    / "lexicon"
+    / "zemberek-master-dictionary.dict"
+)
+
+_ZEMBEREK_LINE_RE = re.compile(r"^([^\[]+?)(?:\s*\[(.*)\])?$")
+_ZEMBEREK_SKIP_POS = frozenset({"Punc", "Dup"})
+
+
+@lru_cache(maxsize=4)
+def _parse_zemberek_dictionary_cached(path_str: str) -> tuple[RootEntry, ...]:
+    """Parse Zemberek master-dictionary.dict once into pre-normalized RootEntry records."""
+
+    path = Path(path_str)
+    if not path.is_file():
+        return ()
+
+    entries: list[RootEntry] = []
+    seen_specs: set[tuple[str, POS, bool | None, bool | None, bool, bool]] = set()
+
+    with path.open("r", encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            match = _ZEMBEREK_LINE_RE.match(line)
+            if match is None:
+                continue
+
+            raw_word = match.group(1).strip()
+            meta = match.group(2) or ""
+            pos_tags: list[str] = []
+            attrs: set[str] = set()
+            if meta:
+                for part in meta.split(";"):
+                    part = part.strip()
+                    if ":" not in part:
+                        continue
+                    k, v = part.split(":", 1)
+                    k = k.strip()
+                    if k == "P":
+                        pos_tags.extend(p.strip() for p in v.split(","))
+                    elif k == "A":
+                        attrs.update(a.strip() for a in v.split(","))
+
+            if any(p in _ZEMBEREK_SKIP_POS for p in pos_tags):
+                continue
+            if "NoSuffix" in attrs or "ImplicitPlural" in attrs:
+                continue
+
+            norm = normalize_label(raw_word)
+            if not norm or not norm.isalpha():
+                continue
+
+            # Zemberek convention: unannotated -mak/-mek entries are VERB infinitives;
+            # nouns/adjectives ending in -mak/-mek (ekmek, parmak, sumak) carry explicit P:Noun/P:Adj.
+            if not pos_tags and norm.endswith(("mak", "mek")) and len(norm) >= 5:
+                stem = norm[:-3]
+                pos: POS = "VERB"
+            elif "Verb" in pos_tags:
+                stem = norm
+                pos = "VERB"
+            elif "Adj" in pos_tags and "Noun" not in pos_tags:
+                stem = norm
+                pos = "ADJ"
+            else:
+                stem = norm
+                pos = "NOUN"
+
+            if len(stem) < 2:
+                continue
+
+            allow_voicing: bool | None = (
+                True
+                if "Voicing" in attrs
+                else (False if "NoVoicing" in attrs else None)
+            )
+            allow_vowel_drop: bool = "LastVowelDrop" in attrs
+            allow_doubling: bool = "Doubling" in attrs
+            inverse_harmony: bool = "InverseHarmony" in attrs
+
+            spec_key = (
+                stem,
+                pos,
+                allow_voicing,
+                allow_vowel_drop,
+                allow_doubling,
+                inverse_harmony,
+            )
+            if spec_key in seen_specs:
+                continue
+            seen_specs.add(spec_key)
+
+            entries.append(
+                RootEntry(
+                    surface=stem,
+                    lemma=stem,
+                    pos=pos,
+                    head_role="DOMAIN_MODIFIER",
+                    allow_voicing=allow_voicing,
+                    allow_vowel_drop=allow_vowel_drop,
+                    allow_doubling=allow_doubling,
+                    inverse_harmony=inverse_harmony,
+                )
+            )
+
+    return tuple(entries)
+
+
+def load_turkish_root_dictionary(
+    lexicon: RootLexicon,
+    dictionary_path: Path | str = DEFAULT_ZEMBEREK_DICT_PATH,
+) -> int:
+    """Load the open-source Zemberek Turkish root dictionary into ``lexicon``.
+
+    Existing ontology/core roots with the same ``(surface, pos)`` are preserved
+    and enriched with Zemberek's phonological flags rather than duplicated.
+    Returns the number of dictionary entries processed.
+    """
+
+    parsed = _parse_zemberek_dictionary_cached(str(Path(dictionary_path).resolve()))
+    for entry in parsed:
+        lexicon.register_dictionary_entry(entry)
+    return len(parsed)
+
+
 def bootstrap_lexicon_from_ontology(
     specs: Sequence[OntologyConceptSpec] = TURKIYE_ONTOLOGY_SPECS,
+    *,
+    include_turkish_dictionary: bool = True,
+    dictionary_path: Path | str | None = DEFAULT_ZEMBEREK_DICT_PATH,
 ) -> RootLexicon:
-    """Populate a modular RootLexicon from ontology specs + core Turkish entries."""
+    """Populate a modular RootLexicon from ontology specs + core Turkish entries (+ Zemberek dict)."""
 
     lexicon = RootLexicon()
     _register_core_linguistic_entries(lexicon)
@@ -2355,15 +2919,25 @@ def bootstrap_lexicon_from_ontology(
                 )
             )
 
+    if include_turkish_dictionary and dictionary_path is not None:
+        load_turkish_root_dictionary(lexicon, dictionary_path)
+
     return lexicon
 
 
 def build_default_morphosyntax_resolver(
     specs: Sequence[OntologyConceptSpec] = TURKIYE_ONTOLOGY_SPECS,
+    *,
+    include_turkish_dictionary: bool = True,
+    dictionary_path: Path | str | None = DEFAULT_ZEMBEREK_DICT_PATH,
 ) -> CompoundNPAndContextResolver:
     """Build a ready-to-use 4-layer Turkish morpho-syntactic resolver."""
 
-    lexicon = bootstrap_lexicon_from_ontology(specs)
+    lexicon = bootstrap_lexicon_from_ontology(
+        specs,
+        include_turkish_dictionary=include_turkish_dictionary,
+        dictionary_path=dictionary_path,
+    )
     segmenter = RootFirstMorphemeSegmenter(lexicon)
     scorer = MorphotacticAndSenseScorer()
     wrapper = TypoAndLoanwordWrapper(lexicon, segmenter, scorer)
