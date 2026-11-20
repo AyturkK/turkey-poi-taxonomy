@@ -286,6 +286,18 @@ class QualityMetricsDTO(BaseModel):
     overall_quality_score: float
 
 
+class POIBranchDecisionDTO(BaseModel):
+    """One assigned category branch with its own confidence and evidence trace."""
+
+    category_id: str
+    category_path: list[str]
+    confidence: float | None = None
+    stopping_reason: str = ""
+    decision_explanation: str = ""
+    is_primary: bool = False
+    evidence: list[SignalTraceItemDTO] = Field(default_factory=list)
+
+
 class POIDecisionInspectionDTO(BaseModel):
     """Full explainable assignment trace for one POI at Stage 3."""
 
@@ -300,6 +312,7 @@ class POIDecisionInspectionDTO(BaseModel):
     decision_explanation: str
     external_observations: list[str]
     evidence: list[SignalTraceItemDTO]
+    branch_decisions: list[POIBranchDecisionDTO] = Field(default_factory=list)
     morphosyntax_tokens: list[MorphoTokenDTO] = Field(default_factory=list)
 
 
@@ -963,23 +976,48 @@ def _run_staged_pipeline(
         assign_by_poi[assign.poi_id].append(assign.category_id)
 
     decisions: list[POIDecisionInspectionDTO] = []
-    for poi in pois[:250]:
+    for poi in pois:
         cids = assign_by_poi.get(poi.id, [])
         obs_labels = [
             f"{o.key}={str(o.raw_value)[:55]}" for o in poi.attribute_observations
         ]
         if cids:
-            all_paths = sorted(
-                (paths_by_node.get(cid, [cid]) for cid in cids),
-                key=lambda p: (-len(p), " > ".join(p)),
+            branch_pairs = sorted(
+                ((cid, paths_by_node.get(cid, [cid])) for cid in cids),
+                key=lambda item: (-len(item[1]), " > ".join(item[1])),
             )
-            primary_path = all_paths[0]
+            all_paths = [path for _, path in branch_pairs]
+            primary_cid, primary_path = branch_pairs[0]
+            branch_dtos = [
+                POIBranchDecisionDTO(
+                    category_id=cid,
+                    category_path=path,
+                    confidence=None,
+                    stopping_reason="most_specific_candidate",
+                    decision_explanation=(
+                        f"POI adında eşleşen aday terimler arasından '{' > '.join(path)}' "
+                        f"düğümü seçildi."
+                    ),
+                    is_primary=(idx == 0),
+                    evidence=[
+                        SignalTraceItemDTO(
+                            field="name",
+                            source="candidate_match",
+                            matched_text=path[-1],
+                            concept_id=cid,
+                            weight=1.0,
+                            reason=f"Aday terim '{path[-1]}' POI adında eşleşti.",
+                        )
+                    ],
+                )
+                for idx, (cid, path) in enumerate(branch_pairs)
+            ]
             decisions.append(
                 POIDecisionInspectionDTO(
                     poi_id=poi.id,
                     poi_name=poi.name or "(isimsiz)",
                     status="assigned",
-                    category_id=cids[0],
+                    category_id=primary_cid,
                     category_path=primary_path,
                     all_paths=all_paths,
                     confidence=None,
@@ -989,16 +1027,8 @@ def _run_staged_pipeline(
                         f"düğüm ('{' > '.join(primary_path)}') seçildi."
                     ),
                     external_observations=obs_labels,
-                    evidence=[
-                        SignalTraceItemDTO(
-                            field="name",
-                            source="candidate_match",
-                            matched_text=primary_path[-1],
-                            concept_id=cids[0],
-                            weight=1.0,
-                            reason=f"Aday terim '{primary_path[-1]}' POI adında eşleşti.",
-                        )
-                    ],
+                    evidence=branch_dtos[0].evidence,
+                    branch_decisions=branch_dtos,
                 )
             )
         else:
@@ -1056,6 +1086,20 @@ def _serialize_morphosyntax_tokens(
         return []
     analysis = inducer.morphosyntax.analyze_phrase(name)
     out: list[MorphoTokenDTO] = []
+    if analysis.constituents:
+        for const in analysis.constituents:
+            out.append(
+                MorphoTokenDTO(
+                    raw_token=const.raw_text,
+                    decomposition=const.decomposition,
+                    phrase_role=const.constituent_role,
+                    multiplier=const.role_weight_multiplier,
+                    is_typo_corrected=const.is_typo_corrected,
+                    explanation=const.explanation,
+                )
+            )
+        return out
+
     for tok in analysis.tokens:
         sel = tok.selected_hypothesis
         decomp = sel.segmentation.format_chain() if sel is not None else tok.raw_token
@@ -1260,7 +1304,7 @@ def _run_hybrid_pipeline(
     t3_ms = round((perf_counter() - t3) * 1000.0, 1)
 
     decisions: list[POIDecisionInspectionDTO] = []
-    for poi in pois[:250]:
+    for poi in pois:
         decs = inducer.classify_poi(poi)
         obs_labels = [
             f"{o.key}={str(o.raw_value)[:55]}" for o in poi.attribute_observations
@@ -1272,6 +1316,31 @@ def _run_hybrid_pipeline(
                 top.stopping_reason,
                 "Güven eşiği kurallarına göre en uygun kategori seçildi.",
             )
+            branch_dtos = [
+                POIBranchDecisionDTO(
+                    category_id=d.category_id,
+                    category_path=list(d.category_path),
+                    confidence=round(d.confidence, 3),
+                    stopping_reason=d.stopping_reason,
+                    decision_explanation=_STOPPING_EXPLANATIONS.get(
+                        d.stopping_reason,
+                        "Güven eşiği kurallarına göre en uygun kategori seçildi.",
+                    ),
+                    is_primary=(idx == 0),
+                    evidence=[
+                        SignalTraceItemDTO(
+                            field=ev.field,
+                            source=ev.source,
+                            matched_text=ev.matched_text,
+                            concept_id=ev.concept_id,
+                            weight=round(ev.weight, 3),
+                            reason=ev.reason,
+                        )
+                        for ev in d.evidence
+                    ],
+                )
+                for idx, d in enumerate(decs)
+            ]
             decisions.append(
                 POIDecisionInspectionDTO(
                     poi_id=poi.id,
@@ -1284,17 +1353,8 @@ def _run_hybrid_pipeline(
                     stopping_reason=top.stopping_reason,
                     decision_explanation=reason_text,
                     external_observations=obs_labels,
-                    evidence=[
-                        SignalTraceItemDTO(
-                            field=ev.field,
-                            source=ev.source,
-                            matched_text=ev.matched_text,
-                            concept_id=ev.concept_id,
-                            weight=round(ev.weight, 3),
-                            reason=ev.reason,
-                        )
-                        for ev in top.evidence
-                    ],
+                    evidence=branch_dtos[0].evidence,
+                    branch_decisions=branch_dtos,
                     morphosyntax_tokens=morpho_tokens,
                 )
             )
@@ -1312,6 +1372,7 @@ def _run_hybrid_pipeline(
                     decision_explanation=_STOPPING_EXPLANATIONS["unassigned"],
                     external_observations=obs_labels,
                     evidence=raw_signals_by_poi.get(poi.id, []),
+                    branch_decisions=[],
                     morphosyntax_tokens=morpho_tokens,
                 )
             )

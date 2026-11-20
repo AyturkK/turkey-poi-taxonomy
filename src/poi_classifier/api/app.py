@@ -17,6 +17,11 @@ from poi_classifier.api.experiment_lab import (
     get_lab_catalog,
     run_lab_experiment,
 )
+from poi_classifier.api.phrase_analyzer import (
+    PhraseAnalyzeRequest,
+    PhraseAnalyzeResponse,
+    analyze_turkish_phrase,
+)
 
 
 class HealthResponse(BaseModel):
@@ -83,3 +88,14 @@ def run_experiment(payload: LabRunRequest) -> LabRunResponse:
     """Execute a reproducible step-by-step pipeline run up to stop_after_stage."""
 
     return run_lab_experiment(payload)
+
+
+@app.post(
+    "/api/analyzer/parse",
+    response_model=PhraseAnalyzeResponse,
+    tags=["phrase-analyzer"],
+)
+def parse_turkish_phrase(payload: PhraseAnalyzeRequest) -> PhraseAnalyzeResponse:
+    """Run live 4-layer Turkish morpho-syntactic and compositional meaning analysis."""
+
+    return analyze_turkish_phrase(payload)

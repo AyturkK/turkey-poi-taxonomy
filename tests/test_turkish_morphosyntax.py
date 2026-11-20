@@ -472,3 +472,197 @@ def test_abbreviation_guard_and_atmamali_with_optional_atma_root() -> None:
         if h.root_entry.lemma == "atma" and h.applied_suffixes[0].function == "NECESSITATIVE"
     ]
     assert atma_noun_mali and all(h.morphotactic_prob <= 0.01 for h in atma_noun_mali)
+
+
+def test_syntactic_constituent_grouping_acronyms_locations_and_titled_compounds() -> None:
+    resolver = DEFAULT_TURKISH_MORPHOSYNTAX
+    inducer = KnowledgeGuidedHybridInducer(min_dynamic_support=None)
+
+    # 1. Initialism / acronym grouping ("E.M.L. Koleji")
+    eml = resolver.analyze_phrase("E.M.L. Koleji")
+    assert [(c.decomposition, c.constituent_role) for c in eml.constituents] == [
+        ("E.M.L.", "PROPER_ACRONYM"),
+        ("kolej + -i", "CONCEPT_HEAD"),
+    ]
+
+    # 2. Post-head location qualifiers do not block concrete head resolution
+    hotel = resolver.analyze_phrase("Radisson Blu Hotel Ankara Cankaya")
+    assert [(c.decomposition, c.constituent_role) for c in hotel.constituents] == [
+        ("Radisson Blu", "PROPER_ENTITY"),
+        ("hotel", "CONCEPT_HEAD"),
+        ("Ankara Cankaya", "LOCATION_QUALIFIER"),
+    ]
+    assert hotel.tokens[2].phrase_role == "PRIMARY_CONCRETE_HEAD"
+    hotel_decs = inducer.classify_poi(POI(id="h1", name="Radisson Blu Hotel Ankara Cankaya"))
+    assert [d.category_path for d in hotel_decs] == [("Konaklama", "Oteller")]
+
+    # 3. Honorific title + person name + compound concept head ("Dr Behcet uz çocuk vakfı")
+    vakif = resolver.analyze_phrase("Dr Behcet uz çocuk vakfı")
+    assert [(c.decomposition, c.constituent_role) for c in vakif.constituents] == [
+        ("Dr [Ünvan] · Behcet uz", "TITLED_PERSON"),
+        ("çocuk + vakıf + -ı", "COMPOUND_CONCEPT_HEAD"),
+    ]
+    vakif_decs = inducer.classify_poi(POI(id="v1", name="Dr Behcet uz çocuk vakfı"))
+    assert [d.category_path for d in vakif_decs] == [
+        ("Kamu ve Yerel Yönetim", "Kamu Hizmetleri", "Federasyon ve Dernekler")
+    ]
+    assert all(d.category_path[0] != "Sağlık" for d in vakif_decs)
+
+    # 4. Trailing location preserves left-side possessor suppression ("İş Bankası Müzesi Ankara Çankaya")
+    museum = resolver.analyze_phrase("İş Bankası Müzesi Ankara Çankaya")
+    assert [(c.decomposition, c.constituent_role) for c in museum.constituents] == [
+        ("iş + banka + -sı", "SUPPRESSED_POSSESSOR_MODIFIER"),
+        ("müze + -si", "CONCEPT_HEAD"),
+        ("Ankara Çankaya", "LOCATION_QUALIFIER"),
+    ]
+    museum_decs = inducer.classify_poi(POI(id="m_ank", name="İş Bankası Müzesi Ankara Çankaya"))
+    assert [d.category_path for d in museum_decs] == [
+        ("Kültür", "Müzeler ve Tarihi Mekanlar", "Müzeler")
+    ]
+
+    # 5. Legal acronym tail ("A.Ş.") is peeled cleanly
+    corp = resolver.analyze_phrase("Anadolu Tarım A.Ş.")
+    assert corp.constituents[-1].decomposition == "A.Ş."
+    assert corp.constituents[-1].constituent_role == "PEELED_LEGAL_SHELL"
+
+    # 6. Industrial factory compound head + cross-sector suppression ("Çaykur Çiftlik Çay Fabrikası")
+    cay = resolver.analyze_phrase("Çaykur Çiftlik Çay Fabrikası")
+    assert [(c.decomposition, c.constituent_role) for c in cay.constituents] == [
+        ("Çaykur", "PROPER_ENTITY"),
+        ("çiftlik", "SUPPRESSED_POSSESSOR_MODIFIER"),
+        ("çay + fabrika + -sı", "COMPOUND_CONCEPT_HEAD"),
+    ]
+    cay_decs = inducer.classify_poi(POI(id="cay1", name="Çaykur Çiftlik Çay Fabrikası"))
+    assert [d.category_path for d in cay_decs] == [
+        ("Hizmetler", "İş, İnşaat ve Sanayi", "Sanayi ve Üretim")
+    ]
+    assert cay_decs[0].confidence >= 0.90
+    assert all("Tarım ve Hayvancılık" not in d.category_path for d in cay_decs)
+
+
+def test_compositional_tamlama_resolution_for_tea_garden_turf_and_nested_possessor() -> None:
+    resolver = DEFAULT_TURKISH_MORPHOSYNTAX
+    inducer = KnowledgeGuidedHybridInducer(min_dynamic_support=None)
+
+    # 1. "Akköy Park Çay Bahçesi": "Park" is suppressed before "Çay Bahçesi" compound head
+    akkoy = resolver.analyze_phrase("Akköy Park Çay Bahçesi")
+    assert [(c.decomposition, c.constituent_role) for c in akkoy.constituents] == [
+        ("Akköy", "PROPER_ENTITY"),
+        ("park", "SUPPRESSED_POSSESSOR_MODIFIER"),
+        ("çay + bahçe + -si", "COMPOUND_CONCEPT_HEAD"),
+    ]
+    akkoy_decs = inducer.classify_poi(POI(id="t1", name="Akköy Park Çay Bahçesi"))
+    assert [d.category_path for d in akkoy_decs] == [
+        ("Yeme & İçme", "Kafe ve Çay Mekanları", "Çay Bahçeleri")
+    ]
+
+    # 2. "Hasanoğlu Çay Bahçesi": zero UNRESOLVED tokens; compound explanation attached
+    hasan = resolver.analyze_phrase("Hasanoğlu Çay Bahçesi")
+    assert [(c.decomposition, c.constituent_role) for c in hasan.constituents] == [
+        ("Hasanoğlu", "PROPER_ENTITY"),
+        ("çay + bahçe + -si", "COMPOUND_CONCEPT_HEAD"),
+    ]
+    assert "Belirtisiz isim tamlaması" in hasan.constituents[1].explanation
+
+    # 3. "Hamsici Hüseyin": specialist agentive derivation with food role explanation
+    hamsi = resolver.analyze_phrase("Hamsici Hüseyin")
+    assert [(c.decomposition, c.constituent_role) for c in hamsi.constituents] == [
+        ("hamsi + -ci", "CONCEPT_HEAD"),
+        ("Hüseyin", "PROPER_ENTITY"),
+    ]
+    assert "Uzmanlık türetimi" in hamsi.constituents[0].explanation
+
+    # 4. "Balık Lokantası": same-branch modifier merged into possessive compound head
+    balik = resolver.analyze_phrase("Balık Lokantası")
+    assert [(c.decomposition, c.constituent_role) for c in balik.constituents] == [
+        ("balık + lokanta + -sı", "COMPOUND_CONCEPT_HEAD"),
+    ]
+
+    # 5. "Güneyler Halı Saha": "halı" does not trigger carpet/furniture store; turf pitch wins
+    saha = resolver.analyze_phrase("Güneyler Halı Saha")
+    assert [(c.decomposition, c.constituent_role) for c in saha.constituents] == [
+        ("Güneyler", "PROPER_ENTITY"),
+        ("halı + saha", "COMPOUND_CONCEPT_HEAD"),
+    ]
+    saha_decs = inducer.classify_poi(POI(id="t5", name="Güneyler Halı Saha"))
+    assert [d.category_path for d in saha_decs] == [
+        ("Spor ve Açık Alan", "Spor Tesisleri", "Halı Sahalar")
+    ]
+    assert all(d.category_path[0] != "Alışveriş" for d in saha_decs)
+
+    # 6. "İş Bankası Müzesi": inner possessor compound merged as suppressed institution
+    isbank_museum = resolver.analyze_phrase("İş Bankası Müzesi")
+    assert [(c.decomposition, c.constituent_role) for c in isbank_museum.constituents] == [
+        ("iş + banka + -sı", "SUPPRESSED_POSSESSOR_MODIFIER"),
+        ("müze + -si", "CONCEPT_HEAD"),
+    ]
+
+
+def test_turkish_concept_discovery_engine_discovers_compounds_and_recovers_typos() -> None:
+    from poi_classifier.domain.concept_discovery import (
+        SeedConceptDefinition,
+        TurkishConceptDiscoveryEngine,
+    )
+
+    corpus = [
+        POI(id="p1", name="Güzelyalı Çay Bahçesi"),
+        POI(id="p2", name="Kentpark Çay Bahçesi"),
+        POI(id="p3", name="Hasanoğlu Çay Bahcesi"),
+        POI(id="p4", name="Çankaya Futbol Sahası"),
+        POI(id="p5", name="Gölbaşı Futbol Sahası"),
+        POI(id="p6", name="Belediye Futbol Sahasi"),
+        POI(id="p7", name="Hamsici Hüseyin"),
+        POI(id="p8", name="Karadeniz Hamsici Ali"),
+        POI(id="p9", name="İş Bankası Müzesi"),
+        POI(id="p10", name="Kadıköy Pilates Stüdyosu"),
+        POI(id="p11", name="Moda Pilates Studyosu"),
+    ]
+
+    engine = TurkishConceptDiscoveryEngine()
+    proposals = engine.discover_concepts(corpus, min_support=2)
+    by_label = {p.canonical_label: p for p in proposals}
+
+    futbol = by_label["Futbol Sahası"]
+    assert futbol.morphosyntactic_chain == "futbol + saha + -sı"
+    assert futbol.construction_type == "possessive_compound"
+    assert futbol.support == 3
+    assert futbol.typo_recovered_count >= 1
+    assert futbol.suggested_concept_id == "sports_outdoors.facilities.turf"
+
+    cay = by_label["Çay Bahçesi"]
+    assert cay.morphosyntactic_chain == "çay + bahçe + -si"
+    assert cay.construction_type == "possessive_compound"
+    assert cay.support == 3
+    assert cay.typo_recovered_count >= 1
+    assert cay.suggested_concept_id == "food.cafe.tea_gardens"
+
+    hamsici = by_label["Hamsici"]
+    assert hamsici.morphosyntactic_chain == "hamsi + -ci"
+    assert hamsici.construction_type == "agentive_specialist"
+    assert hamsici.support == 2
+
+    pilates = by_label["Pilates Stüdyosu"]
+    assert pilates.is_novel_discovery is True
+    assert pilates.suggested_concept_id == "sports_outdoors.facilities.gyms"
+
+    # Suppressed possessor "İş Bankası" must NEVER be proposed as the venue category of the museum
+    assert "İş Bankası" not in by_label
+
+    # Custom user seed concept support
+    custom_engine = TurkishConceptDiscoveryEngine(
+        custom_concepts=(
+            SeedConceptDefinition(
+                concept_id="food.drinks.boza",
+                label="Bozacılar",
+                keywords=("boza salonu",),
+                parent_id="food",
+            ),
+        )
+    )
+    boza_props = custom_engine.discover_concepts(
+        [POI(id="b1", name="Vefa Boza Salonu"), POI(id="b2", name="tarihi Boza Salonu")],
+        min_support=2,
+    )
+    boza = next(p for p in boza_props if p.canonical_label == "Boza Salonu")
+    assert boza.suggested_concept_id == "food.drinks.boza"
+    assert boza.is_novel_discovery is False

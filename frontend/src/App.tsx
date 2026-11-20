@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react'
 import { fetchHealth } from './api/health'
 import { CalibrationWorkbench } from './components/CalibrationWorkbench'
 import { PipelineLab } from './components/PipelineLab'
+import { TurkishPhraseAnalyzer } from './components/TurkishPhraseAnalyzer'
 import './App.css'
 
 type ApiStatus = 'checking' | 'connected' | 'unavailable'
-type ActivePage = 'overview' | 'lab' | 'calibration'
+type ActivePage = 'overview' | 'lab' | 'analyzer' | 'calibration'
 
 function App() {
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
@@ -66,6 +67,13 @@ function App() {
           </button>
           <button
             type="button"
+            className={`nav-link ${activePage === 'analyzer' ? 'nav-link--active' : ''}`}
+            onClick={() => setActivePage('analyzer')}
+          >
+            Metin Çözümleyici
+          </button>
+          <button
+            type="button"
             className={`nav-link ${activePage === 'calibration' ? 'nav-link--active' : ''}`}
             onClick={() => setActivePage('calibration')}
           >
@@ -78,6 +86,8 @@ function App() {
 
       {activePage === 'lab' ? (
         <PipelineLab />
+      ) : activePage === 'analyzer' ? (
+        <TurkishPhraseAnalyzer />
       ) : activePage === 'calibration' ? (
         <CalibrationWorkbench />
       ) : (

@@ -187,6 +187,16 @@ export interface QualityMetrics {
   overall_quality_score: number
 }
 
+export interface POIBranchDecision {
+  category_id: string
+  category_path: string[]
+  confidence: number | null
+  stopping_reason: string
+  decision_explanation: string
+  is_primary: boolean
+  evidence: SignalTraceItem[]
+}
+
 export interface POIDecisionInspection {
   poi_id: string
   poi_name: string
@@ -199,6 +209,7 @@ export interface POIDecisionInspection {
   decision_explanation: string
   external_observations: string[]
   evidence: SignalTraceItem[]
+  branch_decisions?: POIBranchDecision[]
   morphosyntax_tokens?: MorphoToken[]
 }
 

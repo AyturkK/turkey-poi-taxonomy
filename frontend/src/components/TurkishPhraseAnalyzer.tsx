@@ -1,0 +1,616 @@
+import { useEffect, useState } from 'react'
+import {
+  type PhraseAnalyzeResponse,
+  analyzeTurkishPhrase,
+} from '../api/analyzer'
+import './TurkishPhraseAnalyzer.css'
+
+interface ExamplePreset {
+  label: string
+  text: string
+  menu?: string
+  note: string
+}
+
+const EXAMPLE_PRESETS: ExamplePreset[] = [
+  {
+    label: 'Osman Halı',
+    text: 'Osman Halı',
+    note: 'Özel ad + halı satış mekânı',
+  },
+  {
+    label: 'Osman Halı Saha',
+    text: 'Osman Halı Saha',
+    note: 'Saha eklenince anlam spor sahasına döner',
+  },
+  {
+    label: 'İş Bankası',
+    text: 'İş Bankası',
+    note: 'Doğrudan banka tamlaması',
+  },
+  {
+    label: 'İş Bankası Müzesi',
+    text: 'İş Bankası Müzesi',
+    note: 'Sağ-baş Müze, sol banka tamlayanını bastırır',
+  },
+  {
+    label: 'Akköy Park Çay Bahçesi',
+    text: 'Akköy Park Çay Bahçesi',
+    note: 'Park bastırılır, çay + bahçe + -si kazanır',
+  },
+  {
+    label: 'Dr Behcet uz çocuk vakfı',
+    text: 'Dr Behcet uz çocuk vakfı',
+    note: 'Ünvanlı kişi + bileşik kavram başı',
+  },
+  {
+    label: 'Radisson Blu Hotel Ankara Cankaya',
+    text: 'Radisson Blu Hotel Ankara Cankaya',
+    note: 'Marka + baş + son yer belirteci',
+  },
+  {
+    label: 'Hamsici Hüseyin',
+    text: 'Hamsici Hüseyin',
+    note: 'Uzmanlık -ci türetimi + işletmeci adı',
+  },
+  {
+    label: "Hasan'ın Yeri",
+    text: "Hasan'ın Yeri",
+    note: 'Birden fazla yerel yorum alternatifi',
+  },
+  {
+    label: 'Dondurmacı',
+    text: 'Dondurmacı',
+    note: 'Tatlı vs endüstriyel anlam ayrımı',
+  },
+  {
+    label: 'Soğuk Hava Dondurma Tesisi',
+    text: 'Soğuk Hava Dondurma Tesisi',
+    note: 'Bağlamla endüstriyel anlama kayış',
+  },
+  {
+    label: 'Çaykur Çiftlik Çay Fabrikası',
+    text: 'Çaykur Çiftlik Çay Fabrikası',
+    note: 'Sektörler arası baş üstünlüğü',
+  },
+  {
+    label: 'E.M.L. Koleji',
+    text: 'E.M.L. Koleji',
+    note: 'Kısaltma öbeği + iyelikli baş',
+  },
+  {
+    label: 'Türkiye İş Bsnkası',
+    text: 'Türkiye İş Bsnkası',
+    note: 'Katman-4 yazım hatası kurtarma',
+  },
+]
+
+const STATUS_BADGE_MAP: Record<
+  PhraseAnalyzeResponse['interpretation']['status'],
+  { label: string; className: string }
+> = {
+  empty: { label: 'Giriş Bekleniyor', className: 'ana-status--idle' },
+  resolved: { label: 'Net Çözümlendi', className: 'ana-status--resolved' },
+  ambiguous: { label: 'Alternatifli / Çoklu', className: 'ana-status--ambiguous' },
+  abstain: { label: 'Çekinildi (Abstain)', className: 'ana-status--abstain' },
+}
+
+export function TurkishPhraseAnalyzer() {
+  const [text, setText] = useState('Osman Halı Saha')
+  const [menu, setMenu] = useState('')
+  const [reviews, setReviews] = useState('')
+  const [website, setWebsite] = useState('')
+  const [showContextFields, setShowContextFields] = useState(false)
+
+  const [result, setResult] = useState<PhraseAnalyzeResponse | null>(null)
+  const [isAnalyzing, setIsAnalyzing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [showDeepLayers, setShowDeepLayers] = useState(true)
+
+  useEffect(() => {
+    const trimmed = text.trim()
+    if (!trimmed) {
+      setResult(null)
+      setError(null)
+      setIsAnalyzing(false)
+      return
+    }
+
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      setIsAnalyzing(true)
+      setError(null)
+      analyzeTurkishPhrase(
+        { text: trimmed, menu, reviews, website },
+        controller.signal,
+      )
+        .then((data) => {
+          setResult(data)
+          setIsAnalyzing(false)
+        })
+        .catch((err: unknown) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Çözümleme sırasında beklenmedik bir hata oluştu.',
+          )
+          setIsAnalyzing(false)
+        })
+    }, 130)
+
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [text, menu, reviews, website])
+
+  const applyPreset = (preset: ExamplePreset) => {
+    setText(preset.text)
+    setMenu(preset.menu ?? '')
+    setReviews('')
+    setWebsite('')
+  }
+
+  const normalizedInput = text.trim().toLocaleLowerCase('tr-TR')
+  const quickContinuation =
+    normalizedInput === 'osman'
+      ? { label: '+ "Halı" ekle → Osman Halı', next: 'Osman Halı' }
+      : normalizedInput === 'osman halı'
+        ? { label: '+ "Saha" ekle → Osman Halı Saha', next: 'Osman Halı Saha' }
+        : normalizedInput === 'iş bankası'
+          ? { label: '+ "Müzesi" ekle → İş Bankası Müzesi', next: 'İş Bankası Müzesi' }
+          : normalizedInput === "hasan'ın yeri" && !menu.trim()
+            ? {
+                label: '+ Hamsi menüsü ekle (bağlam testi)',
+                next: "Hasan'ın Yeri",
+                menu: 'Karadeniz tava hamsi, ızgara hamsi, hamsili pilav',
+              }
+            : null
+
+  const statusMeta = result
+    ? STATUS_BADGE_MAP[result.interpretation.status]
+    : STATUS_BADGE_MAP.empty
+
+  return (
+    <section className="ana-page" aria-label="Türkçe Metin ve Anlam Çözümleyici">
+      <header className="ana-hero">
+        <div>
+          <p className="eyebrow">CANLI MORFO-SÖZDİZİM &amp; ANLAM MÜFETTİŞİ</p>
+          <h1>Türkçe Metin Çözümleyici</h1>
+          <p className="ana-subtitle">
+            Siz yazarken 4 katmanlı morfoloji, tamlama çözümleyici ve kanıt motorumuz
+            ifadenin bileşenlerini, bütünsel anlamını ve olası alternatiflerini anlık olarak
+            gösterir.
+          </p>
+        </div>
+        <div className="ana-live-meta">
+          <span className={`ana-status-pill ${statusMeta.className}`}>
+            {isAnalyzing ? 'Çözümleniyor…' : statusMeta.label}
+          </span>
+          {result && (
+            <span className="ana-latency">{result.elapsed_ms.toFixed(1)} ms</span>
+          )}
+        </div>
+      </header>
+
+      {/* Live Input Box */}
+      <section className="ana-card ana-input-card" aria-label="Metin girişi">
+        <div className="ana-input-row">
+          <input
+            type="text"
+            className="ana-main-input"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Bir Türkçe mekân adı veya ifade yazın… (örn. Osman Halı → Osman Halı Saha)"
+            aria-label="Çözümlenecek Türkçe ifade"
+            autoComplete="off"
+          />
+          {text && (
+            <button
+              type="button"
+              className="ana-clear-btn"
+              onClick={() => {
+                setText('')
+                setMenu('')
+                setReviews('')
+                setWebsite('')
+              }}
+            >
+              Temizle
+            </button>
+          )}
+        </div>
+
+        <div className="ana-toolbar-row">
+          {quickContinuation && (
+            <button
+              type="button"
+              className="ana-continue-btn"
+              onClick={() => {
+                setText(quickContinuation.next)
+                if (quickContinuation.menu) {
+                  setMenu(quickContinuation.menu)
+                  setShowContextFields(true)
+                }
+              }}
+            >
+              {quickContinuation.label}
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="ana-toggle-btn"
+            onClick={() => setShowContextFields((prev) => !prev)}
+          >
+            {showContextFields
+              ? 'Ek bağlam gözlemlerini gizle'
+              : '+ Ek bağlam gözlemi (menü / yorum / web)'}
+          </button>
+        </div>
+
+        {showContextFields && (
+          <div className="ana-context-grid">
+            <label className="ana-ctx-field">
+              <span>Menü / Ürün Gözlemi</span>
+              <input
+                type="text"
+                value={menu}
+                onChange={(e) => setMenu(e.target.value)}
+                placeholder="örn. hamsi tava, ızgara hamsi"
+              />
+            </label>
+            <label className="ana-ctx-field">
+              <span>Yorum Gözlemi</span>
+              <input
+                type="text"
+                value={reviews}
+                onChange={(e) => setReviews(e.target.value)}
+                placeholder="örn. çay ocağı, tavla, okey"
+              />
+            </label>
+            <label className="ana-ctx-field">
+              <span>Web Sitesi</span>
+              <input
+                type="text"
+                value={website}
+                onChange={(e) => setWebsite(e.target.value)}
+                placeholder="örn. https://www.itu.edu.tr"
+              />
+            </label>
+          </div>
+        )}
+
+        <div className="ana-presets">
+          <span className="ana-presets-label">Hızlı örnekler:</span>
+          <div className="ana-preset-chips">
+            {EXAMPLE_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                className={`ana-preset-chip ${
+                  text.trim() === preset.text ? 'ana-preset-chip--active' : ''
+                }`}
+                title={preset.note}
+                onClick={() => applyPreset(preset)}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {error && (
+        <div className="ana-alert ana-alert--error" role="alert">
+          {error}
+        </div>
+      )}
+
+      {!text.trim() ? (
+        <section className="ana-card ana-empty-state">
+          <p>
+            Yukarıya bir Türkçe ifade yazın — örneğin önce <strong>Osman Halı</strong>,
+            ardından boşluk bırakıp <strong>Saha</strong> ekleyerek sistemin anlamı nasıl
+            canlı biçimde yeniden kurduğunu gözlemleyin.
+          </p>
+        </section>
+      ) : (
+        result && (
+          <div className="ana-results-stack">
+            {/* 1. Whole-Phrase Holistic Interpretation */}
+            <section
+              className={`ana-card ana-holistic-card ana-holistic-card--${result.interpretation.status}`}
+              aria-label="Bütünsel anlam sentezi"
+            >
+              <div className="ana-card-head">
+                <div>
+                  <span className="ana-kicker">
+                    BÜTÜNSEL ANLAM SENTEZİ (İFADEYİ BERABER DÜŞÜNME)
+                  </span>
+                  <h2 className="ana-holistic-title">
+                    [{result.raw_text}]
+                    {result.interpretation.primary_category_path.length > 0 && (
+                      <>
+                        <span className="ana-arrow" aria-hidden="true">
+                          {' '}
+                          ⇒{' '}
+                        </span>
+                        <span className="ana-primary-path">
+                          {result.interpretation.primary_category_path.join(' › ')}
+                        </span>
+                      </>
+                    )}
+                  </h2>
+                </div>
+                {result.interpretation.primary_confidence !== null && (
+                  <div className="ana-conf-badge">
+                    <span>Güven</span>
+                    <strong>
+                      %{(result.interpretation.primary_confidence * 100).toFixed(0)}
+                    </strong>
+                  </div>
+                )}
+              </div>
+
+              <p className="ana-holistic-meaning">
+                {result.interpretation.holistic_meaning}
+              </p>
+
+              {result.interpretation.structure_formula && (
+                <div className="ana-formula-box">
+                  <span className="ana-formula-label">Yapısal Formül:</span>
+                  <code>{result.interpretation.structure_formula}</code>
+                </div>
+              )}
+
+              <div className="ana-role-summary-row">
+                {result.interpretation.entity_names.length > 0 && (
+                  <span className="ana-summary-pill ana-summary-pill--entity">
+                    <strong>Özel Ad / Kimlik:</strong>{' '}
+                    {result.interpretation.entity_names.join(', ')}
+                  </span>
+                )}
+                {result.interpretation.concept_heads.length > 0 && (
+                  <span className="ana-summary-pill ana-summary-pill--head">
+                    <strong>Mekân / Kavram:</strong>{' '}
+                    {result.interpretation.concept_heads.join(', ')}
+                  </span>
+                )}
+                {result.interpretation.location_qualifiers.length > 0 && (
+                  <span className="ana-summary-pill ana-summary-pill--loc">
+                    <strong>Konum:</strong>{' '}
+                    {result.interpretation.location_qualifiers.join(', ')}
+                  </span>
+                )}
+                {result.interpretation.suppressed_parts.length > 0 && (
+                  <span className="ana-summary-pill ana-summary-pill--suppressed">
+                    <strong>Bastırılan Sol Tamlayan:</strong>{' '}
+                    {result.interpretation.suppressed_parts.join(', ')}
+                  </span>
+                )}
+              </div>
+            </section>
+
+            {/* 2. Syntactic Constituents (Layer 3 Chunks) */}
+            <section className="ana-card" aria-label="Sözdizimsel öbekler">
+              <div className="ana-card-head">
+                <div>
+                  <h3>Sözdizimsel Öbekler ve Bileşen Rolleri</h3>
+                  <p className="ana-muted">
+                    Sistem tek tek kelimelere değil; kısaltma, ünvanlı kişi, yer belirteci,
+                    bastırılan tamlayan ve bileşik kavram başı öbeklerine bakar.
+                  </p>
+                </div>
+              </div>
+
+              <div className="ana-constituent-grid">
+                {result.constituents.map((c, idx) => (
+                  <article
+                    key={`${c.raw_text}-${idx}`}
+                    className={`ana-const-card ana-const-card--${c.constituent_role.toLowerCase()}`}
+                  >
+                    <div className="ana-const-top">
+                      <span className="ana-const-role">{c.role_label}</span>
+                      {c.multiplier !== 1 && (
+                        <span className="ana-const-mult">
+                          ×{c.multiplier.toFixed(2)}
+                        </span>
+                      )}
+                    </div>
+                    <strong className="ana-const-decomp">{c.decomposition}</strong>
+                    {c.raw_text.toLocaleLowerCase('tr-TR') !==
+                      c.decomposition.toLocaleLowerCase('tr-TR') && (
+                      <div className="ana-const-surface">Yüzey: &ldquo;{c.raw_text}&rdquo;</div>
+                    )}
+                    {c.explanation && (
+                      <p className="ana-const-expl">{c.explanation}</p>
+                    )}
+                    {c.is_typo_corrected && (
+                      <span className="ana-typo-tag">Katman 4 yazım düzeltme</span>
+                    )}
+                  </article>
+                ))}
+              </div>
+            </section>
+
+            {/* 3. Primary & Alternative Interpretations */}
+            <section className="ana-card" aria-label="Alternatif yorumlar">
+              <div className="ana-card-head">
+                <div>
+                  <h3>
+                    Karar ve Alternatif Yorumlar ({result.alternatives.length})
+                  </h3>
+                  <p className="ana-muted">
+                    Birincil anlamın yanında çoklu dallar, bağlamsal/morfolojik alternatifler
+                    ve tamlama kurallarıyla elenen adaylar şeffaf biçimde gösterilir.
+                  </p>
+                </div>
+              </div>
+
+              {result.alternatives.length === 0 ? (
+                <p className="ana-muted">
+                  Henüz kategori adayı üretecek bir kavram veya bağlam kanıtı bulunmadı.
+                </p>
+              ) : (
+                <div className="ana-alt-list">
+                  {result.alternatives.map((alt) => (
+                    <article
+                      key={`${alt.category_id}-${alt.rank}`}
+                      className={`ana-alt-card ana-alt-card--${alt.status}`}
+                    >
+                      <div className="ana-alt-head">
+                        <div className="ana-alt-title-group">
+                          <span className={`ana-alt-badge ana-alt-badge--${alt.status}`}>
+                            #{alt.rank} · {alt.status_label}
+                          </span>
+                          <strong className="ana-alt-path">
+                            {alt.category_path.join(' › ')}
+                          </strong>
+                        </div>
+                        <span className="ana-alt-score">
+                          %{(alt.confidence * 100).toFixed(0)}
+                        </span>
+                      </div>
+
+                      <div className="ana-bar-track" aria-hidden="true">
+                        <div
+                          className={`ana-bar-fill ana-bar-fill--${alt.status}`}
+                          style={{
+                            width: `${Math.max(4, Math.min(100, alt.confidence * 100))}%`,
+                          }}
+                        />
+                      </div>
+
+                      <p className="ana-alt-summary">{alt.summary}</p>
+                      <p className="ana-alt-rationale">
+                        <strong>Gerekçe:</strong> {alt.rationale}
+                      </p>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* 4. Deep Layer 1 -> 2 -> 3 -> 4 Inspector & Evidence Signals */}
+            <section className="ana-card" aria-label="Derin katman müfettişi">
+              <div className="ana-card-head">
+                <div>
+                  <h3>Katman Katman Derin İnceleme (Katman 1 → 4 &amp; Kanıt İzi)</h3>
+                  <p className="ana-muted">
+                    Her kelimenin Katman 1 yüzeysel kök-ek ayrımını, Katman 2 morfotaktik
+                    hipotez olasılıklarını ve üretilen ham kanıt sinyallerini inceleyin.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="ana-toggle-btn"
+                  onClick={() => setShowDeepLayers((prev) => !prev)}
+                >
+                  {showDeepLayers ? 'Gizle' : 'Göster'}
+                </button>
+              </div>
+
+              {showDeepLayers && (
+                <>
+                  <div className="ana-token-grid">
+                    {result.token_layers.map((tok) => (
+                      <article
+                        key={`${tok.raw_token}-${tok.token_index}`}
+                        className="ana-token-card"
+                      >
+                        <div className="ana-token-head">
+                          <strong>{tok.raw_token}</strong>
+                          <span className="ana-token-role-pill">
+                            {tok.layer3_role_label}
+                            {tok.layer3_multiplier !== 1
+                              ? ` ×${tok.layer3_multiplier.toFixed(2)}`
+                              : ''}
+                          </span>
+                        </div>
+
+                        <div className="ana-layer-row">
+                          <span className="ana-layer-tag">K1 Yüzey</span>
+                          {tok.layer1_segmentations.length > 0 ? (
+                            <div className="ana-l1-chips">
+                              {tok.layer1_segmentations.map((seg) => (
+                                <code key={seg}>{seg}</code>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="ana-muted">
+                              {tok.layer4_typo_corrected
+                                ? 'Doğrudan kök yok → Katman 4 yazım kurtarma devreye girdi'
+                                : 'Sözlükte kök eşleşmedi (özel ad / marka adayı)'}
+                            </span>
+                          )}
+                        </div>
+
+                        {tok.layer2_hypotheses.length > 0 && (
+                          <div className="ana-layer-row ana-layer-row--col">
+                            <span className="ana-layer-tag">
+                              K2 Morfotaktik &amp; Anlam Hipotezleri
+                            </span>
+                            <ul className="ana-hyp-list">
+                              {tok.layer2_hypotheses.map((h, hIdx) => (
+                                <li key={`${tok.token_index}-h-${hIdx}`}>
+                                  <div className="ana-hyp-top">
+                                    <code>{h.annotated_chain}</code>
+                                    <strong>
+                                      %{(h.combined_word_prob * 100).toFixed(1)}
+                                    </strong>
+                                  </div>
+                                  <div className="ana-hyp-meta">
+                                    <span>Rol: {h.head_role}</span>
+                                    {h.sense_label && (
+                                      <span>Anlam: {h.sense_label}</span>
+                                    )}
+                                    {h.is_typo_corrected && (
+                                      <span className="ana-typo-tag">Yazım düzeltildi</span>
+                                    )}
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {tok.layer3_explanation && (
+                          <p className="ana-token-l3-note">
+                            <strong>K3:</strong> {tok.layer3_explanation}
+                          </p>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+
+                  <div className="ana-signals-box">
+                    <h4>Üretilen Ham Kanıt Sinyalleri ({result.signals.length})</h4>
+                    {result.signals.length === 0 ? (
+                      <p className="ana-muted">
+                        Bu ifade için henüz ontoloji veya deyim kanıt sinyali tetiklenmedi.
+                      </p>
+                    ) : (
+                      <ul className="ana-signal-ul">
+                        {result.signals.map((sig, idx) => (
+                          <li key={`${sig.concept_id}-${idx}`}>
+                            <span className="ana-sig-field">{sig.field}</span>{' '}
+                            <code>{sig.matched_text}</code> →{' '}
+                            <code>{sig.concept_id}</code>{' '}
+                            <strong>({sig.weight.toFixed(2)})</strong>
+                            <div className="ana-muted">{sig.reason}</div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </>
+              )}
+            </section>
+          </div>
+        )
+      )}
+    </section>
+  )
+}

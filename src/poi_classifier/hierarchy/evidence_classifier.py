@@ -670,6 +670,22 @@ class KnowledgeGuidedHybridInducer:
         taxonomy.validate({poi.id for poi in pois})
         return taxonomy
 
+    def _is_compatible_pre_head_concept(self, left_cid: str, head_cid: str) -> bool:
+        """Return True when a pre-head signal belongs to the head's branch/sector rather than competing."""
+        if (
+            left_cid == head_cid
+            or head_cid in self.ancestors_by_id.get(left_cid, ())
+            or left_cid in self.ancestors_by_id.get(head_cid, ())
+        ):
+            return True
+        left_root = self.root_by_id.get(left_cid)
+        head_root = self.root_by_id.get(head_cid)
+        if left_root != head_root:
+            return False
+        if head_root == "services":
+            return left_cid.split(".")[:2] == head_cid.split(".")[:2]
+        return True
+
     def _extract_name_signals(self, name: str) -> list[EvidenceSignal]:
         tokens, norm_tokens, stem_tokens, fold_tokens = _tokenize_text(name)
 
@@ -806,7 +822,11 @@ class KnowledgeGuidedHybridInducer:
         )
         clause_concrete_head: dict[tuple[int, int], tuple[int, str, str]] = {}
         clause_container_head: dict[tuple[int, int], tuple[int, str]] = {}
+        constituent_by_token_idx = {}
         if np_analysis is not None and len(np_analysis.tokens) == len(tokens):
+            for const in np_analysis.constituents:
+                for tok_idx in range(const.start_token_index, const.end_token_index):
+                    constituent_by_token_idx[tok_idx] = const
             for c_start, c_end in np_analysis.clause_boundaries:
                 for tok_idx in range(c_end - 1, c_start - 1, -1):
                     t_info = np_analysis.tokens[tok_idx]
@@ -823,7 +843,7 @@ class KnowledgeGuidedHybridInducer:
                             clause_concrete_head[(c_start, c_end)] = (
                                 tok_idx,
                                 t_info.raw_token,
-                                self.root_by_id[h_cid],
+                                h_cid,
                             )
                         break
                     if t_info.phrase_role == "TRANSPARENT_CONTAINER_HEAD":
@@ -862,9 +882,41 @@ class KnowledgeGuidedHybridInducer:
                     ),
                     None,
                 )
-                if enclosing_clause in clause_concrete_head:
-                    head_idx, head_raw, head_root = clause_concrete_head[enclosing_clause]
-                    if e_idx <= head_idx and self.root_by_id[concept_id] != head_root:
+                has_clause_head = (
+                    enclosing_clause in clause_concrete_head
+                    or enclosing_clause in clause_container_head
+                )
+                is_qualifier_only_span = bool(span_tokens) and all(
+                    t.phrase_role in {"HONORIFIC_TITLE", "LOCATION_QUALIFIER"}
+                    or (
+                        constituent_by_token_idx.get(t.token_index) is not None
+                        and constituent_by_token_idx[t.token_index].constituent_role
+                        == "TITLED_PERSON"
+                    )
+                    for t in span_tokens
+                )
+                if has_clause_head and is_qualifier_only_span:
+                    adj_weight = round(min(adj_weight, weight * 0.25), 4)
+                    adj_reason = (
+                        f"{reason} (Morphosyntax: honorific/titled-person/location "
+                        "qualifier discounted)"
+                    )
+                elif enclosing_clause in clause_concrete_head:
+                    head_idx, head_raw, head_cid = clause_concrete_head[enclosing_clause]
+                    if (
+                        e_idx - s_idx == 1
+                        and e_idx <= head_idx
+                        and span_tokens[0].phrase_role == "COMPOUND_CONCEPT_MODIFIER"
+                        and not self._is_compatible_pre_head_concept(concept_id, head_cid)
+                    ):
+                        continue
+                    if e_idx <= head_idx and (
+                        not self._is_compatible_pre_head_concept(concept_id, head_cid)
+                        or all(
+                            t.phrase_role == "SUPPRESSED_POSSESSOR_MODIFIER"
+                            for t in span_tokens
+                        )
+                    ):
                         adj_weight = round(min(adj_weight, weight * 0.30), 4)
                         adj_reason = (
                             f"{reason} (Morphosyntax: possessor/modifier discounted "
@@ -872,15 +924,26 @@ class KnowledgeGuidedHybridInducer:
                         )
                     elif s_idx <= head_idx < e_idx:
                         head_tok = np_analysis.tokens[head_idx]
+                        head_const = constituent_by_token_idx.get(head_idx)
+                        if head_const is not None and head_const.constituent_role == "COMPOUND_CONCEPT_HEAD":
+                            head_repr = head_const.decomposition
+                        elif head_tok.selected_hypothesis is not None:
+                            head_repr = head_tok.selected_hypothesis.segmentation.format_chain()
+                        else:
+                            head_repr = head_raw
                         if (
                             head_tok.selected_hypothesis is not None
                             and head_tok.selected_hypothesis.has_possessive_3sg
                         ):
                             adj_weight = round(min(0.95, adj_weight + 0.04), 4)
-                            adj_reason = (
-                                f"{reason} (Morphosyntax: primary concrete head "
-                                f"'{head_tok.selected_hypothesis.segmentation.format_chain()}')"
-                            )
+                        comp_note = (
+                            f" — {head_const.explanation}"
+                            if head_const is not None and head_const.explanation
+                            else ""
+                        )
+                        adj_reason = (
+                            f"{reason} (Morphosyntax: primary concrete head '{head_repr}'{comp_note})"
+                        )
                 elif enclosing_clause in clause_container_head:
                     cont_idx, cont_raw = clause_container_head[enclosing_clause]
                     if e_idx <= cont_idx and any(
@@ -891,6 +954,36 @@ class KnowledgeGuidedHybridInducer:
                             f"{reason} (Morphosyntax: domain modifier governing "
                             f"container head '{cont_raw}')"
                         )
+
+                # Respect Layer-3 context-disambiguated cross-sector word senses
+                # (e.g. "Dondurma" in "Soğuk Hava Dondurma Tesisi" -> industrial,
+                #  not dessert shop) when the token is polysemous across roots.
+                if e_idx - s_idx == 1 and span_tokens:
+                    tok_info = span_tokens[0]
+                    sel_hyp = tok_info.selected_hypothesis
+                    sel_sense = sel_hyp.sense if sel_hyp is not None else None
+                    sel_cid = sel_sense.concept_id if sel_sense is not None else None
+                    if (
+                        sel_cid is not None
+                        and sel_cid in self.specs_by_id
+                        and self.root_by_id.get(sel_cid)
+                        != self.root_by_id.get(concept_id)
+                    ):
+                        hyp_roots = {
+                            self.root_by_id.get(h.sense.concept_id)
+                            for h in tok_info.hypotheses
+                            if h.sense is not None
+                            and h.sense.concept_id in self.specs_by_id
+                        }
+                        if (
+                            self.root_by_id.get(concept_id) in hyp_roots
+                            and self.root_by_id.get(sel_cid) in hyp_roots
+                        ):
+                            concept_id = sel_cid
+                            adj_reason = (
+                                f"{adj_reason} [Bağlamsal Anlam Çözümü: "
+                                f"'{sel_sense.label}' ({sel_hyp.segmentation.format_chain()})]"
+                            )
 
             matched_token_indices.update(range(s_idx, e_idx))
             signals.append(
@@ -925,8 +1018,26 @@ class KnowledgeGuidedHybridInducer:
                         )
                     )
 
+        has_non_health_concrete_head = bool(clause_concrete_head) and all(
+            self.root_by_id.get(h_cid) != "health"
+            for _, _, h_cid in clause_concrete_head.values()
+        )
+        has_health_concept_token = np_analysis is not None and any(
+            t.selected_hypothesis is not None
+            and t.selected_hypothesis.sense is not None
+            and t.selected_hypothesis.sense.concept_id is not None
+            and self.root_by_id.get(t.selected_hypothesis.sense.concept_id) == "health"
+            for t in np_analysis.tokens
+        )
+
         if not is_address_headed_name:
             for idiom in detect_venue_idioms(name, include_secondary_hypotheses=True):
+                if (
+                    idiom.cue_id == "cue:idiom:medical_title"
+                    and has_non_health_concrete_head
+                    and not has_health_concept_token
+                ):
+                    continue
                 if idiom.concept_id in self.specs_by_id:
                     cal_key = (idiom.cue_id, idiom.concept_id)
                     if cal_key in self.calibrated_cue_weights:

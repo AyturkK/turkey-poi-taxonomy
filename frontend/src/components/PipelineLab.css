@@ -890,6 +890,109 @@
   font-style: italic;
 }
 
+.lab-poi-path--direct {
+  color: #1f644d;
+  font-weight: 600;
+}
+
+.lab-poi-path--subbranch {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: #3d5d54;
+}
+
+.lab-subbranch-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #e6eff2;
+  color: #265162;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.lab-poi-group-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 5px 8px;
+  margin-top: 2px;
+  border-radius: 6px;
+  background: #edf3ea;
+  color: #274a40;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+}
+
+.lab-poi-empty {
+  padding: 12px 6px;
+}
+
+.lab-poi-more-btn {
+  padding: 8px;
+  text-align: center;
+}
+
+.lab-multi-branch-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f3f7f4;
+  border: 1px solid #cddcd2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.lab-multi-branch-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lab-multi-branch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lab-branch-pill {
+  text-align: left;
+  padding: 7px 10px;
+  border: 1px solid #d4e0d4;
+  border-radius: 7px;
+  background: #ffffff;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.lab-branch-pill:hover {
+  border-color: #82a896;
+}
+
+.lab-branch-pill--active {
+  border-color: #173b35;
+  background: #e5f1e4;
+  box-shadow: 0 0 0 1px #173b35;
+}
+
+.lab-branch-pill-path {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #173b35;
+}
+
+.lab-branch-pill-meta {
+  font-size: 11px;
+  color: #536b61;
+}
+
 .lab-decision-detail {
   padding: 14px 16px;
   border: 1px solid #d7e2d5;
@@ -970,14 +1073,32 @@
   color: #5b6e64;
 }
 
-.lab-morpho-chip--primary_concrete_head {
+.lab-morpho-chip--primary_concrete_head,
+.lab-morpho-chip--concept_head,
+.lab-morpho-chip--compound_concept_head {
   background: #e1f1e3;
   border-color: #7eb08a;
 }
 
-.lab-morpho-chip--governing_domain_modifier {
+.lab-morpho-chip--governing_domain_modifier,
+.lab-morpho-chip--compound_concept_modifier {
   background: #e7f0f5;
   border-color: #8eb2c9;
+}
+
+.lab-morpho-chip--proper_entity,
+.lab-morpho-chip--proper_acronym,
+.lab-morpho-chip--titled_person,
+.lab-morpho-chip--honorific_title {
+  background: #f3eff8;
+  border-color: #c5b6db;
+  color: #3d2c59;
+}
+
+.lab-morpho-chip--location_qualifier {
+  background: #eef4ed;
+  border-color: #9cb9a0;
+  color: #2f573d;
 }
 
 .lab-morpho-chip--suppressed_possessor_modifier {

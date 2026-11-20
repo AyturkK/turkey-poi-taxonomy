@@ -10,6 +10,7 @@ from poi_classifier.candidate_extraction.morphological_phrases import (
     normalize_token,
 )
 from poi_classifier.concept_extraction.phrase import TOKEN_PATTERN
+from poi_classifier.domain.concept_discovery import TurkishConceptDiscoveryEngine
 from poi_classifier.domain.turkish_nlp import (
     NOISE_TOKENS,
     detect_venue_idioms,
@@ -314,6 +315,29 @@ class CuePatternMiner:
                     support=len(poi_ids),
                     example_pois=tuple(sorted(agentive_examples[agentive_stem])),
                     suggested_concepts=_suggest_concepts_for_stem(agentive_stem, self.specs),
+                )
+            )
+
+        discovery_engine = TurkishConceptDiscoveryEngine(specs=self.specs)
+        for prop in discovery_engine.discover_concepts(
+            pois, min_support=min_support, include_known_concepts=True
+        ):
+            if prop.construction_type not in {"possessive_compound", "bare_compound"}:
+                continue
+            digest = sha256(prop.term_key.encode("utf-8")).hexdigest()[:8]
+            suggested = (
+                {prop.suggested_concept_id: prop.confidence}
+                if prop.suggested_concept_id is not None
+                else {}
+            )
+            candidates.append(
+                DiscoveredPatternCandidate(
+                    cue_id=f"cue:tamlama:{digest}",
+                    surface_pattern=f"{prop.canonical_label} [{prop.morphosyntactic_chain}]",
+                    pattern_type="compound_tamlama",
+                    support=prop.support,
+                    example_pois=prop.sample_pois[:4],
+                    suggested_concepts=suggested,
                 )
             )
 

@@ -84,10 +84,28 @@ PhraseRole = Literal[
     "PRIMARY_CONCRETE_HEAD",
     "TRANSPARENT_CONTAINER_HEAD",
     "GOVERNING_DOMAIN_MODIFIER",
+    "COMPOUND_CONCEPT_MODIFIER",
     "SUPPRESSED_POSSESSOR_MODIFIER",
     "PEELED_LEGAL_SHELL",
     "ADDRESS_HEAD",
+    "HONORIFIC_TITLE",
     "PROPER_MODIFIER",
+    "LOCATION_QUALIFIER",
+    "UNRESOLVED",
+]
+
+ConstituentRole = Literal[
+    "CONCEPT_HEAD",
+    "COMPOUND_CONCEPT_HEAD",
+    "TRANSPARENT_CONTAINER_HEAD",
+    "GOVERNING_DOMAIN_MODIFIER",
+    "SUPPRESSED_POSSESSOR_MODIFIER",
+    "PROPER_ACRONYM",
+    "TITLED_PERSON",
+    "PROPER_ENTITY",
+    "LOCATION_QUALIFIER",
+    "ADDRESS_HEAD",
+    "PEELED_LEGAL_SHELL",
     "UNRESOLVED",
 ]
 
@@ -238,6 +256,20 @@ class TokenSignalAdjustment:
 
 
 @dataclass(frozen=True)
+class PhraseConstituent:
+    """One syntactically grouped NP constituent (acronym, titled person, compound head)."""
+
+    start_token_index: int
+    end_token_index: int
+    raw_text: str
+    decomposition: str
+    constituent_role: ConstituentRole
+    role_weight_multiplier: float
+    is_typo_corrected: bool = False
+    explanation: str = ""
+
+
+@dataclass(frozen=True)
 class PhraseAnalysisResult:
     """Layer-3 full morpho-syntactic analysis of a POI name or short phrase."""
 
@@ -246,6 +278,7 @@ class PhraseAnalysisResult:
     effective_head_index: int | None
     clause_boundaries: tuple[tuple[int, int], ...] = ()
     candidate_signals: tuple[TokenSignalAdjustment, ...] = ()
+    constituents: tuple[PhraseConstituent, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -776,6 +809,47 @@ class RootLexicon:
         self._ascii_root = _TrieNode()
         self._entries_by_surface: dict[str, list[RootEntry]] = defaultdict(list)
         self._sense_bearing_surfaces: set[str] = set()
+        self._compound_senses: dict[tuple[str, str], SenseHypothesis] = {}
+        self._compound_senses_fold: dict[tuple[str, str], SenseHypothesis] = {}
+        self._compound_component_surfaces: set[str] = set()
+
+    def register_compound_sense(
+        self,
+        modifier_lemma: str,
+        head_lemma: str,
+        sense: SenseHypothesis,
+    ) -> None:
+        """Register a multi-word compositional concept template (modifier + head -> sense)."""
+        mod = normalize_label(modifier_lemma)
+        head = normalize_label(head_lemma)
+        if not mod or not head:
+            return
+        key = (mod, head)
+        existing = self._compound_senses.get(key)
+        if existing is not None:
+            old_depth = len(existing.concept_id.split(".")) if existing.concept_id else 0
+            new_depth = len(sense.concept_id.split(".")) if sense.concept_id else 0
+            if new_depth <= old_depth:
+                return
+        self._compound_senses[key] = sense
+        self._compound_senses_fold[(_ascii_fold(mod), _ascii_fold(head))] = sense
+        self._compound_component_surfaces.add(mod)
+        self._compound_component_surfaces.add(head)
+
+    def get_compound_sense(
+        self,
+        modifier_lemma: str,
+        head_lemma: str,
+    ) -> SenseHypothesis | None:
+        """Lookup a multi-word compound sense by (modifier_lemma, head_lemma) with ASCII fallback."""
+        mod = normalize_label(modifier_lemma)
+        head = normalize_label(head_lemma)
+        if not mod or not head:
+            return None
+        hit = self._compound_senses.get((mod, head))
+        if hit is not None:
+            return hit
+        return self._compound_senses_fold.get((_ascii_fold(mod), _ascii_fold(head)))
 
     def _insert(
         self,
@@ -1018,9 +1092,10 @@ class RootLexicon:
         return tuple(sorted(self._entries_by_surface.keys()))
 
     def typo_candidate_roots(self) -> tuple[str, ...]:
-        """Return roots eligible for Layer-4 typo recovery (sense-bearing domain roots if present)."""
-        if self._sense_bearing_surfaces:
-            return tuple(sorted(self._sense_bearing_surfaces))
+        """Return roots eligible for Layer-4 typo recovery (sense-bearing + compound roots if present)."""
+        candidates = self._sense_bearing_surfaces | self._compound_component_surfaces
+        if candidates:
+            return tuple(sorted(candidates))
         return self.all_root_surfaces()
 
     def get_entries(self, surface: str) -> list[RootEntry]:
@@ -1500,7 +1575,27 @@ class MorphotacticAndSenseScorer:
                             if sense.required_pos != root.pos:
                                 sense_prior *= 0.05
 
-                        raw_score = morph_prob * econ_prior * sense_prior * func_prior_prod
+                        head_role_prior = (
+                            1.45
+                            if (
+                                len(root.surface) >= 4
+                                and root.head_role
+                                in {
+                                    "CONCRETE_HEAD",
+                                    "CONTAINER_HEAD",
+                                    "ADDRESS_HEAD",
+                                    "LEGAL_SHELL",
+                                }
+                            )
+                            else 1.0
+                        )
+                        raw_score = (
+                            morph_prob
+                            * econ_prior
+                            * sense_prior
+                            * func_prior_prod
+                            * head_role_prior
+                        )
                         hyp = ScoredWordHypothesis(
                             segmentation=seg,
                             root_entry=root,
@@ -1529,6 +1624,7 @@ class MorphotacticAndSenseScorer:
             key=lambda h: (
                 -h.combined_word_prob,
                 -h.morphotactic_prob,
+                0 if (h.sense is not None and h.sense.concept_id is not None) else 1,
                 len(h.applied_suffixes),
                 h.root_entry.lemma,
             )
@@ -1708,7 +1804,7 @@ class TypoAndLoanwordWrapper:
                     continue
                 if _is_plausible_typo_match(
                     folded_prefix, folded_root, root_len=len(root_surface)
-                ):
+                ) or (prefix != root_surface and folded_prefix == folded_root):
                     modified = root_surface + tail
                     if modified not in seen:
                         seen.add(modified)
@@ -1775,6 +1871,655 @@ class TypoAndLoanwordWrapper:
 
 _COORDINATION_SPLIT_RE = re.compile(r"\s*(?:&|/|\+|\bve\b)\s*", re.IGNORECASE | re.UNICODE)
 _TRAILING_ADDR_MARKERS = frozenset({"no", "kat", "blok", "daire", "apt"})
+
+_UNCONDITIONAL_SHORT_TITLES: frozenset[str] = frozenset(
+    {
+        "dr",
+        "prof",
+        "doç",
+        "doc",
+        "uzm",
+        "op",
+        "yrd",
+        "yard",
+        "dt",
+        "ecz",
+        "müh",
+        "muh",
+        "mim",
+        "psk",
+        "fzt",
+        "dyt",
+        "şht",
+        "sht",
+        "hz",
+        "alb",
+        "org",
+        "bnb",
+        "yzb",
+        "tğm",
+    }
+)
+_CONTEXTUAL_TITLES: frozenset[str] = frozenset(
+    {
+        "doktor",
+        "profesör",
+        "profesor",
+        "doçent",
+        "docent",
+        "uzman",
+        "operatör",
+        "operator",
+        "av",
+        "avukat",
+        "vet",
+        "mimar",
+        "şehit",
+        "sehit",
+        "gazi",
+        "hazreti",
+        "hacı",
+        "haci",
+        "sultan",
+        "fatih",
+        "yavuz",
+        "kanuni",
+    }
+)
+_HONORIFIC_TITLE_LEMMAS: frozenset[str] = (
+    _UNCONDITIONAL_SHORT_TITLES | _CONTEXTUAL_TITLES
+)
+
+# 81 provinces of Türkiye + major metropolitan districts & tourist towns.
+# Intentionally excludes polysemous concept tokens (anadolu, konak, saray, hisar, moda,
+# deniz, yıldız, merkez, kale, pazar, kartal, fatih).
+_TURKIYE_TOPONYM_LEMMAS: frozenset[str] = frozenset(
+    {
+        # 81 Provinces (+ alternate names)
+        "adana",
+        "adıyaman",
+        "afyon",
+        "afyonkarahisar",
+        "ağrı",
+        "aksaray",
+        "amasya",
+        "ankara",
+        "antalya",
+        "ardahan",
+        "artvin",
+        "aydın",
+        "balıkesir",
+        "bartın",
+        "batman",
+        "bayburt",
+        "bilecik",
+        "bingöl",
+        "bitlis",
+        "bolu",
+        "burdur",
+        "bursa",
+        "çanakkale",
+        "çankırı",
+        "çorum",
+        "denizli",
+        "diyarbakır",
+        "düzce",
+        "edirne",
+        "elazığ",
+        "erzincan",
+        "erzurum",
+        "eskişehir",
+        "gaziantep",
+        "giresun",
+        "gümüşhane",
+        "hakkari",
+        "hakkâri",
+        "hatay",
+        "ığdır",
+        "ısparta",
+        "istanbul",
+        "izmir",
+        "kahramanmaraş",
+        "maraş",
+        "karabük",
+        "karaman",
+        "kars",
+        "kastamonu",
+        "kayseri",
+        "kırıkkale",
+        "kırklareli",
+        "kırşehir",
+        "kilis",
+        "kocaeli",
+        "izmit",
+        "konya",
+        "kütahya",
+        "malatya",
+        "manisa",
+        "mardin",
+        "mersin",
+        "içel",
+        "muğla",
+        "muş",
+        "nevşehir",
+        "niğde",
+        "ordu",
+        "osmaniye",
+        "rize",
+        "sakarya",
+        "adapazarı",
+        "samsun",
+        "siirt",
+        "sinop",
+        "sivas",
+        "şanlıurfa",
+        "urfa",
+        "şırnak",
+        "tekirdağ",
+        "tokat",
+        "trabzon",
+        "tunceli",
+        "uşak",
+        "van",
+        "yalova",
+        "yozgat",
+        "zonguldak",
+        # Major districts, quarters & tourist towns
+        "çankaya",
+        "yenimahalle",
+        "keçiören",
+        "mamak",
+        "etimesgut",
+        "sincan",
+        "altındağ",
+        "pursaklar",
+        "gölbaşı",
+        "polatlı",
+        "kızılcahamam",
+        "beypazarı",
+        "çubuk",
+        "kızılay",
+        "tunalı",
+        "bahçelievler",
+        "ulus",
+        "batıkent",
+        "ümitköy",
+        "çayyolu",
+        "eryaman",
+        "kadıköy",
+        "beşiktaş",
+        "şişli",
+        "beyoğlu",
+        "üsküdar",
+        "bakırköy",
+        "ataşehir",
+        "maltepe",
+        "pendik",
+        "tuzla",
+        "ümraniye",
+        "beykoz",
+        "sarıyer",
+        "kağıthane",
+        "eyüpsultan",
+        "eyüp",
+        "zeytinburnu",
+        "güngören",
+        "bağcılar",
+        "esenler",
+        "esenyurt",
+        "beylikdüzü",
+        "avcılar",
+        "küçükçekmece",
+        "büyükçekmece",
+        "başakşehir",
+        "arnavutköy",
+        "sultangazi",
+        "gaziosmanpaşa",
+        "bayrampaşa",
+        "çekmeköy",
+        "sancaktepe",
+        "sultanbeyli",
+        "şile",
+        "çatalca",
+        "silivri",
+        "adalar",
+        "taksim",
+        "levent",
+        "maslak",
+        "mecidiyeköy",
+        "nişantaşı",
+        "bebek",
+        "ortaköy",
+        "bostancı",
+        "suadiye",
+        "caddebostan",
+        "karaköy",
+        "eminönü",
+        "sirkeci",
+        "florya",
+        "yeşilköy",
+        "ataköy",
+        "bornova",
+        "karşıyaka",
+        "buca",
+        "bayraklı",
+        "çiğli",
+        "gaziemir",
+        "balçova",
+        "narlıdere",
+        "güzelbahçe",
+        "urla",
+        "çeşme",
+        "alaçatı",
+        "foça",
+        "menemen",
+        "aliağa",
+        "bergama",
+        "torbalı",
+        "ödemiş",
+        "tire",
+        "seferihisar",
+        "selçuk",
+        "alsancak",
+        "bostanlı",
+        "kaymaklı",
+        "ürgüp",
+        "göreme",
+        "avanos",
+        "uçhisar",
+        "kapadokya",
+        "bodrum",
+        "marmaris",
+        "fethiye",
+        "alanya",
+        "manavgat",
+        "kaş",
+        "kalkan",
+        "kemer",
+        "kuşadası",
+        "didim",
+        "ayvalık",
+        "mudanya",
+        "gemlik",
+        "inegöl",
+        "gebze",
+        "darıca",
+        "körfez",
+        "çorlu",
+        "çerkezköy",
+        "iskenderun",
+        "antakya",
+        "tarsus",
+        "serik",
+        "muratpaşa",
+        "konyaaltı",
+        "kepez",
+        "nilüfer",
+        "osmangazi",
+        "yıldırım",
+        "tepebaşı",
+        "odunpazarı",
+        "selçuklu",
+        "meram",
+        "karatay",
+        "seyhan",
+        "çukurova",
+        "yüreğir",
+        "şahinbey",
+        "şehitkamil",
+        "ilkadım",
+        "atakum",
+        "ortahisar",
+        "pamukkale",
+        "merkezefendi",
+        "efeler",
+        "battalgazi",
+        "yeşilyurt",
+        "ipekyolu",
+        "kayapınar",
+        "bağlar",
+        "palandöken",
+        "yakutiye",
+        "haliliye",
+        "karaköprü",
+        "talas",
+        "melikgazi",
+        "kocasinan",
+        "yunusemre",
+        "şehzadeler",
+        "akhisar",
+        "turgutlu",
+        "salihli",
+        "bandırma",
+        "edremit",
+        "lüleburgaz",
+        "türkiye",
+        "karadeniz",
+        "ege",
+        "akdeniz",
+        "marmara",
+        "trakya",
+    }
+)
+_TURKIYE_TOPONYM_FOLD_LEMMAS: frozenset[str] = frozenset(
+    _ascii_fold(t) for t in _TURKIYE_TOPONYM_LEMMAS
+)
+
+_COMPOUND_CONCEPT_MODIFIER_LEMMAS: frozenset[str] = frozenset(
+    {
+        "çocuk",
+        "gençlik",
+        "halk",
+        "kadın",
+        "kadınlar",
+        "erkek",
+        "kız",
+        "aile",
+        "yaşlı",
+        "engelli",
+        "öğrenci",
+        "öğretmen",
+        "esnaf",
+        "sanatkarlar",
+        "şoförler",
+        "üretim",
+        "yetiştirme",
+        "araştırma",
+        "uygulama",
+        "eğitim",
+        "öğretim",
+        "kültür",
+        "sanat",
+        "kongre",
+        "sosyal",
+        "yardımlaşma",
+        "dayanışma",
+        "koruma",
+        "yaşatma",
+        "kalkınma",
+        "tanıtma",
+        "çevre",
+        "doğa",
+        "bilim",
+        "teknoloji",
+        "sağlık",
+        "hastalık",
+        "hastalıkları",
+        "doğum",
+        "ağız",
+        "diş",
+        "göz",
+        "kalp",
+        "göğüs",
+        "fizik",
+        "tedavi",
+        "rehabilitasyon",
+        "ruh",
+        "sinir",
+        "onkoloji",
+        "ortopedi",
+        "diyaliz",
+        "acil",
+        "tıp",
+        "ilköğretim",
+        "ortaöğretim",
+        "yükseköğretim",
+        "meslek",
+        "mesleki",
+        "teknik",
+        "endüstri",
+        "fen",
+        "bilimler",
+        "güzel",
+        "sanatlar",
+        "imam",
+        "hatip",
+        "otelcilik",
+        "denizcilik",
+        "havacılık",
+        "hukuk",
+        "iktisat",
+        "işletme",
+        "ilahiyat",
+        "ziraat",
+        "edebiyat",
+        "iletişim",
+        "eczacılık",
+        "hemşirelik",
+        "devlet",
+        "özel",
+        "milli",
+        "aracılık",
+        "danışmanlık",
+        "denetim",
+        "güvenlik",
+        "temizlik",
+        "organizasyon",
+        "taşımacılık",
+        "nakliye",
+        "bakım",
+        "onarım",
+        "yedek",
+        "parça",
+        "oto",
+        "soğuk",
+        "hava",
+        "entegre",
+        "ürünleri",
+        "gıda",
+        "tavuk",
+        "tavukçuluk",
+        "hayvancılık",
+        "tarım",
+        "çay",
+        "şeker",
+        "un",
+        "yem",
+        "kağıt",
+        "kâğıt",
+        "çimento",
+        "cam",
+        "seramik",
+        "metal",
+        "çelik",
+        "demir",
+        "plastik",
+        "ambalaj",
+        "kimya",
+        "kereste",
+        "iplik",
+        "dokuma",
+        "halı",
+        "futbol",
+        "basketbol",
+        "voleybol",
+        "tenis",
+        "yüzme",
+        "pilates",
+        "yoga",
+        "spor",
+        "botanik",
+        "millet",
+        "mesire",
+        "piknik",
+        "düğün",
+        "konferans",
+        "balo",
+        "kahve",
+        "kır",
+    }
+)
+_COMPOUND_CONCEPT_MODIFIER_FOLD_LEMMAS: frozenset[str] = frozenset(
+    _ascii_fold(m) for m in _COMPOUND_CONCEPT_MODIFIER_LEMMAS
+)
+
+_MODIFIER_SEMANTIC_ROLES: dict[str, str] = {
+    "çay": "içecek/ikram servisi",
+    "kahve": "kahve/içecek servisi",
+    "hamsi": "deniz ürünü/yiyecek",
+    "balık": "deniz ürünleri/mutfak",
+    "midye": "deniz ürünü/yiyecek",
+    "kebap": "ızgara/et mutfağı",
+    "döner": "döner/et mutfağı",
+    "köfte": "ızgara/et mutfağı",
+    "pide": "taş fırın/hamur işi",
+    "lahmacun": "taş fırın/hamur işi",
+    "börek": "fırın/hamur işi",
+    "tatlı": "tatlı/pastane servisi",
+    "baklava": "tatlı/pastane servisi",
+    "künefe": "tatlı/pastane servisi",
+    "dondurma": "soğuk tatlı/servis",
+    "halı": "zemin/saha türü (ev eşyası anlamı elendi)",
+    "futbol": "spor branşı",
+    "basketbol": "spor branşı",
+    "voleybol": "spor branşı",
+    "tenis": "spor branşı",
+    "yüzme": "su sporu branşı",
+    "pilates": "egzersiz/spor branşı",
+    "yoga": "egzersiz/spor branşı",
+    "spor": "spor/egzersiz alanı",
+    "çocuk": "hedef kitle/yaş grubu",
+    "gençlik": "hedef kitle/yaş grubu",
+    "halk": "kamusal hizmet/kitle",
+    "tavuk": "kümes hayvancılığı",
+    "sigorta": "finans/güvence alanı",
+    "anadolu": "öğretim programı türü",
+    "eğitim": "eğitim/öğretim faaliyeti",
+    "araştırma": "araştırma/bilim faaliyeti",
+    "üretim": "üretim/imalat faaliyeti",
+    "botanik": "bitki/doğa teması",
+    "millet": "kamusal park/rekreasyon türü",
+    "mesire": "açık hava/piknik alanı",
+    "piknik": "açık hava/piknik alanı",
+    "düğün": "davet/kutlama etkinliği",
+    "konferans": "toplantı/kongre etkinliği",
+}
+
+_HEAD_SEMANTIC_ROLES: dict[str, str] = {
+    "bahçe": "açık servis/dinlenme mekânı",
+    "saha": "spor/oyun alanı",
+    "kort": "raket sporları alanı",
+    "pist": "yarış/egzersiz parkuru",
+    "lokanta": "yemek/servis mekânı",
+    "restoran": "yemek/servis mekânı",
+    "kafe": "içecek/oturma mekânı",
+    "pastane": "unlu mamul/tatlı mekânı",
+    "fırın": "unlu mamul/üretim mekânı",
+    "müze": "kültürel sergileme mekânı",
+    "vakıf": "sivil toplum/yardım kurumu",
+    "dernek": "sivil toplum/örgütlenme kurumu",
+    "fabrika": "sanayi üretim tesisi",
+    "imalathane": "üretim/imalat atölyesi",
+    "atölye": "üretim/uygulama atölyesi",
+    "çiftlik": "tarımsal/hayvansal üretim tesisi",
+    "kolej": "özel eğitim kurumu",
+    "lise": "ortaöğretim kurumu",
+    "okul": "eğitim kurumu",
+    "hastane": "sağlık/tedavi kurumu",
+    "klinik": "sağlık/muayene kurumu",
+    "otel": "konaklama tesisi",
+    "hotel": "konaklama tesisi",
+    "salon": "kapalı etkinlik/hizmet salonu",
+    "merkez": "faaliyet/hizmet merkezi",
+    "tesis": "hizmet/üretim tesisi",
+    "stüdyo": "çalışma/egzersiz stüdyosu",
+    "ocak": "servis/pişirim mekânı",
+    "sofra": "yemek/ziyafet mekânı",
+    "mutfak": "yemek hazırlık/servis mekânı",
+    "ev": "özelleşmiş hizmet/kültür mekânı",
+}
+
+
+def describe_compositional_semantics(
+    modifier_lemmas: Sequence[str],
+    head_lemma: str,
+    *,
+    has_possessive_3sg: bool = False,
+    has_agentive: bool = False,
+) -> str:
+    """Build a human-readable compositional Turkish morpho-syntactic explanation."""
+
+    norm_head = normalize_label(head_lemma)
+    if has_agentive:
+        mod_role = _MODIFIER_SEMANTIC_ROLES.get(norm_head, "uzmanlık konusu")
+        return (
+            f"Uzmanlık türetimi: kök '{norm_head}' ({mod_role}) + '-ci/-cı' "
+            f"(uzmanlık/servis mekânı yapım eki)"
+        )
+    if modifier_lemmas:
+        mod_key = normalize_label(modifier_lemmas[-1])
+        full_mod = " ".join(normalize_label(m) for m in modifier_lemmas)
+        mod_role = _MODIFIER_SEMANTIC_ROLES.get(mod_key, "tür/konu tamlayanı")
+        head_role = _HEAD_SEMANTIC_ROLES.get(norm_head, "mekân/hizmet başı")
+        grammar = (
+            "Belirtisiz isim tamlaması"
+            if has_possessive_3sg
+            else "Kalıplaşmış bileşik mekân tamlaması"
+        )
+        return (
+            f"{grammar}: '{full_mod}' ({mod_role}) + '{norm_head}' ({head_role})"
+        )
+    head_role = _HEAD_SEMANTIC_ROLES.get(norm_head, "somut mekân başı")
+    return f"Somut mekân başı '{norm_head}' ({head_role})"
+
+
+def _token_lemma_or_norm(norm_tok: str, sel: ScoredWordHypothesis | None) -> str:
+    return sel.root_entry.lemma if sel is not None else norm_tok
+
+
+def _is_toponym_token(norm_tok: str, sel: ScoredWordHypothesis | None) -> bool:
+    if sel is not None:
+        if sel.effective_head_role in {
+            "CONCRETE_HEAD",
+            "CONTAINER_HEAD",
+            "ADDRESS_HEAD",
+            "LEGAL_SHELL",
+        }:
+            return False
+        if (
+            sel.sense is not None
+            and sel.sense.concept_id is not None
+            and not sel.sense.sense_id.startswith("PROPER")
+        ):
+            return False
+    folded = _ascii_fold(norm_tok)
+    if norm_tok in _TURKIYE_TOPONYM_LEMMAS or folded in _TURKIYE_TOPONYM_FOLD_LEMMAS:
+        return True
+    if sel is not None and not sel.segmentation.suffixes:
+        lemma = sel.root_entry.lemma
+        return (
+            lemma in _TURKIYE_TOPONYM_LEMMAS
+            or _ascii_fold(lemma) in _TURKIYE_TOPONYM_FOLD_LEMMAS
+        )
+    return False
+
+
+def _is_structural_head_token(norm_tok: str, sel: ScoredWordHypothesis | None) -> bool:
+    if sel is None or _is_toponym_token(norm_tok, sel):
+        return False
+    return sel.effective_head_role in {"CONCRETE_HEAD", "CONTAINER_HEAD", "ADDRESS_HEAD"}
+
+
+def _has_possessive_common_noun(norm_tok: str, sel: ScoredWordHypothesis | None) -> bool:
+    """Return True if a non-toponym noun carries 3sg possessive '-(s)I' (Turkish tamlanan)."""
+    return (
+        sel is not None
+        and sel.has_possessive_3sg
+        and sel.root_entry.pos == "NOUN"
+        and not _is_toponym_token(norm_tok, sel)
+    )
+
+
+def _is_venue_or_concept_head(norm_tok: str, sel: ScoredWordHypothesis | None) -> bool:
+    if _is_structural_head_token(norm_tok, sel):
+        return True
+    if sel is None or _is_toponym_token(norm_tok, sel):
+        return False
+    return bool(
+        sel.sense is not None
+        and sel.sense.concept_id is not None
+        and not sel.sense.sense_id.startswith("PROPER")
+    )
 
 
 class CompoundNPAndContextResolver:
@@ -1886,6 +2631,603 @@ class CompoundNPAndContextResolver:
 
         return updated
 
+    @staticmethod
+    def _is_compound_modifier_token(
+        norm_tok: str,
+        sel: ScoredWordHypothesis | None,
+    ) -> bool:
+        lemma = _token_lemma_or_norm(norm_tok, sel)
+        return (
+            norm_tok in _COMPOUND_CONCEPT_MODIFIER_LEMMAS
+            or _ascii_fold(norm_tok) in _COMPOUND_CONCEPT_MODIFIER_FOLD_LEMMAS
+            or lemma in _COMPOUND_CONCEPT_MODIFIER_LEMMAS
+            or _ascii_fold(lemma) in _COMPOUND_CONCEPT_MODIFIER_FOLD_LEMMAS
+        )
+
+    def _identify_honorific_and_person_indices(
+        self,
+        c_start: int,
+        eff_idx: int,
+        c_end: int,
+        norm_tokens: Sequence[str],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+        *,
+        include_head_as_person: bool = False,
+    ) -> tuple[set[int], set[int]]:
+        """Detect pre-head honorific titles and the 1-2 person tokens they govern."""
+
+        end_limit = c_end if include_head_as_person else eff_idx
+        title_indices: set[int] = set()
+        person_indices: set[int] = set()
+
+        def _is_title_at(pos: int) -> bool:
+            if pos >= end_limit:
+                return False
+            nt = norm_tokens[pos]
+            ft = _ascii_fold(nt)
+            if nt in _UNCONDITIONAL_SHORT_TITLES or ft in _UNCONDITIONAL_SHORT_TITLES:
+                # In fallback without a venue head, still require at least one following token
+                return pos < end_limit - 1 if include_head_as_person else pos < eff_idx
+            if nt in _CONTEXTUAL_TITLES or ft in _CONTEXTUAL_TITLES:
+                nxt = pos + 1
+                if nxt >= end_limit:
+                    return False
+                nxt_nt = norm_tokens[nxt]
+                nxt_ft = _ascii_fold(nxt_nt)
+                nxt_sel = selected_per_token[nxt]
+                if nxt_nt in _HONORIFIC_TITLE_LEMMAS or nxt_ft in _HONORIFIC_TITLE_LEMMAS:
+                    return True
+                if _is_toponym_token(nxt_nt, nxt_sel) or _is_venue_or_concept_head(
+                    nxt_nt, nxt_sel
+                ):
+                    return False
+                if self._is_compound_modifier_token(nxt_nt, nxt_sel) and nxt == end_limit - 1:
+                    return False
+                return True
+            return False
+
+        i = c_start
+        while i < end_limit:
+            if not _is_title_at(i):
+                i += 1
+                continue
+            t_start = i
+            t_end = i + 1
+            while t_end < end_limit and _is_title_at(t_end):
+                t_end += 1
+            for k in range(t_start, t_end):
+                title_indices.add(k)
+
+            claimed = 0
+            k = t_end
+            while k < end_limit and claimed < 2:
+                nt = norm_tokens[k]
+                ft = _ascii_fold(nt)
+                sel_k = selected_per_token[k]
+                if nt in _HONORIFIC_TITLE_LEMMAS or ft in _HONORIFIC_TITLE_LEMMAS:
+                    break
+                if _is_toponym_token(nt, sel_k) or _is_structural_head_token(nt, sel_k):
+                    break
+                has_domain_concept = (
+                    sel_k is not None
+                    and sel_k.sense is not None
+                    and sel_k.sense.concept_id is not None
+                    and not sel_k.sense.sense_id.startswith("PROPER")
+                )
+                if has_domain_concept and claimed >= 1:
+                    break
+                if self._is_compound_modifier_token(nt, sel_k) and (
+                    claimed >= 1 or k == end_limit - 1
+                ):
+                    break
+                person_indices.add(k)
+                claimed += 1
+                k += 1
+
+            i = max(t_end, k)
+
+        return title_indices, person_indices
+
+    def _identify_compound_concept_indices(
+        self,
+        c_start: int,
+        eff_idx: int,
+        norm_tokens: Sequence[str],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+        excluded_indices: set[int],
+    ) -> set[int]:
+        """Find contiguous institutional/type modifiers immediately left of a venue head."""
+
+        compound_indices: set[int] = set()
+        head_lemma = (
+            _token_lemma_or_norm(norm_tokens[eff_idx], selected_per_token[eff_idx])
+            if eff_idx >= c_start
+            else ""
+        )
+        k = eff_idx - 1
+        while k >= c_start:
+            if k in excluded_indices:
+                break
+            nt = norm_tokens[k]
+            sel_k = selected_per_token[k]
+            if _is_toponym_token(nt, sel_k):
+                break
+            mod_lemma = _token_lemma_or_norm(nt, sel_k)
+            is_lexicon_compound = (
+                k == eff_idx - 1
+                and self.lexicon.get_compound_sense(mod_lemma, head_lemma) is not None
+            )
+            if (
+                not is_lexicon_compound
+                and sel_k is not None
+                and sel_k.sense is not None
+                and sel_k.sense.concept_id is not None
+            ):
+                break
+            if self._is_compound_modifier_token(nt, sel_k) or is_lexicon_compound:
+                compound_indices.add(k)
+                k -= 1
+            else:
+                break
+        return compound_indices
+
+    def _assign_generic_pre_head_role(
+        self,
+        idx: int,
+        *,
+        raw_tokens: Sequence[str],
+        norm_tokens: Sequence[str],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+        title_indices: set[int],
+        person_indices: set[int],
+        compound_indices: set[int],
+        eff_idx: int,
+        token_roles: list[PhraseRole],
+        token_mults: list[float],
+        token_reasons: list[str],
+    ) -> None:
+        if idx in title_indices:
+            token_roles[idx] = "HONORIFIC_TITLE"
+            token_mults[idx] = 0.0
+            token_reasons[idx] = f"Kişi özel adı önündeki ünvan '{raw_tokens[idx]}'"
+        elif idx in person_indices:
+            token_roles[idx] = "PROPER_MODIFIER"
+            token_mults[idx] = 0.25
+            token_reasons[idx] = f"Ünvanlı kişi/özel ad bileşeni '{raw_tokens[idx]}'"
+        elif _is_toponym_token(norm_tokens[idx], selected_per_token[idx]):
+            token_roles[idx] = "LOCATION_QUALIFIER"
+            token_mults[idx] = 0.25
+            token_reasons[idx] = f"Coğrafi yer/konum belirteci '{raw_tokens[idx]}'"
+        elif idx in compound_indices:
+            token_roles[idx] = "COMPOUND_CONCEPT_MODIFIER"
+            token_mults[idx] = 1.0
+            token_reasons[idx] = (
+                f"Bileşik kavram başı ('{raw_tokens[eff_idx]}') tür tamlayanı"
+            )
+        else:
+            sel_i = selected_per_token[idx]
+            is_poly_proper = (
+                sel_i is not None
+                and sel_i.sense is not None
+                and sel_i.sense.sense_id.startswith("PROPER")
+            )
+            token_roles[idx] = "PROPER_MODIFIER"
+            token_mults[idx] = 0.25 if is_poly_proper else 1.0
+            token_reasons[idx] = (
+                f"Somut baş '{raw_tokens[eff_idx]}' önünde özel ad rolünde"
+                if is_poly_proper
+                else "Özel ad / marka tamlayanı"
+            )
+
+    @staticmethod
+    def _build_constituents(
+        *,
+        raw_tokens: Sequence[str],
+        norm_tokens: Sequence[str],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+        token_roles: Sequence[PhraseRole],
+        token_mults: Sequence[float],
+        token_reasons: Sequence[str],
+        clause_spans: Sequence[tuple[int, int]],
+        titled_person_indices: set[int],
+        clause_concept_head_indices: set[int],
+    ) -> tuple[PhraseConstituent, ...]:
+        """Group clause tokens into syntactic constituents (acronyms, titled persons, compound heads)."""
+
+        def _tok_decomp(pos: int, *, preserve_surface: bool = False) -> str:
+            sel = selected_per_token[pos]
+            if not preserve_surface and sel is not None:
+                return sel.segmentation.format_chain()
+            return raw_tokens[pos]
+
+        def _is_acronym_end(pos: int, limit: int) -> int:
+            """Return exclusive end index if pos starts a >=2 single-letter acronym run."""
+            if not (len(raw_tokens[pos]) == 1 and raw_tokens[pos].isalpha()):
+                return pos
+            base_role = token_roles[pos]
+            j = pos + 1
+            while j < limit and len(raw_tokens[j]) == 1 and raw_tokens[j].isalpha():
+                if (
+                    token_roles[j] == base_role
+                    or (
+                        base_role in {"PROPER_MODIFIER", "UNRESOLVED"}
+                        and token_roles[j] in {"PROPER_MODIFIER", "UNRESOLVED"}
+                    )
+                ):
+                    j += 1
+                else:
+                    break
+            return j if (j - pos) >= 2 else pos
+
+        def _span_typo(start: int, end: int) -> bool:
+            return any(
+                selected_per_token[k] is not None
+                and selected_per_token[k].segmentation.is_typo_corrected  # type: ignore[union-attr]
+                for k in range(start, end)
+            )
+
+        constituents: list[PhraseConstituent] = []
+        covered_cursor = 0
+
+        for c_start, c_end in clause_spans:
+            # Preserve any skipped inter-clause connector tokens (e.g. "ve")
+            while covered_cursor < c_start:
+                constituents.append(
+                    PhraseConstituent(
+                        start_token_index=covered_cursor,
+                        end_token_index=covered_cursor + 1,
+                        raw_text=raw_tokens[covered_cursor],
+                        decomposition=raw_tokens[covered_cursor],
+                        constituent_role="PROPER_ENTITY",
+                        role_weight_multiplier=1.0,
+                        is_typo_corrected=False,
+                        explanation="Bağlaç / sözdizimsel ayraç",
+                    )
+                )
+                covered_cursor += 1
+
+            i = c_start
+            while i < c_end:
+                role = token_roles[i]
+
+                # 1. Multi-letter acronym / dotted legal shell ("E.M.L.", "A.Ş.", "T.A.Ş.")
+                acr_end = _is_acronym_end(i, c_end)
+                if acr_end > i:
+                    dotted = ".".join(raw_tokens[k].upper() for k in range(i, acr_end)) + "."
+                    c_role: ConstituentRole = (
+                        "PEELED_LEGAL_SHELL"
+                        if role == "PEELED_LEGAL_SHELL"
+                        else "PROPER_ACRONYM"
+                    )
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=acr_end,
+                            raw_text=dotted,
+                            decomposition=dotted,
+                            constituent_role=c_role,
+                            role_weight_multiplier=round(token_mults[i], 3),
+                            is_typo_corrected=_span_typo(i, acr_end),
+                            explanation=(
+                                "Kısaltılmış hukuki kabuk"
+                                if c_role == "PEELED_LEGAL_SHELL"
+                                else f"Kısaltma özel ad öbeği ({dotted})"
+                            ),
+                        )
+                    )
+                    i = acr_end
+                    continue
+
+                # 2. Honorific title + governed person name ("Dr Behcet uz")
+                if role == "HONORIFIC_TITLE":
+                    t_end = i + 1
+                    while t_end < c_end and token_roles[t_end] == "HONORIFIC_TITLE":
+                        t_end += 1
+                    p_start = t_end
+                    p_end = p_start
+                    while p_end < c_end and p_end in titled_person_indices:
+                        p_end += 1
+                    title_text = " ".join(raw_tokens[i:t_end])
+                    if p_end > p_start:
+                        person_text = " ".join(raw_tokens[p_start:p_end])
+                        constituents.append(
+                            PhraseConstituent(
+                                start_token_index=i,
+                                end_token_index=p_end,
+                                raw_text=f"{title_text} {person_text}",
+                                decomposition=f"{title_text} [Ünvan] · {person_text}",
+                                constituent_role="TITLED_PERSON",
+                                role_weight_multiplier=round(token_mults[p_start], 3),
+                                is_typo_corrected=_span_typo(i, p_end),
+                                explanation=(
+                                    f"Ünvanlı kişi adı: '{title_text}' + '{person_text}'"
+                                ),
+                            )
+                        )
+                    else:
+                        constituents.append(
+                            PhraseConstituent(
+                                start_token_index=i,
+                                end_token_index=t_end,
+                                raw_text=title_text,
+                                decomposition=f"{title_text} [Ünvan]",
+                                constituent_role="TITLED_PERSON",
+                                role_weight_multiplier=0.0,
+                                is_typo_corrected=_span_typo(i, t_end),
+                                explanation=token_reasons[i],
+                            )
+                        )
+                    i = p_end
+                    continue
+
+                # 3. Compound concept modifier(s) (or same-branch modifier on possessive concrete head) + head
+                if role == "COMPOUND_CONCEPT_MODIFIER" or (
+                    role == "GOVERNING_DOMAIN_MODIFIER"
+                    and i + 1 < c_end
+                    and token_roles[i + 1]
+                    in {
+                        "COMPOUND_CONCEPT_MODIFIER",
+                        "GOVERNING_DOMAIN_MODIFIER",
+                        "PRIMARY_CONCRETE_HEAD",
+                    }
+                ):
+                    j = i + 1
+                    while j < c_end and token_roles[j] in {
+                        "COMPOUND_CONCEPT_MODIFIER",
+                        "GOVERNING_DOMAIN_MODIFIER",
+                    }:
+                        if j in clause_concept_head_indices:
+                            break
+                        j += 1
+                    should_merge_head = j < c_end and (
+                        (
+                            role == "COMPOUND_CONCEPT_MODIFIER"
+                            and (
+                                token_roles[j]
+                                in {"PRIMARY_CONCRETE_HEAD", "TRANSPARENT_CONTAINER_HEAD"}
+                                or j in clause_concept_head_indices
+                            )
+                        )
+                        or (
+                            role == "GOVERNING_DOMAIN_MODIFIER"
+                            and token_roles[j] == "PRIMARY_CONCRETE_HEAD"
+                            and j in clause_concept_head_indices
+                            and selected_per_token[j] is not None
+                            and selected_per_token[j].has_possessive_3sg  # type: ignore[union-attr]
+                        )
+                    )
+                    if should_merge_head:
+                        span_end = j + 1
+                        decomp_parts = [_tok_decomp(k) for k in range(i, span_end)]
+                        raw_span = " ".join(raw_tokens[i:span_end])
+                        mod_lemmas = [
+                            _token_lemma_or_norm(norm_tokens[k], selected_per_token[k])
+                            for k in range(i, j)
+                        ]
+                        head_sel = selected_per_token[j]
+                        head_lemma = _token_lemma_or_norm(norm_tokens[j], head_sel)
+                        comp_desc = describe_compositional_semantics(
+                            mod_lemmas,
+                            head_lemma,
+                            has_possessive_3sg=bool(
+                                head_sel is not None and head_sel.has_possessive_3sg
+                            ),
+                            has_agentive=bool(
+                                head_sel is not None and head_sel.has_agentive
+                            ),
+                        )
+                        constituents.append(
+                            PhraseConstituent(
+                                start_token_index=i,
+                                end_token_index=span_end,
+                                raw_text=raw_span,
+                                decomposition=" + ".join(decomp_parts),
+                                constituent_role="COMPOUND_CONCEPT_HEAD",
+                                role_weight_multiplier=round(token_mults[j], 3),
+                                is_typo_corrected=_span_typo(i, span_end),
+                                explanation=comp_desc,
+                            )
+                        )
+                        i = span_end
+                        continue
+                    if role == "COMPOUND_CONCEPT_MODIFIER":
+                        constituents.append(
+                            PhraseConstituent(
+                                start_token_index=i,
+                                end_token_index=j,
+                                raw_text=" ".join(raw_tokens[i:j]),
+                                decomposition=" + ".join(_tok_decomp(k) for k in range(i, j)),
+                                constituent_role="GOVERNING_DOMAIN_MODIFIER",
+                                role_weight_multiplier=round(token_mults[i], 3),
+                                is_typo_corrected=_span_typo(i, j),
+                                explanation=token_reasons[i],
+                            )
+                        )
+                        i = j
+                        continue
+
+                # 4. Head tokens
+                if role == "PRIMARY_CONCRETE_HEAD" or (
+                    role == "GOVERNING_DOMAIN_MODIFIER" and i in clause_concept_head_indices
+                ):
+                    head_sel = selected_per_token[i]
+                    head_expl = token_reasons[i]
+                    if head_sel is not None and head_sel.has_agentive:
+                        head_expl = describe_compositional_semantics(
+                            (),
+                            head_sel.root_entry.lemma,
+                            has_possessive_3sg=head_sel.has_possessive_3sg,
+                            has_agentive=True,
+                        )
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=i + 1,
+                            raw_text=raw_tokens[i],
+                            decomposition=_tok_decomp(i),
+                            constituent_role="CONCEPT_HEAD",
+                            role_weight_multiplier=round(token_mults[i], 3),
+                            is_typo_corrected=_span_typo(i, i + 1),
+                            explanation=head_expl,
+                        )
+                    )
+                    i += 1
+                    continue
+
+                if role == "TRANSPARENT_CONTAINER_HEAD":
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=i + 1,
+                            raw_text=raw_tokens[i],
+                            decomposition=_tok_decomp(i),
+                            constituent_role="TRANSPARENT_CONTAINER_HEAD",
+                            role_weight_multiplier=round(token_mults[i], 3),
+                            is_typo_corrected=_span_typo(i, i + 1),
+                            explanation=token_reasons[i],
+                        )
+                    )
+                    i += 1
+                    continue
+
+                if role == "ADDRESS_HEAD":
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=i + 1,
+                            raw_text=raw_tokens[i],
+                            decomposition=_tok_decomp(i),
+                            constituent_role="ADDRESS_HEAD",
+                            role_weight_multiplier=round(token_mults[i], 3),
+                            is_typo_corrected=_span_typo(i, i + 1),
+                            explanation=token_reasons[i],
+                        )
+                    )
+                    i += 1
+                    continue
+
+                if role == "GOVERNING_DOMAIN_MODIFIER":
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=i + 1,
+                            raw_text=raw_tokens[i],
+                            decomposition=_tok_decomp(i),
+                            constituent_role="GOVERNING_DOMAIN_MODIFIER",
+                            role_weight_multiplier=round(token_mults[i], 3),
+                            is_typo_corrected=_span_typo(i, i + 1),
+                            explanation=token_reasons[i],
+                        )
+                    )
+                    i += 1
+                    continue
+
+                # 5. Contiguous modifier / qualifier / shell / unresolved runs
+                j = i + 1
+                while j < c_end and token_roles[j] == role:
+                    if _is_acronym_end(j, c_end) > j:
+                        break
+                    if role == "PROPER_MODIFIER" and (j in titled_person_indices):
+                        break
+                    j += 1
+
+                span_raw = " ".join(raw_tokens[i:j])
+                if role == "LOCATION_QUALIFIER":
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=j,
+                            raw_text=span_raw,
+                            decomposition=span_raw,
+                            constituent_role="LOCATION_QUALIFIER",
+                            role_weight_multiplier=round(min(token_mults[i:j]), 3),
+                            is_typo_corrected=_span_typo(i, j),
+                            explanation=f"Coğrafi yer/bölge belirteci: '{span_raw}'",
+                        )
+                    )
+                elif role == "PROPER_MODIFIER":
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=j,
+                            raw_text=span_raw,
+                            decomposition=span_raw,
+                            constituent_role="PROPER_ENTITY",
+                            role_weight_multiplier=round(min(token_mults[i:j]), 3),
+                            is_typo_corrected=_span_typo(i, j),
+                            explanation=token_reasons[i],
+                        )
+                    )
+                elif role == "SUPPRESSED_POSSESSOR_MODIFIER":
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=j,
+                            raw_text=span_raw,
+                            decomposition=" + ".join(_tok_decomp(k) for k in range(i, j)),
+                            constituent_role="SUPPRESSED_POSSESSOR_MODIFIER",
+                            role_weight_multiplier=round(min(token_mults[i:j]), 3),
+                            is_typo_corrected=_span_typo(i, j),
+                            explanation=token_reasons[j - 1],
+                        )
+                    )
+                elif role == "PEELED_LEGAL_SHELL":
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=j,
+                            raw_text=span_raw,
+                            decomposition=span_raw,
+                            constituent_role="PEELED_LEGAL_SHELL",
+                            role_weight_multiplier=0.0,
+                            is_typo_corrected=_span_typo(i, j),
+                            explanation=token_reasons[i],
+                        )
+                    )
+                else:
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=j,
+                            raw_text=span_raw,
+                            decomposition=span_raw,
+                            constituent_role="UNRESOLVED",
+                            role_weight_multiplier=1.0,
+                            is_typo_corrected=_span_typo(i, j),
+                            explanation=token_reasons[i],
+                        )
+                    )
+                i = j
+
+            covered_cursor = max(covered_cursor, c_end)
+
+        return tuple(constituents)
+
+    def _is_compatible_same_branch_modifier(
+        self,
+        left_cid: str,
+        head_cid: str | None,
+        left_head_role: HeadRole | None,
+    ) -> bool:
+        """Return True only when a pre-head concept specializes the concrete head rather than competing."""
+        if head_cid is None:
+            return False
+        if (
+            left_cid == head_cid
+            or head_cid in self.ontology_ancestors_by_id.get(left_cid, ())
+            or left_cid in self.ontology_ancestors_by_id.get(head_cid, ())
+        ):
+            return True
+        if left_head_role == "CONCRETE_HEAD":
+            return False
+        left_root = self.ontology_root_by_id.get(left_cid)
+        head_root = self.ontology_root_by_id.get(head_cid)
+        if head_root is None or left_root != head_root:
+            return False
+        if head_root == "services":
+            return left_cid.split(".")[:2] == head_cid.split(".")[:2]
+        return True
+
     def analyze_phrase(self, text: str) -> PhraseAnalysisResult:
         """Analyze a full POI name or short phrase across Layers 1 -> 4 -> 3."""
 
@@ -1910,9 +3252,11 @@ class CompoundNPAndContextResolver:
         ]
 
         global_effective_head: int | None = None
+        all_titled_person_indices: set[int] = set()
+        clause_concept_head_indices: set[int] = set()
 
         for c_start, c_end in clause_spans:
-            # --- Step 1: Peel trailing legal shells & numeric address markers ---
+            # --- Step 1A: Peel trailing legal shells, numeric markers & A.Ş./T.A.Ş. ---
             eff_idx = c_end - 1
             while eff_idx >= c_start:
                 tok_norm = norm_tokens[eff_idx]
@@ -1929,11 +3273,114 @@ class CompoundNPAndContextResolver:
                         f"Sağ uçtaki hukuki/numaralı kabuk '{raw_tokens[eff_idx]}' soyuldu"
                     )
                     eff_idx -= 1
-                else:
-                    break
+                    continue
+                folded_tail3 = (
+                    tuple(_ascii_fold(norm_tokens[k]) for k in range(eff_idx - 2, eff_idx + 1))
+                    if eff_idx - 2 >= c_start
+                    else ()
+                )
+                folded_tail2 = (
+                    tuple(_ascii_fold(norm_tokens[k]) for k in range(eff_idx - 1, eff_idx + 1))
+                    if eff_idx - 1 >= c_start
+                    else ()
+                )
+                if folded_tail3 == ("t", "a", "s") and all(
+                    len(norm_tokens[k]) == 1 for k in range(eff_idx - 2, eff_idx + 1)
+                ):
+                    for k in range(eff_idx - 2, eff_idx + 1):
+                        token_roles[k] = "PEELED_LEGAL_SHELL"
+                        token_mults[k] = 0.0
+                        token_reasons[k] = "Sağ uçtaki 'T.A.Ş.' hukuki kabuğu soyuldu"
+                    eff_idx -= 3
+                    continue
+                if folded_tail2 == ("a", "s") and all(
+                    len(norm_tokens[k]) == 1 for k in range(eff_idx - 1, eff_idx + 1)
+                ):
+                    for k in range(eff_idx - 1, eff_idx + 1):
+                        token_roles[k] = "PEELED_LEGAL_SHELL"
+                        token_mults[k] = 0.0
+                        token_reasons[k] = "Sağ uçtaki 'A.Ş.' hukuki kabuğu soyuldu"
+                    eff_idx -= 2
+                    continue
+                break
 
             if eff_idx < c_start:
                 continue
+
+            # --- Step 0: Compositional 2-word compound template binding ---
+            for k in range(c_start + 1, eff_idx + 1):
+                sel_mod = selected_per_token[k - 1]
+                sel_head = selected_per_token[k]
+                mod_lemma = _token_lemma_or_norm(norm_tokens[k - 1], sel_mod)
+                head_lemma = _token_lemma_or_norm(norm_tokens[k], sel_head)
+                comp_sense = self.lexicon.get_compound_sense(mod_lemma, head_lemma)
+                if (
+                    comp_sense is not None
+                    and sel_head is not None
+                    and sel_head.effective_head_role not in {"ADDRESS_HEAD", "LEGAL_SHELL"}
+                ):
+                    new_role: HeadRole = sel_head.effective_head_role
+                    if new_role != "CONTAINER_HEAD" and (
+                        head_lemma in _EXPLICIT_CONCRETE_HEAD_LEMMAS or k == eff_idx
+                    ):
+                        new_role = "CONCRETE_HEAD"
+                    updated_sel = replace(
+                        sel_head,
+                        sense=comp_sense,
+                        effective_head_role=new_role,
+                    )
+                    selected_per_token[k] = updated_sel
+                    if hyps_per_token[k]:
+                        hyps_per_token[k] = [updated_sel, *hyps_per_token[k][1:]]
+                    else:
+                        hyps_per_token[k] = [updated_sel]
+
+            # --- Step 1B: Resolve effective head past trailing location / branch qualifiers ---
+            if not _is_venue_or_concept_head(
+                norm_tokens[eff_idx], selected_per_token[eff_idx]
+            ) and not _has_possessive_common_noun(
+                norm_tokens[eff_idx], selected_per_token[eff_idx]
+            ):
+                candidate_head_idx = next(
+                    (
+                        idx
+                        for idx in range(eff_idx - 1, c_start - 1, -1)
+                        if _is_structural_head_token(
+                            norm_tokens[idx], selected_per_token[idx]
+                        )
+                    ),
+                    None,
+                )
+                if candidate_head_idx is None:
+                    candidate_head_idx = next(
+                        (
+                            idx
+                            for idx in range(eff_idx - 1, c_start - 1, -1)
+                            if _is_venue_or_concept_head(
+                                norm_tokens[idx], selected_per_token[idx]
+                            )
+                        ),
+                        None,
+                    )
+                if candidate_head_idx is not None and not any(
+                    _has_possessive_common_noun(norm_tokens[j], selected_per_token[j])
+                    for j in range(candidate_head_idx + 1, eff_idx + 1)
+                ):
+                    for j in range(candidate_head_idx + 1, eff_idx + 1):
+                        if _is_toponym_token(norm_tokens[j], selected_per_token[j]):
+                            token_roles[j] = "LOCATION_QUALIFIER"
+                            token_mults[j] = 0.25
+                            token_reasons[j] = (
+                                f"Sağ uçtaki coğrafi yer/konum belirteci '{raw_tokens[j]}'"
+                            )
+                        else:
+                            token_roles[j] = "PROPER_MODIFIER"
+                            token_mults[j] = 0.25
+                            token_reasons[j] = (
+                                f"Baş sonrası özel ad / şube belirteci '{raw_tokens[j]}'"
+                            )
+                    eff_idx = candidate_head_idx
+
             global_effective_head = eff_idx
 
             # Run Step 4 contextual sense conditioning inside this clause
@@ -1982,8 +3429,33 @@ class CompoundNPAndContextResolver:
                     )
                 continue
 
+            has_clause_concept_head = _is_venue_or_concept_head(
+                norm_tokens[eff_idx], head_sel
+            )
+            title_indices, person_indices = self._identify_honorific_and_person_indices(
+                c_start,
+                eff_idx,
+                eff_idx + 1,
+                norm_tokens,
+                selected_per_token,
+                include_head_as_person=not has_clause_concept_head,
+            )
+            all_titled_person_indices.update(person_indices)
+            compound_indices = (
+                self._identify_compound_concept_indices(
+                    c_start,
+                    eff_idx,
+                    norm_tokens,
+                    selected_per_token,
+                    title_indices | person_indices,
+                )
+                if has_clause_concept_head
+                else set()
+            )
+
             # --- Step 3A: Concrete Venue Head ---
             if head_role == "CONCRETE_HEAD":
+                clause_concept_head_indices.add(eff_idx)
                 token_roles[eff_idx] = "PRIMARY_CONCRETE_HEAD"
                 token_mults[eff_idx] = 1.04 if (head_sel and head_sel.has_possessive_3sg) else 1.0
                 poss_note = " (iyelik/tamlanan eki teyitli)" if (head_sel and head_sel.has_possessive_3sg) else ""
@@ -1991,39 +3463,61 @@ class CompoundNPAndContextResolver:
                     f"Baskın somut mekân başı '{raw_tokens[eff_idx]}'{poss_note}"
                 )
                 for i in range(c_start, eff_idx):
+                    if (
+                        i in title_indices
+                        or i in person_indices
+                        or _is_toponym_token(norm_tokens[i], selected_per_token[i])
+                    ):
+                        self._assign_generic_pre_head_role(
+                            i,
+                            raw_tokens=raw_tokens,
+                            norm_tokens=norm_tokens,
+                            selected_per_token=selected_per_token,
+                            title_indices=title_indices,
+                            person_indices=person_indices,
+                            compound_indices=compound_indices,
+                            eff_idx=eff_idx,
+                            token_roles=token_roles,
+                            token_mults=token_mults,
+                            token_reasons=token_reasons,
+                        )
+                        continue
+
                     sel_i = selected_per_token[i]
-                    if sel_i is None:
-                        token_roles[i] = "PROPER_MODIFIER"
+                    if i == eff_idx - 1 and self.lexicon.get_compound_sense(
+                        _token_lemma_or_norm(norm_tokens[i], sel_i),
+                        _token_lemma_or_norm(norm_tokens[eff_idx], head_sel),
+                    ) is not None:
+                        token_roles[i] = "COMPOUND_CONCEPT_MODIFIER"
                         token_mults[i] = 1.0
-                        token_reasons[i] = "Özel ad / bilinmeyen tamlayan"
-                        continue
-
-                    if sel_i.sense is not None and sel_i.sense.sense_id.startswith("PROPER"):
-                        token_roles[i] = "PROPER_MODIFIER"
-                        token_mults[i] = 0.25
                         token_reasons[i] = (
-                            f"Somut baş '{raw_tokens[eff_idx]}' önünde özel ad rolünde"
+                            f"Bileşik kavram başı ('{raw_tokens[eff_idx]}') tür tamlayanı"
                         )
                         continue
 
-                    left_cid = sel_i.sense.concept_id if sel_i.sense else None
-                    if left_cid is None:
-                        token_roles[i] = "PROPER_MODIFIER"
-                        token_mults[i] = 1.0
-                        token_reasons[i] = "Bağlamsal niteleyici"
+                    left_cid = sel_i.sense.concept_id if (sel_i and sel_i.sense) else None
+                    if (
+                        sel_i is not None
+                        and sel_i.sense is not None
+                        and sel_i.sense.sense_id.startswith("PROPER")
+                    ) or left_cid is None:
+                        self._assign_generic_pre_head_role(
+                            i,
+                            raw_tokens=raw_tokens,
+                            norm_tokens=norm_tokens,
+                            selected_per_token=selected_per_token,
+                            title_indices=title_indices,
+                            person_indices=person_indices,
+                            compound_indices=compound_indices,
+                            eff_idx=eff_idx,
+                            token_roles=token_roles,
+                            token_mults=token_mults,
+                            token_reasons=token_reasons,
+                        )
                         continue
 
-                    left_root_id = self.ontology_root_by_id.get(left_cid)
-                    is_same_or_descendant = (
-                        head_cid is not None
-                        and (
-                            left_cid == head_cid
-                            or head_cid in self.ontology_ancestors_by_id.get(left_cid, ())
-                            or left_cid in self.ontology_ancestors_by_id.get(head_cid, ())
-                        )
-                    )
-                    if is_same_or_descendant or (
-                        head_root_id is not None and left_root_id == head_root_id
+                    if self._is_compatible_same_branch_modifier(
+                        left_cid, head_cid, sel_i.effective_head_role  # type: ignore[union-attr]
                     ):
                         token_roles[i] = "GOVERNING_DOMAIN_MODIFIER"
                         token_mults[i] = 1.0
@@ -2036,20 +3530,41 @@ class CompoundNPAndContextResolver:
                         token_reasons[i] = (
                             f"Farklı kökteki tamlayan; somut baş '{raw_tokens[eff_idx]}' önünde baskılandı (×0.30)"
                         )
+                # Bind immediate non-proper modifier onto a possessive suppressed possessor (e.g. "İş Bankası")
+                for i in range(c_start + 1, eff_idx):
+                    if (
+                        token_roles[i] == "SUPPRESSED_POSSESSOR_MODIFIER"
+                        and selected_per_token[i] is not None
+                        and selected_per_token[i].has_possessive_3sg  # type: ignore[union-attr]
+                        and token_roles[i - 1] == "PROPER_MODIFIER"
+                        and (i - 1) not in title_indices
+                        and (i - 1) not in person_indices
+                        and not (
+                            len(raw_tokens[i - 1]) == 1 and raw_tokens[i - 1].isalpha()
+                        )
+                    ):
+                        token_roles[i - 1] = "SUPPRESSED_POSSESSOR_MODIFIER"
+                        token_mults[i - 1] = 0.30
+                        token_reasons[i - 1] = token_reasons[i]
                 continue
 
             # --- Step 3B: Transparent Container Head ---
             if head_role == "CONTAINER_HEAD":
+                clause_concept_head_indices.add(eff_idx)
                 left_domain_indices = [
                     i
                     for i in range(c_start, eff_idx)
-                    if selected_per_token[i] is not None
+                    if i not in title_indices
+                    and i not in person_indices
+                    and not _is_toponym_token(norm_tokens[i], selected_per_token[i])
+                    and selected_per_token[i] is not None
                     and selected_per_token[i].sense is not None  # type: ignore[union-attr]
                     and selected_per_token[i].sense.concept_id is not None  # type: ignore[union-attr]
                     and not selected_per_token[i].sense.sense_id.startswith("PROPER")  # type: ignore[union-attr]
                     and selected_per_token[i].effective_head_role  # type: ignore[union-attr]
                     in {"DOMAIN_MODIFIER", "CONCRETE_HEAD"}
                 ]
+                token_roles[eff_idx] = "TRANSPARENT_CONTAINER_HEAD"
                 if left_domain_indices:
                     dom_roots = {
                         self.ontology_root_by_id.get(
@@ -2057,52 +3572,131 @@ class CompoundNPAndContextResolver:
                         )
                         for i in left_domain_indices
                     }
-                    token_roles[eff_idx] = "TRANSPARENT_CONTAINER_HEAD"
-                    if head_root_id is not None and head_root_id in dom_roots:
-                        token_mults[eff_idx] = 1.0
-                    else:
-                        token_mults[eff_idx] = 0.40
+                    token_mults[eff_idx] = (
+                        1.0
+                        if (head_root_id is not None and head_root_id in dom_roots)
+                        else 0.40
+                    )
                     token_reasons[eff_idx] = (
                         f"Saydam/taşıyıcı baş '{raw_tokens[eff_idx]}'; tür yetkisini sol alan tamlayanına devretti"
                     )
-                    for i in range(c_start, eff_idx):
-                        if i in left_domain_indices:
-                            token_roles[i] = "GOVERNING_DOMAIN_MODIFIER"
-                            token_mults[i] = 1.05
-                            token_reasons[i] = (
-                                f"Saydam baş '{raw_tokens[eff_idx]}' önündeki belirleyici alan tamlayanı (×1.05)"
-                            )
-                        else:
-                            token_roles[i] = "PROPER_MODIFIER"
-                            token_mults[i] = 1.0
-                            token_reasons[i] = "Özel ad / yardımcı niteleyici"
                 else:
-                    token_roles[eff_idx] = "TRANSPARENT_CONTAINER_HEAD"
                     token_mults[eff_idx] = 1.0
                     token_reasons[eff_idx] = (
                         f"Saydam baş '{raw_tokens[eff_idx]}' (solunda alan tamlayanı yok; deyim/öncül geçerli)"
                     )
-                    for i in range(c_start, eff_idx):
-                        token_roles[i] = "PROPER_MODIFIER"
-                        token_mults[i] = 1.0
-                        token_reasons[i] = "Özel ad tamlayanı"
+
+                for i in range(c_start, eff_idx):
+                    if i in left_domain_indices:
+                        token_roles[i] = "GOVERNING_DOMAIN_MODIFIER"
+                        token_mults[i] = 1.05
+                        token_reasons[i] = (
+                            f"Saydam baş '{raw_tokens[eff_idx]}' önündeki belirleyici alan tamlayanı (×1.05)"
+                        )
+                    else:
+                        self._assign_generic_pre_head_role(
+                            i,
+                            raw_tokens=raw_tokens,
+                            norm_tokens=norm_tokens,
+                            selected_per_token=selected_per_token,
+                            title_indices=title_indices,
+                            person_indices=person_indices,
+                            compound_indices=compound_indices,
+                            eff_idx=eff_idx,
+                            token_roles=token_roles,
+                            token_mults=token_mults,
+                            token_reasons=token_reasons,
+                        )
                 continue
 
-            # Fallback: head is DOMAIN_MODIFIER / UNKNOWN / PROPER
-            for i in range(c_start, eff_idx + 1):
-                sel_i = selected_per_token[i]
-                if sel_i is not None and sel_i.sense and sel_i.sense.concept_id:
-                    token_roles[i] = "GOVERNING_DOMAIN_MODIFIER"
-                    token_mults[i] = 1.0
-                    token_reasons[i] = (
-                        f"Kök '{sel_i.root_entry.lemma}' kavram adayı"
-                    )
-                else:
-                    token_roles[i] = "UNRESOLVED"
-                    token_mults[i] = 1.0
-                    token_reasons[i] = "Sözlük dışı / özel ad"
+            # --- Step 3C: Fallback when head is DOMAIN_MODIFIER with concept_id vs UNKNOWN ---
+            if has_clause_concept_head:
+                clause_concept_head_indices.add(eff_idx)
+                token_roles[eff_idx] = "GOVERNING_DOMAIN_MODIFIER"
+                token_mults[eff_idx] = 1.0
+                token_reasons[eff_idx] = (
+                    f"Kök '{head_sel.root_entry.lemma}' kavram başı"  # type: ignore[union-attr]
+                )
+                for i in range(c_start, eff_idx):
+                    if (
+                        i in title_indices
+                        or i in person_indices
+                        or _is_toponym_token(norm_tokens[i], selected_per_token[i])
+                    ):
+                        self._assign_generic_pre_head_role(
+                            i,
+                            raw_tokens=raw_tokens,
+                            norm_tokens=norm_tokens,
+                            selected_per_token=selected_per_token,
+                            title_indices=title_indices,
+                            person_indices=person_indices,
+                            compound_indices=compound_indices,
+                            eff_idx=eff_idx,
+                            token_roles=token_roles,
+                            token_mults=token_mults,
+                            token_reasons=token_reasons,
+                        )
+                        continue
+                    sel_i = selected_per_token[i]
+                    if (
+                        sel_i is not None
+                        and sel_i.sense is not None
+                        and sel_i.sense.concept_id is not None
+                        and not sel_i.sense.sense_id.startswith("PROPER")
+                    ):
+                        token_roles[i] = "GOVERNING_DOMAIN_MODIFIER"
+                        token_mults[i] = 1.0
+                        token_reasons[i] = (
+                            f"Kök '{sel_i.root_entry.lemma}' kavram adayı"
+                        )
+                    else:
+                        self._assign_generic_pre_head_role(
+                            i,
+                            raw_tokens=raw_tokens,
+                            norm_tokens=norm_tokens,
+                            selected_per_token=selected_per_token,
+                            title_indices=title_indices,
+                            person_indices=person_indices,
+                            compound_indices=compound_indices,
+                            eff_idx=eff_idx,
+                            token_roles=token_roles,
+                            token_mults=token_mults,
+                            token_reasons=token_reasons,
+                        )
+            else:
+                for i in range(c_start, eff_idx + 1):
+                    if i in title_indices:
+                        token_roles[i] = "HONORIFIC_TITLE"
+                        token_mults[i] = 0.0
+                        token_reasons[i] = (
+                            f"Kişi özel adı önündeki ünvan '{raw_tokens[i]}'"
+                        )
+                    elif i in person_indices:
+                        token_roles[i] = "PROPER_MODIFIER"
+                        token_mults[i] = 0.25
+                        token_reasons[i] = (
+                            f"Ünvanlı kişi/özel ad bileşeni '{raw_tokens[i]}'"
+                        )
+                    elif _is_toponym_token(norm_tokens[i], selected_per_token[i]):
+                        token_roles[i] = "LOCATION_QUALIFIER"
+                        token_mults[i] = 0.25
+                        token_reasons[i] = (
+                            f"Coğrafi yer/konum belirteci '{raw_tokens[i]}'"
+                        )
+                    else:
+                        sel_i = selected_per_token[i]
+                        if sel_i is not None and sel_i.sense and sel_i.sense.concept_id:
+                            token_roles[i] = "GOVERNING_DOMAIN_MODIFIER"
+                            token_mults[i] = 1.0
+                            token_reasons[i] = (
+                                f"Kök '{sel_i.root_entry.lemma}' kavram adayı"
+                            )
+                        else:
+                            token_roles[i] = "UNRESOLVED"
+                            token_mults[i] = 1.0
+                            token_reasons[i] = "Sözlük dışı / özel ad"
 
-        # Assemble immutable PhraseTokenAnalysis & TokenSignalAdjustment lists
+        # Assemble immutable PhraseTokenAnalysis, TokenSignalAdjustment & PhraseConstituent lists
         analyses: list[PhraseTokenAnalysis] = []
         adjustments: list[TokenSignalAdjustment] = []
 
@@ -2141,12 +3735,25 @@ class CompoundNPAndContextResolver:
                     )
                 )
 
+        constituents = self._build_constituents(
+            raw_tokens=raw_tokens,
+            norm_tokens=norm_tokens,
+            selected_per_token=selected_per_token,
+            token_roles=token_roles,
+            token_mults=token_mults,
+            token_reasons=token_reasons,
+            clause_spans=clause_spans,
+            titled_person_indices=all_titled_person_indices,
+            clause_concept_head_indices=clause_concept_head_indices,
+        )
+
         return PhraseAnalysisResult(
             raw_text=text,
             tokens=tuple(analyses),
             effective_head_index=global_effective_head,
             clause_boundaries=tuple(clause_spans),
             candidate_signals=tuple(adjustments),
+            constituents=constituents,
         )
 
 
@@ -2311,6 +3918,50 @@ _EXPLICIT_CONCRETE_HEAD_LEMMAS: frozenset[str] = frozenset(
         "vakıf",
         "federasyon",
         "sendika",
+        "fabrika",
+        "imalathane",
+        "matbaa",
+        "kooperatif",
+        "laboratuvar",
+        "bahçe",
+        "saha",
+        "kort",
+        "pist",
+        "ocak",
+        "sofra",
+        "mutfak",
+        "han",
+        "köşk",
+        "yalı",
+        "oda",
+        "borsa",
+        "birlik",
+        "enstitü",
+        "akademi",
+        "dershane",
+        "kampüs",
+        "yerleşke",
+        "bakımevi",
+        "huzurevi",
+        "orduevi",
+        "polisevi",
+        "kitabevi",
+        "yayınevi",
+        "aşevi",
+        "şarküteri",
+        "mandıra",
+        "aktar",
+        "sahaf",
+        "kuyumcu",
+        "sarraf",
+        "fidanlık",
+        "sera",
+        "depo",
+        "antrepo",
+        "dökümhane",
+        "marina",
+        "lunapark",
+        "aquapark",
     }
 )
 
@@ -2328,9 +3979,24 @@ _DOMAIN_MODIFIER_LEMMAS: frozenset[str] = frozenset(
         "mimarlık",
         "mühendislik",
         "mobilya",
+        "halı",
+        "perde",
+        "züccaciye",
         "tekstil",
         "giyim",
+        "ayakkabı",
+        "konfeksiyon",
+        "altın",
+        "mücevher",
+        "kuruyemiş",
+        "baharat",
+        "şekerleme",
         "elektronik",
+        "bilgisayar",
+        "telefon",
+        "bilişim",
+        "teknoloji",
+        "iletişim",
         "kırtasiye",
         "optik",
         "medikal",
@@ -2351,11 +4017,33 @@ _DOMAIN_MODIFIER_LEMMAS: frozenset[str] = frozenset(
         "çorba",
         "baklava",
         "künefe",
+        "simit",
+        "pasta",
+        "gözleme",
+        "mantı",
+        "kumpir",
+        "waffle",
+        "çiğköfte",
+        "işkembe",
+        "kahvaltı",
+        "çay",
+        "kahve",
         "anadolu",
         "meslek",
         "sürücü",
         "spor",
         "fitness",
+        "pilates",
+        "yoga",
+        "jimnastik",
+        "futbol",
+        "basketbol",
+        "voleybol",
+        "tenis",
+        "yüzme",
+        "boks",
+        "okçuluk",
+        "binicilik",
         "güzellik",
         "düğün",
         "konferans",
@@ -2365,6 +4053,11 @@ _DOMAIN_MODIFIER_LEMMAS: frozenset[str] = frozenset(
         "petrol",
         "kargo",
         "tarım",
+        "makina",
+        "makine",
+        "alüminyum",
+        "mermer",
+        "ambalaj",
     }
 )
 
@@ -2427,6 +4120,11 @@ def _strip_inflectional_for_bootstrap(token: str) -> str:
                 return norm[: -len(long_suf)]
             return norm
     for suf in ("ğı", "ği", "ğu", "ğü", "ı", "i", "u", "ü"):
+        min_stem = (
+            3
+            if suf in ("ğı", "ği", "ğu", "ğü")
+            else 2
+        )
         if norm.endswith(suf) and len(norm) - len(suf) >= 4:
             stem = norm[: -len(suf)]
             if suf in ("ğı", "ği", "ğu", "ğü"):
@@ -2439,6 +4137,15 @@ def _strip_inflectional_for_bootstrap(token: str) -> str:
                 ):
                     return unlenited
             return stem
+        if norm.endswith(suf) and len(norm) - len(suf) >= min_stem:
+            stem = norm[: -len(suf)]
+            cand = stem + "k" if suf in ("ğı", "ği", "ğu", "ğü") else stem
+            if (
+                cand in _EXPLICIT_CONCRETE_HEAD_LEMMAS
+                or cand in _CONTAINER_HEAD_LEMMAS
+                or cand in _ADDRESS_HEAD_LEMMAS
+            ):
+                return cand
     return norm
 
 
@@ -2851,10 +4558,16 @@ def bootstrap_lexicon_from_ontology(
         {"savaş", "konak", "moda", "saray", "hisar", "deniz", "yıldız", "dondurma"}
     )
 
+    # Pass 1: Register all single-token keywords and agentive stems first so
+    # sense-bearing single roots are never shadowed by 2-word compound stubs.
+    two_word_keywords: list[tuple[OntologyConceptSpec, str, str]] = []
     for spec in specs:
         agentive_set = {normalize_label(s) for s in spec.agentive_stems if s.strip()}
         for kw in spec.keywords:
             toks = TOKEN_PATTERN.findall(kw)
+            if len(toks) == 2:
+                two_word_keywords.append((spec, toks[0], toks[1]))
+                continue
             if len(toks) != 1:
                 continue
             lemma = _strip_inflectional_for_bootstrap(toks[0])
@@ -2918,6 +4631,47 @@ def bootstrap_lexicon_from_ontology(
                     ),
                 )
             )
+
+    # Pass 2: Register compositional 2-word compound templates and missing head/modifier roots.
+    for spec, raw_mod, raw_head in two_word_keywords:
+        mod_lemma = _strip_inflectional_for_bootstrap(raw_mod)
+        head_lemma = _strip_inflectional_for_bootstrap(raw_head)
+        if len(mod_lemma) < 2 or len(head_lemma) < 2:
+            continue
+        lexicon.register_compound_sense(
+            mod_lemma,
+            head_lemma,
+            SenseHypothesis(
+                sense_id=f"CMP:{spec.id}:{mod_lemma}_{head_lemma}",
+                concept_id=spec.id,
+                label=spec.label,
+                prior=1.0,
+                required_pos="NOUN",
+            ),
+        )
+        for part in (mod_lemma, head_lemma):
+            if part not in poly_protected and not lexicon.get_entries(part):
+                part_role: HeadRole = (
+                    "CONTAINER_HEAD"
+                    if part in _CONTAINER_HEAD_LEMMAS
+                    else (
+                        "CONCRETE_HEAD"
+                        if part in _EXPLICIT_CONCRETE_HEAD_LEMMAS
+                        else (
+                            "ADDRESS_HEAD"
+                            if part in _ADDRESS_HEAD_LEMMAS
+                            else "DOMAIN_MODIFIER"
+                        )
+                    )
+                )
+                lexicon.register_root(
+                    RootEntry(
+                        surface=part,
+                        lemma=part,
+                        pos="NOUN",
+                        head_role=part_role,
+                    )
+                )
 
     if include_turkish_dictionary and dictionary_path is not None:
         load_turkish_root_dictionary(lexicon, dictionary_path)

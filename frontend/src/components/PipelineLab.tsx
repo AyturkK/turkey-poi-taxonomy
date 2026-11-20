@@ -6,12 +6,31 @@ import {
   type LabRunRequest,
   type LabRunResponse,
   type PipelineId,
+  type POIBranchDecision,
   type POIDecisionInspection,
   type TaxonomyTreeNode,
   fetchLabCatalog,
   runLabExperiment,
 } from '../api/lab'
 import './PipelineLab.css'
+
+function pathsEqual(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((seg, idx) => seg === b[idx])
+}
+
+function pathStartsWith(candidate: string[], prefix: string[]): boolean {
+  return (
+    candidate.length >= prefix.length &&
+    prefix.every((seg, idx) => candidate[idx] === seg)
+  )
+}
+
+interface FilteredDecisionEntry {
+  decision: POIDecisionInspection
+  placement: 'unfiltered' | 'direct' | 'subbranch'
+  matchedPath: string[]
+  relativeSubPath: string[]
+}
 
 const PARTITION_LABELS: Record<string, string> = {
   Accommodation: 'Konaklama',
@@ -35,10 +54,18 @@ const PARTITION_LABELS: Record<string, string> = {
 }
 
 const PHRASE_ROLE_LABELS: Record<string, string> = {
+  CONCEPT_HEAD: 'Kavram Başı',
+  COMPOUND_CONCEPT_HEAD: 'Bileşik Kavram Başı',
+  COMPOUND_CONCEPT_MODIFIER: 'Tür Tamlayanı',
   PRIMARY_CONCRETE_HEAD: 'Somut Baş',
   TRANSPARENT_CONTAINER_HEAD: 'Saydam Baş',
   GOVERNING_DOMAIN_MODIFIER: 'Alan Tamlayanı',
   SUPPRESSED_POSSESSOR_MODIFIER: 'Bastırılan Tamlayan',
+  PROPER_ACRONYM: 'Özel Ad (Kısaltma)',
+  TITLED_PERSON: 'Ünvanlı Kişi / Özel Ad',
+  PROPER_ENTITY: 'Özel Ad / Marka',
+  HONORIFIC_TITLE: 'Ünvan',
+  LOCATION_QUALIFIER: 'Yer Belirteci',
   PEELED_LEGAL_SHELL: 'Hukuki Kabuk',
   ADDRESS_HEAD: 'Adres Başı',
   PROPER_MODIFIER: 'Özel Ad',
@@ -55,19 +82,23 @@ function formatDelta(current: number, baseline: number, isPercent = false): stri
 interface TreeBranchProps {
   node: TaxonomyTreeNode
   depth: number
-  selectedNodeLabel: string | null
-  onSelectNode: (label: string | null) => void
+  parentPath: string[]
+  selectedNodePath: string[] | null
+  onSelectNode: (path: string[] | null) => void
 }
 
 function TreeBranch({
   node,
   depth,
-  selectedNodeLabel,
+  parentPath,
+  selectedNodePath,
   onSelectNode,
 }: TreeBranchProps) {
   const [expanded, setExpanded] = useState(depth < 1)
   const hasChildren = node.children.length > 0
-  const isSelected = selectedNodeLabel === node.label
+  const currentPath = [...parentPath, node.label]
+  const isSelected =
+    selectedNodePath !== null && pathsEqual(selectedNodePath, currentPath)
 
   return (
     <div className="lab-tree-branch" style={{ marginLeft: depth === 0 ? 0 : 16 }}>
@@ -88,7 +119,7 @@ function TreeBranch({
         <button
           type="button"
           className="lab-tree-label-btn"
-          onClick={() => onSelectNode(isSelected ? null : node.label)}
+          onClick={() => onSelectNode(isSelected ? null : currentPath)}
         >
           <span className="lab-tree-label">{node.label}</span>
           <span className="lab-tree-counts">
@@ -113,7 +144,8 @@ function TreeBranch({
               key={child.id}
               node={child}
               depth={depth + 1}
-              selectedNodeLabel={selectedNodeLabel}
+              parentPath={currentPath}
+              selectedNodePath={selectedNodePath}
               onSelectNode={onSelectNode}
             />
           ))}
@@ -166,8 +198,10 @@ export function PipelineLab() {
   const [poiStatusFilter, setPoiStatusFilter] = useState<
     'all' | 'assigned' | 'unassigned' | 'ancestor_stop'
   >('all')
-  const [selectedTreeLabel, setSelectedTreeLabel] = useState<string | null>(null)
+  const [selectedTreePath, setSelectedTreePath] = useState<string[] | null>(null)
   const [selectedPoiId, setSelectedPoiId] = useState<string | null>(null)
+  const [selectedBranchIdx, setSelectedBranchIdx] = useState<number>(0)
+  const [showAllFilteredPois, setShowAllFilteredPois] = useState(false)
 
   const currentPipelineMeta = useMemo(
     () => catalog?.pipelines.find((p) => p.id === pipelineId) ?? null,
@@ -198,7 +232,8 @@ export function PipelineLab() {
       const res = await runLabExperiment(payload)
       setRunResult(res)
       setActiveStageTab(targetStage)
-      setSelectedTreeLabel(null)
+      setSelectedTreePath(null)
+      setShowAllFilteredPois(false)
       setSelectedPoiId(res.stage3_decisions[0]?.poi_id ?? null)
     } catch (err) {
       setRunError(err instanceof Error ? err.message : 'Bilinmeyen hata')
@@ -365,40 +400,131 @@ export function PipelineLab() {
     )
   }, [runResult, stage2Query])
 
-  const filteredDecisions = useMemo(() => {
+  const filteredDecisionEntries = useMemo<FilteredDecisionEntry[]>(() => {
     if (!runResult) return []
     const q = poiSearch.trim().toLowerCase()
-    return runResult.stage3_decisions.filter((d) => {
-      if (poiStatusFilter === 'assigned' && d.status !== 'assigned') return false
-      if (poiStatusFilter === 'unassigned' && d.status !== 'unassigned') return false
+    const entries: FilteredDecisionEntry[] = []
+
+    for (const d of runResult.stage3_decisions) {
+      if (poiStatusFilter === 'assigned' && d.status !== 'assigned') continue
+      if (poiStatusFilter === 'unassigned' && d.status !== 'unassigned') continue
       if (
         poiStatusFilter === 'ancestor_stop' &&
         d.stopping_reason !== 'stopped_at_supported_ancestor'
       ) {
-        return false
+        continue
       }
-      if (
-        selectedTreeLabel &&
-        !d.all_paths.some((path) => path.includes(selectedTreeLabel))
-      ) {
-        return false
+
+      let placement: FilteredDecisionEntry['placement'] = 'unfiltered'
+      let matchedPath: string[] = d.category_path
+      let relativeSubPath: string[] = []
+
+      if (selectedTreePath) {
+        const matchingPaths = d.all_paths.filter((p) =>
+          pathStartsWith(p, selectedTreePath),
+        )
+        if (matchingPaths.length === 0) continue
+
+        const exactDirect = matchingPaths.find(
+          (p) => p.length === selectedTreePath.length,
+        )
+        if (exactDirect) {
+          placement = 'direct'
+          matchedPath = exactDirect
+          relativeSubPath = []
+        } else {
+          placement = 'subbranch'
+          matchedPath = matchingPaths[0]
+          relativeSubPath = matchedPath.slice(selectedTreePath.length)
+        }
       }
+
       if (q) {
         const hitName = d.poi_name.toLowerCase().includes(q)
-        const hitPath = d.category_path.join(' ').toLowerCase().includes(q)
-        if (!hitName && !hitPath) return false
+        const hitPath = matchedPath.join(' ').toLowerCase().includes(q)
+        const hitAnyPath = d.all_paths.some((p) =>
+          p.join(' ').toLowerCase().includes(q),
+        )
+        if (!hitName && !hitPath && !hitAnyPath) continue
       }
-      return true
-    })
-  }, [runResult, poiSearch, poiStatusFilter, selectedTreeLabel])
+
+      entries.push({
+        decision: d,
+        placement,
+        matchedPath,
+        relativeSubPath,
+      })
+    }
+
+    if (selectedTreePath) {
+      entries.sort((a, b) => {
+        if (a.placement !== b.placement) {
+          return a.placement === 'direct' ? -1 : 1
+        }
+        const subCmp = a.relativeSubPath
+          .join(' › ')
+          .localeCompare(b.relativeSubPath.join(' › '), 'tr')
+        if (subCmp !== 0) return subCmp
+        return a.decision.poi_name.localeCompare(b.decision.poi_name, 'tr')
+      })
+    }
+
+    return entries
+  }, [runResult, poiSearch, poiStatusFilter, selectedTreePath])
+
+  const directDecisionEntries = useMemo(
+    () => filteredDecisionEntries.filter((e) => e.placement === 'direct'),
+    [filteredDecisionEntries],
+  )
+
+  const subBranchDecisionEntries = useMemo(
+    () => filteredDecisionEntries.filter((e) => e.placement === 'subbranch'),
+    [filteredDecisionEntries],
+  )
 
   const inspectedPoi: POIDecisionInspection | null = useMemo(() => {
-    if (!filteredDecisions.length) return null
+    if (!filteredDecisionEntries.length) return null
     return (
-      filteredDecisions.find((d) => d.poi_id === selectedPoiId) ??
-      filteredDecisions[0]
+      filteredDecisionEntries.find((e) => e.decision.poi_id === selectedPoiId)
+        ?.decision ?? filteredDecisionEntries[0].decision
     )
-  }, [filteredDecisions, selectedPoiId])
+  }, [filteredDecisionEntries, selectedPoiId])
+
+  const inspectedBranches: POIBranchDecision[] = useMemo(() => {
+    if (!inspectedPoi || inspectedPoi.status !== 'assigned') return []
+    if (inspectedPoi.branch_decisions && inspectedPoi.branch_decisions.length > 0) {
+      return inspectedPoi.branch_decisions
+    }
+    return inspectedPoi.all_paths.map((path, idx) => ({
+      category_id: idx === 0 ? (inspectedPoi.category_id ?? path.join('.')) : path.join('.'),
+      category_path: path,
+      confidence: idx === 0 ? inspectedPoi.confidence : null,
+      stopping_reason: idx === 0 ? inspectedPoi.stopping_reason : '',
+      decision_explanation: idx === 0 ? inspectedPoi.decision_explanation : '',
+      is_primary: idx === 0,
+      evidence: idx === 0 ? inspectedPoi.evidence : [],
+    }))
+  }, [inspectedPoi])
+
+  useEffect(() => {
+    if (!inspectedBranches.length) {
+      setSelectedBranchIdx(0)
+      return
+    }
+    if (selectedTreePath) {
+      const matchIdx = inspectedBranches.findIndex((b) =>
+        pathStartsWith(b.category_path, selectedTreePath),
+      )
+      if (matchIdx >= 0) {
+        setSelectedBranchIdx(matchIdx)
+        return
+      }
+    }
+    setSelectedBranchIdx(0)
+  }, [inspectedPoi?.poi_id, selectedTreePath, inspectedBranches])
+
+  const activeBranch: POIBranchDecision | null =
+    inspectedBranches[selectedBranchIdx] ?? inspectedBranches[0] ?? null
 
   const estimatedSubsetSize = useMemo(() => {
     if (!catalog) return 0
@@ -1317,13 +1443,16 @@ export function PipelineLab() {
                         Bir kategoriye tıklayarak sağdaki POI karar listesini o dala filtreleyin.
                       </p>
                     </div>
-                    {selectedTreeLabel && (
+                    {selectedTreePath && (
                       <button
                         type="button"
                         className="lab-link-btn"
-                        onClick={() => setSelectedTreeLabel(null)}
+                        onClick={() => {
+                          setSelectedTreePath(null)
+                          setShowAllFilteredPois(false)
+                        }}
                       >
-                        Filtreyi Temizle ({selectedTreeLabel})
+                        Filtreyi Temizle ({selectedTreePath[selectedTreePath.length - 1]})
                       </button>
                     )}
                   </div>
@@ -1339,8 +1468,12 @@ export function PipelineLab() {
                           key={root.id}
                           node={root}
                           depth={0}
-                          selectedNodeLabel={selectedTreeLabel}
-                          onSelectNode={setSelectedTreeLabel}
+                          parentPath={[]}
+                          selectedNodePath={selectedTreePath}
+                          onSelectNode={(nextPath) => {
+                            setSelectedTreePath(nextPath)
+                            setShowAllFilteredPois(false)
+                          }}
                         />
                       ))
                     )}
@@ -1353,8 +1486,20 @@ export function PipelineLab() {
                     <div>
                       <h3>POI Karar Müfettişi (&quot;Neden Buraya Kondu?&quot;)</h3>
                       <p className="lab-muted">
-                        {filteredDecisions.length} POI listeleniyor — kanıt izini görmek için
-                        bir POI seçin.
+                        {selectedTreePath ? (
+                          <>
+                            <strong>{selectedTreePath.join(' › ')}</strong> altında{' '}
+                            <strong>{filteredDecisionEntries.length}</strong> POI (
+                            {directDecisionEntries.length} doğrudan,{' '}
+                            {subBranchDecisionEntries.length} alt dallarda) — ayrıntı için bir
+                            POI seçin.
+                          </>
+                        ) : (
+                          <>
+                            {filteredDecisionEntries.length} POI listeleniyor — kanıt izini görmek
+                            için bir POI seçin.
+                          </>
+                        )}
                       </p>
                     </div>
                   </div>
@@ -1392,53 +1537,197 @@ export function PipelineLab() {
 
                   <div className="lab-inspector-body">
                     <div className="lab-poi-list">
-                      {filteredDecisions.slice(0, 80).map((dec) => (
-                        <button
-                          key={dec.poi_id}
-                          type="button"
-                          className={`lab-poi-row ${
-                            inspectedPoi?.poi_id === dec.poi_id
-                              ? 'lab-poi-row--selected'
-                              : ''
-                          }`}
-                          onClick={() => setSelectedPoiId(dec.poi_id)}
-                        >
-                          <span className="lab-poi-name">{dec.poi_name}</span>
-                          <span
-                            className={`lab-poi-path ${
-                              dec.status === 'unassigned'
-                                ? 'lab-poi-path--none'
-                                : ''
-                            }`}
-                          >
-                            {dec.status === 'assigned'
-                              ? dec.category_path.join(' › ')
-                              : 'Kapsam dışı (çekinildi)'}
-                          </span>
-                        </button>
-                      ))}
+                      {filteredDecisionEntries.length === 0 ? (
+                        <p className="lab-muted lab-poi-empty">
+                          Mevcut filtrelerle eşleşen POI bulunamadı.
+                        </p>
+                      ) : selectedTreePath ? (
+                        <>
+                          {directDecisionEntries.length > 0 && (
+                            <>
+                              <div className="lab-poi-group-header">
+                                Doğrudan &ldquo;
+                                {selectedTreePath[selectedTreePath.length - 1]}
+                                &rdquo; altında ({directDecisionEntries.length})
+                              </div>
+                              {directDecisionEntries.map((entry) => (
+                                <button
+                                  key={entry.decision.poi_id}
+                                  type="button"
+                                  className={`lab-poi-row ${
+                                    inspectedPoi?.poi_id === entry.decision.poi_id
+                                      ? 'lab-poi-row--selected'
+                                      : ''
+                                  }`}
+                                  onClick={() => setSelectedPoiId(entry.decision.poi_id)}
+                                >
+                                  <span className="lab-poi-name">
+                                    {entry.decision.poi_name}
+                                  </span>
+                                  <span className="lab-poi-path lab-poi-path--direct">
+                                    Doğrudan bu kategoride
+                                  </span>
+                                </button>
+                              ))}
+                            </>
+                          )}
+
+                          {subBranchDecisionEntries.length > 0 && (
+                            <>
+                              <div className="lab-poi-group-header">
+                                Alt dallarda ({subBranchDecisionEntries.length})
+                              </div>
+                              {(showAllFilteredPois
+                                ? subBranchDecisionEntries
+                                : subBranchDecisionEntries.slice(0, 150)
+                              ).map((entry) => (
+                                <button
+                                  key={entry.decision.poi_id}
+                                  type="button"
+                                  className={`lab-poi-row ${
+                                    inspectedPoi?.poi_id === entry.decision.poi_id
+                                      ? 'lab-poi-row--selected'
+                                      : ''
+                                  }`}
+                                  onClick={() => setSelectedPoiId(entry.decision.poi_id)}
+                                >
+                                  <span className="lab-poi-name">
+                                    {entry.decision.poi_name}
+                                  </span>
+                                  <span className="lab-poi-path lab-poi-path--subbranch">
+                                    <span className="lab-subbranch-badge">Alt dal</span>{' '}
+                                    › {entry.relativeSubPath.join(' › ')}
+                                  </span>
+                                </button>
+                              ))}
+                              {!showAllFilteredPois &&
+                                subBranchDecisionEntries.length > 150 && (
+                                  <button
+                                    type="button"
+                                    className="lab-link-btn lab-poi-more-btn"
+                                    onClick={() => setShowAllFilteredPois(true)}
+                                  >
+                                    Tüm alt dal POI&apos;lerini göster (
+                                    {subBranchDecisionEntries.length})
+                                  </button>
+                                )}
+                            </>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {(showAllFilteredPois
+                            ? filteredDecisionEntries
+                            : filteredDecisionEntries.slice(0, 150)
+                          ).map((entry) => (
+                            <button
+                              key={entry.decision.poi_id}
+                              type="button"
+                              className={`lab-poi-row ${
+                                inspectedPoi?.poi_id === entry.decision.poi_id
+                                  ? 'lab-poi-row--selected'
+                                  : ''
+                              }`}
+                              onClick={() => setSelectedPoiId(entry.decision.poi_id)}
+                            >
+                              <span className="lab-poi-name">
+                                {entry.decision.poi_name}
+                              </span>
+                              <span
+                                className={`lab-poi-path ${
+                                  entry.decision.status === 'unassigned'
+                                    ? 'lab-poi-path--none'
+                                    : ''
+                                }`}
+                              >
+                                {entry.decision.status === 'assigned'
+                                  ? entry.decision.category_path.join(' › ')
+                                  : 'Kapsam dışı (çekinildi)'}
+                              </span>
+                            </button>
+                          ))}
+                          {!showAllFilteredPois && filteredDecisionEntries.length > 150 && (
+                            <button
+                              type="button"
+                              className="lab-link-btn lab-poi-more-btn"
+                              onClick={() => setShowAllFilteredPois(true)}
+                            >
+                              Tümünü göster ({filteredDecisionEntries.length} POI)
+                            </button>
+                          )}
+                        </>
+                      )}
                     </div>
 
                     {inspectedPoi && (
                       <div className="lab-decision-detail">
                         <div className="lab-decision-head">
                           <h4>{inspectedPoi.poi_name}</h4>
-                          {inspectedPoi.confidence !== null && (
+                          {(activeBranch?.confidence ?? inspectedPoi.confidence) !== null && (
                             <span className="lab-pill lab-pill--accent">
-                              Güven: {inspectedPoi.confidence.toFixed(2)}
+                              Güven:{' '}
+                              {(activeBranch?.confidence ?? inspectedPoi.confidence)!.toFixed(2)}
                             </span>
                           )}
                         </div>
 
                         <div className="lab-decision-path">
                           {inspectedPoi.status === 'assigned'
-                            ? inspectedPoi.category_path.join(' > ')
+                            ? (activeBranch?.category_path ?? inspectedPoi.category_path).join(
+                                ' › ',
+                              )
                             : 'Atama yapılmadı (Güvenli Çekinme / Abstain)'}
                         </div>
 
+                        {inspectedBranches.length > 1 && (
+                          <div className="lab-multi-branch-box">
+                            <div className="lab-multi-branch-head">
+                              <strong>
+                                Çoklu Kategori Ataması ({inspectedBranches.length} dal)
+                              </strong>
+                              <span className="lab-muted">
+                                Bu POI birden fazla kategoriye atanmıştır; kanıtını görmek için
+                                bir dal seçin:
+                              </span>
+                            </div>
+                            <div className="lab-multi-branch-list">
+                              {inspectedBranches.map((branch, bIdx) => {
+                                const isCurrent = bIdx === selectedBranchIdx
+                                const matchesFilter =
+                                  selectedTreePath !== null &&
+                                  pathStartsWith(branch.category_path, selectedTreePath)
+                                return (
+                                  <button
+                                    key={`${inspectedPoi.poi_id}-br-${branch.category_id}-${bIdx}`}
+                                    type="button"
+                                    className={`lab-branch-pill ${
+                                      isCurrent ? 'lab-branch-pill--active' : ''
+                                    }`}
+                                    onClick={() => setSelectedBranchIdx(bIdx)}
+                                  >
+                                    <span className="lab-branch-pill-path">
+                                      {branch.category_path.join(' › ')}
+                                    </span>
+                                    <span className="lab-branch-pill-meta">
+                                      {branch.is_primary ? 'Birincil' : 'Ek dal'}
+                                      {branch.confidence !== null
+                                        ? ` · ${branch.confidence.toFixed(2)}`
+                                        : ''}
+                                      {matchesFilter ? ' · seçili ağaç dalı' : ''}
+                                    </span>
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        )}
+
                         <div className="lab-why-box">
                           <strong>Sistem neden bu kararı verdi?</strong>
-                          <p>{inspectedPoi.decision_explanation}</p>
+                          <p>
+                            {activeBranch?.decision_explanation ||
+                              inspectedPoi.decision_explanation}
+                          </p>
                         </div>
 
                         {inspectedPoi.morphosyntax_tokens &&
@@ -1473,27 +1762,35 @@ export function PipelineLab() {
                           </div>
                         )}
 
-                        <div className="lab-evidence-block">
-                          <strong>Kanıt İzi ({inspectedPoi.evidence.length})</strong>
-                          {inspectedPoi.evidence.length > 0 ? (
-                            <ul className="lab-evidence-ul">
-                              {inspectedPoi.evidence.map((ev, idx) => (
-                                <li key={`${inspectedPoi.poi_id}-ev-${idx}`}>
-                                  <span className="lab-tag">{ev.field}</span>{' '}
-                                  <code>{ev.matched_text}</code> →{' '}
-                                  <code>{ev.concept_id}</code>{' '}
-                                  <strong>({ev.weight.toFixed(2)})</strong>
-                                  <div className="lab-muted">{ev.reason}</div>
-                                </li>
-                              ))}
-                            </ul>
-                          ) : (
-                            <p className="lab-muted">
-                              Eşleşen kanıt sinyali bulunmadığı için sistem tahmin yürütmekten
-                              kaçındı.
-                            </p>
-                          )}
-                        </div>
+                        {(() => {
+                          const shownEvidence =
+                            activeBranch && activeBranch.evidence.length > 0
+                              ? activeBranch.evidence
+                              : inspectedPoi.evidence
+                          return (
+                            <div className="lab-evidence-block">
+                              <strong>Kanıt İzi ({shownEvidence.length})</strong>
+                              {shownEvidence.length > 0 ? (
+                                <ul className="lab-evidence-ul">
+                                  {shownEvidence.map((ev, idx) => (
+                                    <li key={`${inspectedPoi.poi_id}-ev-${idx}`}>
+                                      <span className="lab-tag">{ev.field}</span>{' '}
+                                      <code>{ev.matched_text}</code> →{' '}
+                                      <code>{ev.concept_id}</code>{' '}
+                                      <strong>({ev.weight.toFixed(2)})</strong>
+                                      <div className="lab-muted">{ev.reason}</div>
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="lab-muted">
+                                  Eşleşen kanıt sinyali bulunmadığı için sistem tahmin yürütmekten
+                                  kaçındı.
+                                </p>
+                              )}
+                            </div>
+                          )
+                        })()}
                       </div>
                     )}
                   </div>
