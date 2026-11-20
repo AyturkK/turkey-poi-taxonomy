@@ -34,6 +34,17 @@ const PARTITION_LABELS: Record<string, string> = {
   Transportation: 'Ulaşım',
 }
 
+const PHRASE_ROLE_LABELS: Record<string, string> = {
+  PRIMARY_CONCRETE_HEAD: 'Somut Baş',
+  TRANSPARENT_CONTAINER_HEAD: 'Saydam Baş',
+  GOVERNING_DOMAIN_MODIFIER: 'Alan Tamlayanı',
+  SUPPRESSED_POSSESSOR_MODIFIER: 'Bastırılan Tamlayan',
+  PEELED_LEGAL_SHELL: 'Hukuki Kabuk',
+  ADDRESS_HEAD: 'Adres Başı',
+  PROPER_MODIFIER: 'Özel Ad',
+  UNRESOLVED: 'Sözlük Dışı',
+}
+
 function formatDelta(current: number, baseline: number, isPercent = false): string {
   const diff = current - baseline
   if (Math.abs(diff) < 0.0005) return '0'
@@ -1038,6 +1049,24 @@ export function PipelineLab() {
                           Dış gözlem: {item.external_observations.join(' | ')}
                         </div>
                       )}
+                      {item.morphosyntax_tokens && item.morphosyntax_tokens.length > 0 && (
+                        <div className="lab-morpho-strip">
+                          {item.morphosyntax_tokens.map((mt, mIdx) => (
+                            <span
+                              key={`${item.poi_id}-mt-${mIdx}`}
+                              className={`lab-morpho-chip lab-morpho-chip--${mt.phrase_role.toLowerCase()}`}
+                              title={`${mt.explanation} (×${mt.multiplier.toFixed(2)})`}
+                            >
+                              <strong>{mt.decomposition}</strong>
+                              <small>
+                                {PHRASE_ROLE_LABELS[mt.phrase_role] ?? mt.phrase_role}
+                                {mt.multiplier !== 1 ? ` ×${mt.multiplier.toFixed(2)}` : ''}
+                                {mt.is_typo_corrected ? ' · yazım' : ''}
+                              </small>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {item.signals.length > 0 ? (
                         <ul className="lab-evidence-ul">
                           {item.signals.map((sig, idx) => (
@@ -1411,6 +1440,31 @@ export function PipelineLab() {
                           <strong>Sistem neden bu kararı verdi?</strong>
                           <p>{inspectedPoi.decision_explanation}</p>
                         </div>
+
+                        {inspectedPoi.morphosyntax_tokens &&
+                          inspectedPoi.morphosyntax_tokens.length > 0 && (
+                            <div className="lab-morpho-block">
+                              <strong>Türkçe Morfoloji &amp; Tamlama Çözümü</strong>
+                              <div className="lab-morpho-strip">
+                                {inspectedPoi.morphosyntax_tokens.map((mt, mIdx) => (
+                                  <span
+                                    key={`${inspectedPoi.poi_id}-dmt-${mIdx}`}
+                                    className={`lab-morpho-chip lab-morpho-chip--${mt.phrase_role.toLowerCase()}`}
+                                    title={`${mt.explanation} (×${mt.multiplier.toFixed(2)})`}
+                                  >
+                                    <strong>{mt.decomposition}</strong>
+                                    <small>
+                                      {PHRASE_ROLE_LABELS[mt.phrase_role] ?? mt.phrase_role}
+                                      {mt.multiplier !== 1
+                                        ? ` ×${mt.multiplier.toFixed(2)}`
+                                        : ''}
+                                      {mt.is_typo_corrected ? ' · yazım düzeltme' : ''}
+                                    </small>
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
 
                         {inspectedPoi.external_observations.length > 0 && (
                           <div className="lab-obs-strip">

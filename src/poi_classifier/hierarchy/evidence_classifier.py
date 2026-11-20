@@ -19,6 +19,11 @@ from poi_classifier.candidate_extraction.morphological_phrases import (
 )
 from poi_classifier.concept_extraction.phrase import TOKEN_PATTERN
 from poi_classifier.domain.cue_graph import EmpiricalBayesCueCalibrator
+from poi_classifier.domain.turkish_morphosyntax import (
+    CompoundNPAndContextResolver,
+    DEFAULT_TURKISH_MORPHOSYNTAX,
+    build_default_morphosyntax_resolver,
+)
 from poi_classifier.domain.turkish_nlp import (
     NOISE_TOKENS,
     detect_venue_idioms,
@@ -258,6 +263,7 @@ class KnowledgeGuidedHybridInducer:
         secondary_branch_ratio: float = 0.72,
         calibrate_cues: bool = True,
         semantic_fallback: "SemanticFallbackMatcher | None" = None,
+        use_morphosyntax_resolver: bool = True,
     ) -> None:
         if not specs:
             raise ValueError("Ontology specs must not be empty.")
@@ -297,6 +303,16 @@ class KnowledgeGuidedHybridInducer:
         self.secondary_branch_ratio = secondary_branch_ratio
         self.calibrate_cues = calibrate_cues
         self.semantic_fallback = semantic_fallback
+        self.use_morphosyntax_resolver = use_morphosyntax_resolver
+        self.morphosyntax: CompoundNPAndContextResolver | None = (
+            None
+            if not use_morphosyntax_resolver
+            else (
+                DEFAULT_TURKISH_MORPHOSYNTAX
+                if specs is TURKIYE_ONTOLOGY_SPECS
+                else build_default_morphosyntax_resolver(specs)
+            )
+        )
         self.calibrated_cue_weights: dict[tuple[str, str], float] = {}
         self.calibrated_cue_supports: dict[str, int] = {}
         self.last_semantic_decisions: dict[str, POIClassificationDecision] = {}
@@ -778,15 +794,105 @@ class KnowledgeGuidedHybridInducer:
             if not c[6]
         }
 
+        # Rule D (4-Layer Turkish Morpho-Syntax Compound NP Resolution):
+        # Analyze right-headed nominal compound roles (CONCRETE_HEAD vs CONTAINER_HEAD vs LEGAL_SHELL)
+        # within each coordinated clause so possessor institutions like "İş Bankası" in
+        # "İş Bankası Müzesi" are discounted while same-branch subtypes ("Balık Restoranı")
+        # and container-governed domain modifiers ("CRN Sigorta ... Hizmetleri Ltd. Şti.") are preserved.
+        np_analysis = (
+            self.morphosyntax.analyze_phrase(name)
+            if self.morphosyntax is not None
+            else None
+        )
+        clause_concrete_head: dict[tuple[int, int], tuple[int, str, str]] = {}
+        clause_container_head: dict[tuple[int, int], tuple[int, str]] = {}
+        if np_analysis is not None and len(np_analysis.tokens) == len(tokens):
+            for c_start, c_end in np_analysis.clause_boundaries:
+                for tok_idx in range(c_end - 1, c_start - 1, -1):
+                    t_info = np_analysis.tokens[tok_idx]
+                    if t_info.phrase_role == "PRIMARY_CONCRETE_HEAD":
+                        h_cid = (
+                            t_info.selected_hypothesis.sense.concept_id
+                            if (
+                                t_info.selected_hypothesis is not None
+                                and t_info.selected_hypothesis.sense is not None
+                            )
+                            else None
+                        )
+                        if h_cid is not None and h_cid in self.root_by_id:
+                            clause_concrete_head[(c_start, c_end)] = (
+                                tok_idx,
+                                t_info.raw_token,
+                                self.root_by_id[h_cid],
+                            )
+                        break
+                    if t_info.phrase_role == "TRANSPARENT_CONTAINER_HEAD":
+                        clause_container_head[(c_start, c_end)] = (
+                            tok_idx,
+                            t_info.raw_token,
+                        )
+                        break
+
+        matched_token_indices: set[int] = set()
         signals: list[EvidenceSignal] = []
-        for _, _, match_text, weight, concept_id, reason, is_poly in filtered_candidates:
+        for s_idx, e_idx, match_text, weight, concept_id, reason, is_poly in filtered_candidates:
             adj_weight = weight
+            adj_reason = reason
+
             if (
                 is_poly
                 and unambiguous_roots
                 and any(root_id != self.root_by_id[concept_id] for root_id in unambiguous_roots)
             ):
                 adj_weight = weight * 0.55
+
+            if np_analysis is not None and len(np_analysis.tokens) == len(tokens):
+                span_tokens = np_analysis.tokens[s_idx:e_idx]
+                if span_tokens and all(
+                    t.phrase_role == "PEELED_LEGAL_SHELL" for t in span_tokens
+                ):
+                    continue
+
+                # Locate the enclosing clause for this span
+                enclosing_clause = next(
+                    (
+                        cb
+                        for cb in np_analysis.clause_boundaries
+                        if cb[0] <= s_idx and e_idx <= cb[1]
+                    ),
+                    None,
+                )
+                if enclosing_clause in clause_concrete_head:
+                    head_idx, head_raw, head_root = clause_concrete_head[enclosing_clause]
+                    if e_idx <= head_idx and self.root_by_id[concept_id] != head_root:
+                        adj_weight = round(min(adj_weight, weight * 0.30), 4)
+                        adj_reason = (
+                            f"{reason} (Morphosyntax: possessor/modifier discounted "
+                            f"before concrete head '{head_raw}')"
+                        )
+                    elif s_idx <= head_idx < e_idx:
+                        head_tok = np_analysis.tokens[head_idx]
+                        if (
+                            head_tok.selected_hypothesis is not None
+                            and head_tok.selected_hypothesis.has_possessive_3sg
+                        ):
+                            adj_weight = round(min(0.95, adj_weight + 0.04), 4)
+                            adj_reason = (
+                                f"{reason} (Morphosyntax: primary concrete head "
+                                f"'{head_tok.selected_hypothesis.segmentation.format_chain()}')"
+                            )
+                elif enclosing_clause in clause_container_head:
+                    cont_idx, cont_raw = clause_container_head[enclosing_clause]
+                    if e_idx <= cont_idx and any(
+                        t.phrase_role == "GOVERNING_DOMAIN_MODIFIER" for t in span_tokens
+                    ):
+                        adj_weight = round(min(0.95, adj_weight * 1.05), 4)
+                        adj_reason = (
+                            f"{reason} (Morphosyntax: domain modifier governing "
+                            f"container head '{cont_raw}')"
+                        )
+
+            matched_token_indices.update(range(s_idx, e_idx))
             signals.append(
                 EvidenceSignal(
                     field="name",
@@ -794,9 +900,30 @@ class KnowledgeGuidedHybridInducer:
                     matched_text=match_text,
                     concept_id=concept_id,
                     weight=adj_weight,
-                    reason=reason,
+                    reason=adj_reason,
                 )
             )
+
+        # Layer 4 Typo Recovery Signals (only for tokens with no direct keyword match)
+        if np_analysis is not None and not is_address_headed_name:
+            for adj in np_analysis.candidate_signals:
+                if (
+                    adj.is_typo_corrected
+                    and adj.concept_id is not None
+                    and adj.concept_id in self.specs_by_id
+                    and adj.token_index not in matched_token_indices
+                    and adj.adjusted_weight >= 0.45
+                ):
+                    signals.append(
+                        EvidenceSignal(
+                            field="name",
+                            source="poi.name",
+                            matched_text=adj.matched_text,
+                            concept_id=adj.concept_id,
+                            weight=adj.adjusted_weight,
+                            reason=f"Typo-corrected '{adj.matched_text}': {adj.reason}",
+                        )
+                    )
 
         if not is_address_headed_name:
             for idiom in detect_venue_idioms(name, include_secondary_hypotheses=True):

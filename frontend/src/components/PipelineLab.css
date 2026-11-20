@@ -940,6 +940,63 @@
   font-size: 13px;
 }
 
+.lab-morpho-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.lab-morpho-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lab-morpho-chip {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid #d5e0d3;
+  background: #f6f9f4;
+  font-size: 11.5px;
+  color: #173b35;
+}
+
+.lab-morpho-chip small {
+  font-size: 10.5px;
+  color: #5b6e64;
+}
+
+.lab-morpho-chip--primary_concrete_head {
+  background: #e1f1e3;
+  border-color: #7eb08a;
+}
+
+.lab-morpho-chip--governing_domain_modifier {
+  background: #e7f0f5;
+  border-color: #8eb2c9;
+}
+
+.lab-morpho-chip--suppressed_possessor_modifier {
+  background: #f9efe7;
+  border-color: #dfb494;
+  opacity: 0.85;
+}
+
+.lab-morpho-chip--peeled_legal_shell {
+  background: #f0f1ee;
+  border-style: dashed;
+  color: #6a756f;
+}
+
+.lab-morpho-chip--transparent_container_head {
+  background: #f4f3e6;
+  border-color: #cfc88e;
+}
+
 @media (max-width: 1080px) {
   .lab-control-grid,
   .lab-stage3-split,

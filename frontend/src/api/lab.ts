@@ -108,11 +108,21 @@ export interface SignalTraceItem {
   reason: string
 }
 
+export interface MorphoToken {
+  raw_token: string
+  decomposition: string
+  phrase_role: string
+  multiplier: number
+  is_typo_corrected: boolean
+  explanation: string
+}
+
 export interface POISignalInspection {
   poi_id: string
   poi_name: string
   external_observations: string[]
   signals: SignalTraceItem[]
+  morphosyntax_tokens?: MorphoToken[]
 }
 
 export interface RelationProposal {
@@ -189,6 +199,7 @@ export interface POIDecisionInspection {
   decision_explanation: string
   external_observations: string[]
   evidence: SignalTraceItem[]
+  morphosyntax_tokens?: MorphoToken[]
 }
 
 export interface LabRunResponse {

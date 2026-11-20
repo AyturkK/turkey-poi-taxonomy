@@ -201,6 +201,17 @@ class SignalTraceItemDTO(BaseModel):
     reason: str
 
 
+class MorphoTokenDTO(BaseModel):
+    """Per-token Turkish morpho-syntactic trace from the 4-layer NLP analyzer."""
+
+    raw_token: str
+    decomposition: str
+    phrase_role: str
+    multiplier: float
+    is_typo_corrected: bool = False
+    explanation: str = ""
+
+
 class POISignalInspectionDTO(BaseModel):
     """Stage 1 raw evidence extracted for a single POI in the hybrid engine."""
 
@@ -208,6 +219,7 @@ class POISignalInspectionDTO(BaseModel):
     poi_name: str
     external_observations: list[str]
     signals: list[SignalTraceItemDTO]
+    morphosyntax_tokens: list[MorphoTokenDTO] = Field(default_factory=list)
 
 
 class RelationProposalDTO(BaseModel):
@@ -288,6 +300,7 @@ class POIDecisionInspectionDTO(BaseModel):
     decision_explanation: str
     external_observations: list[str]
     evidence: list[SignalTraceItemDTO]
+    morphosyntax_tokens: list[MorphoTokenDTO] = Field(default_factory=list)
 
 
 class LabRunResponse(BaseModel):
@@ -1035,6 +1048,31 @@ def _run_staged_pipeline(
     )
 
 
+def _serialize_morphosyntax_tokens(
+    inducer: KnowledgeGuidedHybridInducer,
+    name: str | None,
+) -> list[MorphoTokenDTO]:
+    if not name or inducer.morphosyntax is None:
+        return []
+    analysis = inducer.morphosyntax.analyze_phrase(name)
+    out: list[MorphoTokenDTO] = []
+    for tok in analysis.tokens:
+        sel = tok.selected_hypothesis
+        decomp = sel.segmentation.format_chain() if sel is not None else tok.raw_token
+        is_typo = bool(sel is not None and sel.segmentation.is_typo_corrected)
+        out.append(
+            MorphoTokenDTO(
+                raw_token=tok.raw_token,
+                decomposition=decomp,
+                phrase_role=tok.phrase_role,
+                multiplier=tok.role_weight_multiplier,
+                is_typo_corrected=is_typo,
+                explanation=tok.role_explanation,
+            )
+        )
+    return out
+
+
 def _run_hybrid_pipeline(
     request: LabRunRequest,
     pois: Sequence[POI],
@@ -1089,6 +1127,7 @@ def _run_hybrid_pipeline(
                         for o in poi.attribute_observations
                     ],
                     signals=dto_sigs,
+                    morphosyntax_tokens=_serialize_morphosyntax_tokens(inducer, poi.name),
                 )
             )
     t1_ms = round((perf_counter() - t1) * 1000.0, 1)
@@ -1226,6 +1265,7 @@ def _run_hybrid_pipeline(
         obs_labels = [
             f"{o.key}={str(o.raw_value)[:55]}" for o in poi.attribute_observations
         ]
+        morpho_tokens = _serialize_morphosyntax_tokens(inducer, poi.name)
         if decs:
             top = decs[0]
             reason_text = _STOPPING_EXPLANATIONS.get(
@@ -1255,6 +1295,7 @@ def _run_hybrid_pipeline(
                         )
                         for ev in top.evidence
                     ],
+                    morphosyntax_tokens=morpho_tokens,
                 )
             )
         else:
@@ -1271,6 +1312,7 @@ def _run_hybrid_pipeline(
                     decision_explanation=_STOPPING_EXPLANATIONS["unassigned"],
                     external_observations=obs_labels,
                     evidence=raw_signals_by_poi.get(poi.id, []),
+                    morphosyntax_tokens=morpho_tokens,
                 )
             )
 
