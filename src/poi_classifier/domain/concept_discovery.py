@@ -503,6 +503,8 @@ class TurkishConceptDiscoveryEngine:
             if not poi.name or not poi.name.strip():
                 continue
             raw_name = poi.name.strip()
+            if not is_latin_turkish_text(raw_name):
+                continue
             analysis = self.resolver.analyze_phrase(raw_name)
             if not analysis.constituents:
                 continue
@@ -783,6 +785,8 @@ class TurkishConceptDiscoveryEngine:
             if not poi.name or not poi.name.strip():
                 continue
             raw_name = poi.name.strip()
+            if not is_latin_turkish_text(raw_name):
+                continue
             analysis = self.resolver.analyze_phrase(raw_name)
             if not analysis.parse_branches or not analysis.tokens:
                 continue

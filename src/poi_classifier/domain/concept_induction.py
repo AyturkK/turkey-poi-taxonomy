@@ -23,6 +23,7 @@ and synthesizes a ready-for-expert-review taxonomy proposal (e.g. ``Restoranlar 
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
@@ -379,12 +380,14 @@ def _inflect_turkish_head_plural_possessive(head_lemma: str) -> str:
     """Generate ``head + -lAr + -(s)I`` (e.g. restoran->Restoranları, atölye->Atölyeleri).
 
     Keeps unadapted foreign English head spellings uninflected (e.g. 'Design', 'Studio',
-    'Restaurant') instead of producing unnatural hybrids like 'Hair Designleri'.
+    'Restaurant') and avoids double-inflecting already plural-possessive forms (e.g. 'Evleri').
     """
     norm = normalize_label(head_lemma)
     if not norm:
         return head_lemma
     if norm in _UNADAPTED_FOREIGN_HEADS or any(ch in "wxq" for ch in norm):
+        return _turkish_capitalize(norm)
+    if len(norm) >= 6 and norm.endswith(("ları", "leri")):
         return _turkish_capitalize(norm)
     lv = _last_vowel(norm)
     if lv in _BACK_VOWELS:
@@ -411,6 +414,8 @@ class ConceptFrameOccurrence:
     coordinated_sibling: str | None = None
     instance_context: str | None = None
     idiomatic_concept_id: str | None = None
+    immediate_left_token: str | None = None
+    immediate_left_is_noun: bool = False
 
 
 @dataclass(frozen=True)
@@ -474,18 +479,25 @@ class TurkishConceptInductionEngine:
         return cid.split(".")[0] if cid else ""
 
     def _build_ontology_priors(self) -> None:
-        """Derive head->parent, agentive->parent, label->spec & modifier->spec indices directly from specs."""
+        """Derive head->parent, entropy, compound-pair & modifier->spec indices directly from specs."""
         self._head_parent_counts: dict[str, Counter[str]] = defaultdict(Counter)
+        self._head_root_counts: dict[str, Counter[str]] = defaultdict(Counter)
+        self._head_domain_entropy: dict[str, float] = {}
         self._agentive_parent_counts: Counter[str] = Counter()
         self._lemma_to_specs: dict[str, list[OntologyConceptSpec]] = defaultdict(list)
         self._attr_lemma_to_specs: dict[str, list[OntologyConceptSpec]] = defaultdict(list)
         self._label_lemma_to_specs: dict[str, list[OntologyConceptSpec]] = defaultdict(list)
         self._compound_mod_to_specs: dict[str, list[OntologyConceptSpec]] = defaultdict(list)
+        self._compound_pair_to_specs: dict[tuple[str, str], list[OntologyConceptSpec]] = defaultdict(list)
+        self._compound_pair_fold_to_specs: dict[tuple[str, str], list[OntologyConceptSpec]] = defaultdict(list)
+        self._multiword_phrase_to_specs: dict[tuple[str, ...], list[OntologyConceptSpec]] = defaultdict(list)
+        self._multiword_phrase_fold_to_specs: dict[tuple[str, ...], list[OntologyConceptSpec]] = defaultdict(list)
         self._agentive_stem_to_specs: dict[str, list[OntologyConceptSpec]] = defaultdict(list)
         self._agentive_stem_folded_to_specs: dict[str, list[OntologyConceptSpec]] = defaultdict(list)
 
         for spec in self.specs:
             p2 = self._level2_parent(spec.id)
+            r_dom = self._root_domain(spec.id)
             # Index ontology category label words (e.g. "Eğitim" -> education, "Sağlık" -> health)
             for lbl_tok in TOKEN_PATTERN.findall(spec.label):
                 norm_l = normalize_label(lbl_tok)
@@ -519,20 +531,103 @@ class TurkishConceptInductionEngine:
                     if norm_kw and norm_kw != single:
                         self._lemma_to_specs[norm_kw].append(spec)
                 else:
-                    head_h = _strip_inflectional_for_bootstrap(toks[-1])
+                    stripped_seq = tuple(_strip_inflectional_for_bootstrap(t) for t in toks)
+                    head_h = stripped_seq[-1]
                     if head_h:
                         self._head_parent_counts[head_h][p2] += 1
+                        if r_dom:
+                            self._head_root_counts[head_h][r_dom] += 1
+                    # Index full multi-word ontology phrase & (modifier, head) pair
+                    if all(stripped_seq):
+                        self._multiword_phrase_to_specs[stripped_seq].append(spec)
+                        self._multiword_phrase_fold_to_specs[
+                            tuple(_ascii_fold(t) for t in stripped_seq)
+                        ].append(spec)
+                        if len(stripped_seq) == 2:
+                            pair_key = (stripped_seq[0], stripped_seq[1])
+                            self._compound_pair_to_specs[pair_key].append(spec)
+                            self._compound_pair_fold_to_specs[
+                                (_ascii_fold(pair_key[0]), _ascii_fold(pair_key[1]))
+                            ].append(spec)
                     # Also index modifier before transparent container heads
-                    # (e.g. "eğitim merkezi" -> eğitim: education.courses, "güzellik salonu" -> güzellik)
                     if head_h in _AMBIGUOUS_CONTAINER_HEADS:
-                        mod_m = _strip_inflectional_for_bootstrap(toks[-2])
+                        mod_m = stripped_seq[-2]
                         if mod_m and len(mod_m) >= 3 and mod_m not in CLOSED_CLASS_FUNCTION_WORDS:
                             self._compound_mod_to_specs[mod_m].append(spec)
 
-        # Also incorporate lexicon senses for single-word venue heads (e.g. "atölye", "stüdyo")
+        # Incorporate lexicon senses for single-word venue heads (e.g. "atölye", "stüdyo")
         for head_h, fallback_parent in _PRODUCTIVE_VENUE_HEAD_FALLBACKS.items():
             if not self._head_parent_counts[head_h] and fallback_parent in self.specs_by_id:
                 self._head_parent_counts[head_h][fallback_parent] += 1
+                self._head_root_counts[head_h][self._root_domain(fallback_parent)] += 1
+
+        # Compute information-theoretic Shannon Entropy H(root_domain | head) in bits:
+        # heads distributed across >= 3 disjoint root domains (H >= 1.15 bits) are automatically
+        # recognized as transparent containers even if not listed statically!
+        for head_h, r_counts in self._head_root_counts.items():
+            total_r = sum(r_counts.values())
+            if total_r <= 0:
+                continue
+            entropy = -sum(
+                (cnt / total_r) * math.log2(cnt / total_r)
+                for cnt in r_counts.values()
+                if cnt > 0
+            )
+            self._head_domain_entropy[head_h] = entropy
+
+    def _is_transparent_container_head(self, head_lemma: str) -> bool:
+        """Return True if head is either a static container head or empirically high-entropy (H >= 1.15 bits)."""
+        if head_lemma in _AMBIGUOUS_CONTAINER_HEADS or _ascii_fold(head_lemma) in _AMBIGUOUS_CONTAINER_HEADS_FOLD:
+            return True
+        r_counts = self._head_root_counts.get(head_lemma)
+        if r_counts and len(r_counts) >= 3 and self._head_domain_entropy.get(head_lemma, 0.0) >= 1.15:
+            return True
+        return False
+
+    def _lookup_compound_specs(
+        self,
+        lemma: str,
+        head_lemma: str | None = None,
+    ) -> list[OntologyConceptSpec]:
+        """Lookup ontology specs matching a multi-word ``(lemma, head_lemma)`` or phrase directly."""
+        parts = tuple(_strip_inflectional_for_bootstrap(w) for w in lemma.split() if w)
+        hits: list[OntologyConceptSpec] = []
+        if head_lemma:
+            h_clean = _strip_inflectional_for_bootstrap(head_lemma)
+            if len(parts) == 1:
+                p0 = parts[0]
+                hits.extend(self._compound_pair_to_specs.get((p0, h_clean), ()))
+                if not hits:
+                    hits.extend(
+                        self._compound_pair_fold_to_specs.get(
+                            (_ascii_fold(p0), _ascii_fold(h_clean)), ()
+                        )
+                    )
+            if parts:
+                full_seq = parts if parts[-1] == h_clean else (*parts, h_clean)
+                hits.extend(self._multiword_phrase_to_specs.get(full_seq, ()))
+                if not hits:
+                    hits.extend(
+                        self._multiword_phrase_fold_to_specs.get(
+                            tuple(_ascii_fold(x) for x in full_seq), ()
+                        )
+                    )
+        if len(parts) >= 2:
+            hits.extend(self._multiword_phrase_to_specs.get(parts, ()))
+            if not hits:
+                hits.extend(
+                    self._multiword_phrase_fold_to_specs.get(
+                        tuple(_ascii_fold(x) for x in parts), ()
+                    )
+                )
+        # Deduplicate preserving order
+        seen_ids: set[str] = set()
+        unique: list[OntologyConceptSpec] = []
+        for s in hits:
+            if s.id not in seen_ids:
+                seen_ids.add(s.id)
+                unique.append(s)
+        return unique
 
     # ------------------------------------------------------------------
     # Step 1: Morphosyntactic Frame Extraction per POI
@@ -654,6 +749,7 @@ class TurkishConceptInductionEngine:
         *,
         allow_oov_modifier: bool = True,
         min_lemma_len: int = 3,
+        venue_head_lemma: str | None = None,
     ) -> tuple[bool, str]:
         """Filter out non-Latin tokens, function words, apostrophe clitics, surnames, toponyms & container heads."""
         if not is_latin_turkish_text(token.raw_token):
@@ -701,10 +797,17 @@ class TurkishConceptInductionEngine:
             ):
                 # Venue heads define parent categories, not specialized modifiers
                 return False, ""
-            # Reject pure adjectives that do NOT have a noun entry (unless preserved via -lIk)
+            # Reject descriptive/color adjectives (Zemberek primary POS = ADJ, e.g. 'mavi', 'kırmızı',
+            # 'serbest', 'pratik') unless they carry an explicit ontology sense or form a registered
+            # ontology compound with the venue head (e.g. 'erkek kuaför', 'kuru temizleme').
             if sel.effective_pos == "ADJ" and lemma == sel.root_entry.lemma:
-                entries = self.resolver.lexicon.get_entries(lemma)
-                if not any(e.pos == "NOUN" for e in entries):
+                has_ont_sense = bool(
+                    sel.sense is not None and sel.sense.concept_id is not None
+                )
+                forms_known_comp = bool(
+                    venue_head_lemma and self._lookup_compound_specs(lemma, venue_head_lemma)
+                )
+                if not has_ont_sense and not forms_known_comp:
                     return False, ""
             if sel.sense is not None and sel.sense.sense_id.startswith("PROPER"):
                 return False, ""
@@ -734,13 +837,48 @@ class TurkishConceptInductionEngine:
         analysis: PhraseAnalysisResult,
     ) -> list[ConceptFrameOccurrence]:
         """Extract all morphosyntactic concept frames present in a single analyzed POI."""
+        raw_name = poi.name.strip()
+        # Reject full-POI non-Latin / mixed-script bilingual noise (e.g. Armenian/Arabic + English)
+        # while allowing Turkish/Latin names with standard punctuation (&, /, ', -, .)
+        if not raw_name or any(
+            ch.isalpha() and not is_latin_turkish_text(ch) for ch in raw_name
+        ):
+            return []
+
         tokens = analysis.tokens
         if not tokens:
             return []
 
-        raw_name = poi.name.strip()
         clauses = analysis.clause_boundaries or ((0, len(tokens)),)
         occurrences: list[ConceptFrameOccurrence] = []
+
+        # Helper to capture the immediate left token for Left Accessor Variety boundary expansion
+        def _left_token_info(pos_idx: int, clause_start: int) -> tuple[str | None, bool]:
+            if pos_idx <= clause_start:
+                return None, False
+            lt = tokens[pos_idx - 1]
+            lnorm = lt.normalized_token
+            if (
+                not lnorm
+                or len(lnorm) < 3
+                or lnorm.isdigit()
+                or lnorm in CLOSED_CLASS_FUNCTION_WORDS
+                or lnorm in _NON_CONCEPT_GENERIC_MODIFIERS
+                or _is_toponym_token(lnorm, lt.selected_hypothesis)
+            ):
+                return None, False
+            lsel = lt.selected_hypothesis
+            if lsel is not None:
+                l_lem = _preserve_derived_concept_lemma(lsel)
+                is_noun = bool(
+                    lsel.effective_pos == "NOUN"
+                    and not lsel.has_possessive_3sg
+                    and not lsel.has_agentive
+                    and l_lem not in _NON_CONCEPT_GENERIC_MODIFIERS
+                    and (lsel.sense is None or not lsel.sense.sense_id.startswith("PROPER"))
+                )
+                return l_lem, is_noun
+            return lnorm, False
 
         # Helper to find effective non-legal end index inside a clause
         def _clause_eff_end(cs: int, ce: int) -> int:
@@ -836,11 +974,13 @@ class TurkishConceptInductionEngine:
                         tokens[mod_pos],
                         allow_oov_modifier=is_building_or_container_head,
                         min_lemma_len=(3 if is_building_or_container_head else 2),
+                        venue_head_lemma=head_lemma,
                     )
                     if ok_mod and mod_lemma != head_lemma:
                         inst = self._format_instance_span(tokens, cs, mod_pos)
                         trailing_inst = self._format_instance_span(tokens, head_pos + 1, eff_end + 1)
                         full_inst = inst or trailing_inst or "<STANDALONE>"
+                        left_tok_lem, left_tok_is_noun = _left_token_info(mod_pos, cs)
 
                         # Non-Compositional Idiom Protection ("Halı Saha", "Çay Bahçesi")
                         # OR Bound Possessive Commodity/Equipment Compound ("İş Makineleri", "Su Ürünleri"):
@@ -877,6 +1017,7 @@ class TurkishConceptInductionEngine:
                             ok_prev, prev_lemma = self._is_valid_concept_candidate_token(
                                 tokens[mod_pos - 1],
                                 allow_oov_modifier=False,
+                                venue_head_lemma=head_lemma,
                             )
                             if (
                                 ok_prev
@@ -917,6 +1058,8 @@ class TurkishConceptInductionEngine:
                                 coordinated_sibling=asyndetic_sib,
                                 instance_context=full_inst,
                                 idiomatic_concept_id=idiomatic_cid,
+                                immediate_left_token=left_tok_lem,
+                                immediate_left_is_noun=left_tok_is_noun,
                             )
                         )
             elif not is_vhead and eff_end not in found_agentive_at and eff_end > cs:
@@ -937,6 +1080,7 @@ class TurkishConceptInductionEngine:
                         mod_tok,
                         allow_oov_modifier=False,
                         min_lemma_len=2,
+                        venue_head_lemma=head_sel.root_entry.lemma,
                     )
                     ok_head_noun, head_noun_lemma = self._is_valid_concept_candidate_token(
                         head_tok,
@@ -955,6 +1099,7 @@ class TurkishConceptInductionEngine:
                             self._format_instance_span(tokens, cs, eff_end - 1)
                             or "<STANDALONE>"
                         )
+                        comp_left_lem, comp_left_is_noun = _left_token_info(eff_end - 1, cs)
                         head_surf_norm = normalize_label(head_tok.raw_token)
                         comp_lemma = f"{mod_lemma} {head_surf_norm}"
                         comp_surf = f"{mod_tok.raw_token} {head_tok.raw_token}"
@@ -968,6 +1113,8 @@ class TurkishConceptInductionEngine:
                                 venue_head_lemma=head_noun_lemma,
                                 coordinated_sibling=None,
                                 instance_context=comp_inst,
+                                immediate_left_token=comp_left_lem,
+                                immediate_left_is_noun=comp_left_is_noun,
                             )
                         )
 
@@ -1062,11 +1209,27 @@ class TurkishConceptInductionEngine:
                 if c0_head_lemma is not None and not (c1_has_poss3 and c0_is_bare_modifier):
                     continue
 
+                # Guard nested possessive coordination: in "Ağız ve Diş Sağlığı Polikliniği",
+                # "Sağlığı" (right_mod_pos) carries 3sg possessive and is modified by "Diş" (c1_start),
+                # so "Ağız" coordinates with "Diş" inside "[Ağız ve Diş] Sağlığı", NOT directly with
+                # "Sağlığı" over "Polikliniği"! Skip cross-level false coordination.
+                right_mod_sel = tokens[right_mod_pos].selected_hypothesis
+                if (
+                    right_mod_pos > c1_start
+                    and right_mod_sel is not None
+                    and right_mod_sel.has_possessive_3sg
+                ):
+                    continue
+
                 ok_l, l_lemma = self._is_valid_concept_candidate_token(
-                    tokens[left_mod_pos], allow_oov_modifier=True
+                    tokens[left_mod_pos],
+                    allow_oov_modifier=True,
+                    venue_head_lemma=c1_head_lemma,
                 )
                 ok_r, r_lemma = self._is_valid_concept_candidate_token(
-                    tokens[right_mod_pos], allow_oov_modifier=True
+                    tokens[right_mod_pos],
+                    allow_oov_modifier=True,
+                    venue_head_lemma=c1_head_lemma,
                 )
                 if not (ok_l and ok_r) or l_lemma == r_lemma:
                     continue
@@ -1200,21 +1363,94 @@ class TurkishConceptInductionEngine:
                 0.96,
             )
 
+        # Channel 0: Multi-Word Compound Ontology Match BEFORE standalone lemma!
+        # Checks observed (lemma, venue_head) pairs (and multi-word lemmas) directly against
+        # ontology multi-word keywords so:
+        #   - "Halı Yıkama" / "Koltuk Yıkama" -> services.cleaning (suppressing halı -> retail!)
+        #   - "Sürücü Kursu", "Erkek Kuaförü", "Bayan Kuaförü", "Otobüs Durağı", "Anadolu Lisesi",
+        #     "İmam Hatip Lisesi", "Meslek Lisesi", "Çay Evi/Bahçesi/Ocağı", "Spor Salonu/Kulübü"
+        #     -> reinforce_existing_category on the exact existing leaf instead of creating duplicates!
+        compound_spec_hits: Counter[str] = Counter()
+        total_vh = sum(venue_heads.values())
+        if venue_heads:
+            for h_lem, h_cnt in venue_heads.items():
+                matched_list = self._lookup_compound_specs(lemma, h_lem)
+                if matched_list:
+                    best_c = max(matched_list, key=lambda s: (s.id.count("."), -len(s.id)))
+                    compound_spec_hits[best_c.id] += h_cnt
+        elif " " in lemma:
+            matched_list = self._lookup_compound_specs(lemma, None)
+            if matched_list:
+                best_c = max(matched_list, key=lambda s: (s.id.count("."), -len(s.id)))
+                compound_spec_hits[best_c.id] += 1
+
+        compound_matched_root: str | None = None
+        if compound_spec_hits:
+            top_comp_cid, top_comp_cnt = compound_spec_hits.most_common(1)[0]
+            comp_share = (top_comp_cnt / total_vh) if total_vh > 0 else 1.0
+            comp_spec = self.specs_by_id[top_comp_cid]
+            compound_matched_root = self._root_domain(comp_spec.id)
+            if comp_share >= 0.60 and comp_spec.id.count(".") >= 2 and not has_agentive:
+                # Existing depth >= 3 leaf category directly covers this compound!
+                p_id = (
+                    comp_spec.parent_id
+                    if (comp_spec.parent_id and comp_spec.parent_id in self.specs_by_id)
+                    else self._level2_parent(comp_spec.id)
+                )
+                p_label = self.specs_by_id[p_id].label if p_id and p_id in self.specs_by_id else None
+                return (
+                    "reinforce_existing_category",
+                    comp_spec.id,
+                    comp_spec.label,
+                    p_id,
+                    p_label,
+                    (),
+                    (
+                        f"Bileşik ontoloji eşleşmesi (%{comp_share * 100:.0f} kapsama): "
+                        f"'{_turkish_title(lemma)}' + baş birleşimi mevcut '{p_label} > {comp_spec.label}' "
+                        f"kategorisiyle birebir örtüştü (yinelenen alt kategori açılmadı)",
+                    ),
+                    0.95,
+                )
+            elif comp_share >= 0.50:
+                # Existing depth-2 parent category (e.g. services.cleaning, culture.arts,
+                # sports_outdoors.facilities, services.agriculture, health.clinics) owns this compound!
+                target_comp_parent = (
+                    comp_spec.id
+                    if comp_spec.id.count(".") <= 1
+                    else (
+                        comp_spec.parent_id
+                        if (comp_spec.parent_id and comp_spec.parent_id in self.specs_by_id)
+                        else self._level2_parent(comp_spec.id)
+                    )
+                )
+                parent_scores[target_comp_parent] += 1.65 * comp_share
+                evidence.append(
+                    f"Bileşik ontoloji eşleşmesi: '{_turkish_title(lemma)}' bileşiği doğrudan "
+                    f"'{self.specs_by_id[target_comp_parent].label}' üst dalıyla eşleşti"
+                )
+
         # Pre-check high-purity concrete heads (Right-Headed Domain Dominance Law):
         # Only suppress lemma's standalone sense when concrete heads of another root domain
         # account for the MAJORITY (>= 50%) of this concept's occurrences (e.g. 'Halı Saha':
         # saha=100% sports suppresses halı=retail; 'Balık': 1×'Balık Market' among 6 POIs does NOT).
         total_head_and_agentive = sum(venue_heads.values()) + (2 if has_agentive else 0)
         dominant_concrete_roots: set[str] = set()
+        if compound_matched_root is not None:
+            dominant_concrete_roots.add(compound_matched_root)
         concrete_root_counts: Counter[str] = Counter()
         for head_lemma, h_cnt in venue_heads.items():
-            if head_lemma in _AMBIGUOUS_CONTAINER_HEADS:
+            if self._is_transparent_container_head(head_lemma):
                 continue
             dist = self._head_parent_counts.get(head_lemma)
             if dist:
+                total_d = sum(dist.values())
                 top_p, top_cnt = dist.most_common(1)[0]
-                purity = top_cnt / sum(dist.values())
-                if purity >= 0.75:
+                # Laplace-smoothed purity: a 1-count synthetic fallback (e.g. 'atölye' -> 1/2 = 0.50)
+                # cannot override an explicit ontology domain like 'Sanat' -> culture.arts, whereas
+                # well-evidenced heads ('saha', 'lise', 'yıkama') retain right-headed dominance!
+                smoothed_purity = top_cnt / (total_d + 1.0)
+                if total_d >= 2 and smoothed_purity >= 0.65:
                     concrete_root_counts[self._root_domain(top_p)] += h_cnt
         for r_dom, r_cnt in concrete_root_counts.items():
             if total_head_and_agentive > 0 and (r_cnt / total_head_and_agentive) >= 0.50:
@@ -1233,8 +1469,8 @@ class TurkishConceptInductionEngine:
             )
             if suppressed_by_concrete_head:
                 evidence.append(
-                    f"Sağ-baş alan önceliği: '{lemma}' tekil anlamı ({existing_spec.label}) "
-                    f"farklı sektördeki somut mekân başı nedeniyle bastırıldı"
+                    f"Sağ-baş / bileşik alan önceliği: '{lemma}' tekil anlamı ({existing_spec.label}) "
+                    f"farklı sektördeki somut mekân başı / bileşik nedeniyle bastırıldı"
                 )
                 existing_spec = None
                 is_dedicated_leaf = False
@@ -1249,10 +1485,22 @@ class TurkishConceptInductionEngine:
                         f"(üst kategori: {p_spec.label})"
                     )
             else:
-                # Broader parent or label/domain match (e.g. "eğitim" -> Eğitim, "perde" -> Mobilya ve Halı)
-                parent_scores[existing_spec.id] += 1.15
+                # Broader parent or label/domain match (e.g. "eğitim" -> Eğitim, "perde" -> Mobilya ve Halı).
+                # When the match came ONLY from a compound-modifier/label cue (not a direct single-word
+                # keyword in _lemma_to_specs, e.g. "sağlık" matching "aile sağlığı merkez" -> family_health),
+                # avoid pushing a general domain word down into a narrow depth-3 sibling leaf!
+                target_c1 = existing_spec.id
+                if (
+                    existing_spec.id.count(".") >= 2
+                    and existing_spec.parent_id
+                    and existing_spec.parent_id in self.specs_by_id
+                    and normalize_label(lemma) not in self._lemma_to_specs
+                    and normalize_label(lemma) not in normalize_label(existing_spec.label).split()[:1]
+                ):
+                    target_c1 = existing_spec.parent_id
+                parent_scores[target_c1] += 1.15
                 evidence.append(
-                    f"Alan/üst-kategori eşleşmesi: '{lemma}' ontolojideki '{existing_spec.label}' "
+                    f"Alan/üst-kategori eşleşmesi: '{lemma}' ontolojideki '{self.specs_by_id[target_c1].label}' "
                     f"dalıyla doğrudan ilişkili; altında uzmanlaşmış alt kategori önerilebilir"
                 )
 
@@ -1291,9 +1539,10 @@ class TurkishConceptInductionEngine:
                     f"→ üst dal '{self.specs_by_id[target_parent_id].label}' (+{weight:.2f})"
                 )
 
-        # Channel 3: Observed Venue-Head Type Induction scaled by Empirical Head Domain Purity!
+        # Channel 3: Observed Venue-Head Type Induction scaled by Empirical Head Domain Entropy & Purity!
         for head_lemma, h_count in venue_heads.most_common(6):
-            is_ambig = head_lemma in _AMBIGUOUS_CONTAINER_HEADS
+            is_ambig = self._is_transparent_container_head(head_lemma)
+            head_entropy = self._head_domain_entropy.get(head_lemma, 0.0)
             # Modified 'market' shift: bare 'Market' is grocery, whereas 'Yapı Market',
             # 'Hırdavat Market', 'Çiçek Market' (non-food modifier + market) are retail stores!
             if (
@@ -1317,15 +1566,16 @@ class TurkishConceptInductionEngine:
                 total_h = sum(dist.values())
                 top_p, top_cnt = dist.most_common(1)[0]
                 purity = top_cnt / total_h
-                # Ultra-ambiguous container heads ("merkez": 8 domains, "hizmet": 1 count)
-                # get tiny tie-breaker weight so they NEVER hijack unrelated domains (e.g. Eğitim/Temizlik -> Sağlık!)
+                # Information-theoretic damping: high-entropy transparent containers
+                # (H >= 1.15 bits, e.g. 'merkez', 'salon', 'hizmet') get tiny tie-breaker weight!
                 if is_ambig:
-                    if total_h <= 1 or purity < 0.35:
+                    if total_h <= 1 or purity < 0.35 or head_entropy >= 1.40:
                         base_w = 0.14
                     else:
-                        base_w = 0.55 * purity
+                        base_w = 0.50 * purity
                 else:
-                    base_w = 1.10 * max(0.55, purity)
+                    entropy_factor = max(0.55, 1.0 - 0.25 * head_entropy)
+                    base_w = 1.10 * max(0.55, purity) * entropy_factor
 
                 for p_id, cnt in dist.most_common(3):
                     if p_id not in self.specs_by_id:
@@ -1335,9 +1585,9 @@ class TurkishConceptInductionEngine:
                     parent_scores[p_id] += w
                 if top_p in self.specs_by_id:
                     head_kind = (
-                        f"saydam/taşıyıcı baş, saflık %{purity * 100:.0f}"
+                        f"saydam/yüksek-entropili baş, H={head_entropy:.2f} bit, saflık %{purity * 100:.0f}"
                         if is_ambig
-                        else f"belirleyici mekân başı, saflık %{purity * 100:.0f}"
+                        else f"belirleyici mekân başı, H={head_entropy:.2f} bit, saflık %{purity * 100:.0f}"
                     )
                     evidence.append(
                         f"Mekân başı çıkarımı ({head_kind}): '{_turkish_capitalize(head_lemma)}' ×{h_count} "
@@ -1513,6 +1763,61 @@ class TurkishConceptInductionEngine:
             for alt_v in variants[1:]:
                 occ_by_lemma[canonical_v].extend(occ_by_lemma.pop(alt_v))
 
+        # Information-Theoretic Left-Boundary Expansion (Accessor Variety = 1 Law):
+        # If a non-agentive compound modifier/fragment (e.g. "hatip" in "İmam Hatip Lisesi",
+        # or "kredi kooperatifi" in "Tarım Kredi Kooperatifi") appears in >= min_support POIs
+        # and 100% of those occurrences are immediately preceded by the EXACT SAME common Turkish
+        # NOUN L (left_accessor_variety == 1), automatically expand the concept boundary leftward
+        # to "L + lemma" ("imam hatip", "tarım kredi kooperatifi")!
+        expanded_occ_by_lemma: dict[str, list[ConceptFrameOccurrence]] = {}
+        for lem, occs in occ_by_lemma.items():
+            distinct_pids = {o.poi_id for o in occs}
+            has_ag = any(
+                o.frame_type in {"AGENTIVE_POSSESSIVE_HEAD", "AGENTIVE_PREFIX_TITLE", "AGENTIVE_BARE_HEAD"}
+                for o in occs
+            )
+            if (
+                not has_ag
+                and len(distinct_pids) >= min_support
+                and all(o.frame_type == "COMPOUND_MODIFIER_HEAD" for o in occs)
+                and all(o.immediate_left_token and o.immediate_left_is_noun for o in occs)
+            ):
+                # Canonicalize ASCII-folded variants of the fixed left noun (e.g. "tarim" + "tarım" -> "tarım")
+                folded_lefts = {_ascii_fold(o.immediate_left_token or "") for o in occs}
+                if len(folded_lefts) == 1:
+                    left_variants = [o.immediate_left_token for o in occs if o.immediate_left_token]
+                    left_variants.sort(
+                        key=lambda v: (0 if v != _ascii_fold(v) else 1, v)
+                    )
+                    fixed_left = left_variants[0]
+                    expanded_key = f"{fixed_left} {lem}"
+                    rebased_occs: list[ConceptFrameOccurrence] = []
+                    for o in occs:
+                        # Strip the absorbed fixed_left token from the right edge of instance_context
+                        new_inst = o.instance_context
+                        if new_inst and new_inst != "<STANDALONE>":
+                            itoks = new_inst.split()
+                            if itoks and _ascii_fold(normalize_label(itoks[-1])) == _ascii_fold(fixed_left):
+                                itoks.pop()
+                            new_inst = " ".join(itoks) if itoks else "<STANDALONE>"
+                        rebased_occs.append(
+                            ConceptFrameOccurrence(
+                                poi_id=o.poi_id,
+                                poi_name=o.poi_name,
+                                concept_lemma=expanded_key,
+                                frame_type=o.frame_type,
+                                surface_form=f"{_turkish_capitalize(fixed_left)} {o.surface_form}",
+                                venue_head_lemma=o.venue_head_lemma,
+                                coordinated_sibling=o.coordinated_sibling,
+                                instance_context=new_inst,
+                                idiomatic_concept_id=o.idiomatic_concept_id,
+                            )
+                        )
+                    expanded_occ_by_lemma.setdefault(expanded_key, []).extend(rebased_occs)
+                    continue
+            expanded_occ_by_lemma.setdefault(lem, []).extend(occs)
+        occ_by_lemma = expanded_occ_by_lemma
+
         proposals: list[InducedConceptCategoryProposal] = []
         productive_frame_set: frozenset[ConceptFrameType] = frozenset(
             {
@@ -1619,10 +1924,12 @@ class TurkishConceptInductionEngine:
             )
             distinct_instances = len(instances)
 
-            # Gate 3 (Granularity Quality Filter):
-            # Avoid promoting a single brand name before a concrete head ("Radisson Hotel", "Radisson Plaza")
-            # when it has NO -CI agentive evidence, NO lexicon noun entry, and NO distinct left instances!
+            # Gate 3 (Granularity Quality & Instance Diversity Filter):
+            # Avoid promoting a single brand/adjective/fragment when it has NO -CI agentive
+            # specialization and fewer than 2 independent business instances (e.g. inst=1).
             is_known_dict_word = bool(self.resolver.lexicon.get_entries(lemma))
+            if not has_agentive and distinct_instances < 2:
+                continue
             if (
                 not has_agentive
                 and not has_coord_head
@@ -1720,6 +2027,25 @@ class TurkishConceptInductionEngine:
             elif " " in lemma and lemma.endswith(("ları", "leri")):
                 proposed_cat_label = canon_concept
                 proposed_slug = _slugify_concept_id_segment(lemma)
+            elif " " in lemma and dominant_head is not None:
+                # Multi-word compound: either already ends with singular possessive head
+                # ("jandarma karakolu" -> "Jandarma Karakolları", "tarım kredi kooperatifi" -> "Tarım Kredi Kooperatifleri")
+                # OR is a left-expanded modifier preceding dominant_head ("imam hatip" + "lise" -> "İmam Hatip Liseleri")!
+                lemma_parts = lemma.split()
+                last_stripped = _strip_inflectional_for_bootstrap(lemma_parts[-1])
+                if _ascii_fold(last_stripped) == _ascii_fold(dominant_head):
+                    prefix_title = _turkish_title(" ".join(lemma_parts[:-1]))
+                    proposed_cat_label = (
+                        f"{prefix_title} {_inflect_turkish_head_plural_possessive(dominant_head)}"
+                    )
+                    proposed_slug = _slugify_concept_id_segment(
+                        f"{' '.join(lemma_parts[:-1])} {dominant_head}"
+                    )
+                else:
+                    proposed_cat_label = (
+                        f"{canon_concept} {_inflect_turkish_head_plural_possessive(dominant_head)}"
+                    )
+                    proposed_slug = _slugify_concept_id_segment(f"{lemma} {dominant_head}")
             else:
                 proposed_cat_label = f"{canon_concept} Hizmetleri" if len(venue_heads) >= 2 else f"{canon_concept} Mekanları"
                 proposed_slug = _slugify_concept_id_segment(lemma)

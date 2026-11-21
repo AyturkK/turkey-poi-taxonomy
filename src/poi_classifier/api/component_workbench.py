@@ -54,6 +54,7 @@ from poi_classifier.domain.turkish_morphosyntax import (
     ScoredWordHypothesis,
     TypoAndLoanwordWrapper,
     _ascii_fold,
+    _is_toponym_token,
 )
 from poi_classifier.domain.turkish_np_grammar import (
     GRAMMAR_RULE_LABELS_TR,
@@ -1791,9 +1792,47 @@ def inspect_discovery_gates_module(
             head_pos = eff_end
             is_vhead, head_lemma = ind_engine._is_venue_head_token(tokens[head_pos])
             if is_vhead and head_lemma:
+                # Resolve head's ontology root domain so same-sector occupational modifiers
+                # (e.g. "Muhasebeci" + "Müşavirlik" -> both services) and registered compounds
+                # (e.g. "Sürücü Kursu" -> education.courses.driving) are NEVER mislabeled as surnames!
+                head_root_dom: str | None = None
+                head_sel_w = tokens[head_pos].selected_hypothesis
+                if (
+                    head_sel_w is not None
+                    and head_sel_w.sense is not None
+                    and head_sel_w.sense.concept_id is not None
+                ):
+                    head_root_dom = head_sel_w.sense.concept_id.split(".")[0]
+                elif head_lemma in ind_engine._head_parent_counts:
+                    top_hp = ind_engine._head_parent_counts[head_lemma].most_common(1)[0][0]
+                    head_root_dom = top_hp.split(".")[0]
+
                 for pos in range(cs, head_pos):
                     ag_hyp = ind_engine._extract_agentive_hypothesis(tokens[pos])
                     if ag_hyp is not None:
+                        tok_norm = tokens[pos].normalized_token
+                        ag_lemma = ag_hyp.root_entry.lemma
+                        # Exemption 1: registered ontology compound ("sürücü kursu")
+                        if (
+                            resolver.lexicon.get_compound_sense(tok_norm, head_lemma) is not None
+                            or resolver.lexicon.get_compound_sense(ag_lemma, head_lemma) is not None
+                        ):
+                            continue
+                        # Exemption 2: same-sector occupational modifier ("muhasebeci" + "müşavirlik")
+                        ag_root_dom: str | None = None
+                        if ag_hyp.sense is not None and ag_hyp.sense.concept_id is not None:
+                            ag_root_dom = ag_hyp.sense.concept_id.split(".")[0]
+                        else:
+                            ag_spec, _ = ind_engine._find_direct_existing_spec(ag_lemma)
+                            if ag_spec is not None:
+                                ag_root_dom = ag_spec.id.split(".")[0]
+                        if (
+                            ag_root_dom is not None
+                            and head_root_dom is not None
+                            and ag_root_dom == head_root_dom
+                            and not _is_toponym_token(tok_norm, tokens[pos].selected_hypothesis)
+                        ):
+                            continue
                         key = f"{tokens[pos].raw_token} → {tokens[head_pos].raw_token}"
                         if len(surname_ci_hits[key]) < 4:
                             surname_ci_hits[key].append(raw_name)

@@ -42,14 +42,14 @@ from poi_classifier.domain.turkish_morphosyntax import (
 from poi_classifier.models import POI
 from poi_classifier.text import normalize_label
 
-_HOSPITALITY_CONTAINER_LEMMAS: frozenset[str] = frozenset(
+# Heads that UNAMBIGUOUSLY imply food/dining on their own without needing a food modifier
+# (domain-agnostic containers like "salon", "ev", "konak", "saray", "köşk", "bahçe", "yer"
+# are intentionally EXCLUDED so "Güzellik Salonu", "Düğün Salonu", "Parti Evi", "Osmanlı Konakları"
+# are NEVER misclassified as food!).
+_UNAMBIGUOUS_FOOD_HEAD_LEMMAS: frozenset[str] = frozenset(
     {
-        "yer",
-        "ev",
         "sofra",
         "mutfak",
-        "salon",
-        "bahçe",
         "ocak",
         "restoran",
         "lokanta",
@@ -58,10 +58,13 @@ _HOSPITALITY_CONTAINER_LEMMAS: frozenset[str] = frozenset(
         "kıraathane",
         "pastane",
         "fırın",
-        "köşk",
-        "konak",
-        "saray",
     }
+)
+
+# Genitive-possessive hospitality idiom heads ("Kemal'in Kumpir Yeri", "Hasan'ın Yeri",
+# "Ayşe'nin Mutfağı") — used ONLY inside Schema Family 1 (X'in Y'si)!
+_GENITIVE_HOSPITALITY_HEADS: frozenset[str] = (
+    _UNAMBIGUOUS_FOOD_HEAD_LEMMAS | frozenset({"yer", "ev", "bahçe"})
 )
 
 _INDUSTRIAL_COMMERCIAL_HEAD_LEMMAS: frozenset[str] = frozenset(
@@ -94,16 +97,33 @@ _DOMAIN_ROOT_META: dict[str, tuple[str, str]] = {
     "public": ("Kamu/Güvenlik/İdare Alanı", "Kamu ve Yerel Yönetim"),
     "lodging": ("Konaklama/Konut Türü", "Konaklama ve Konut"),
     "retail": ("Perakende Ürün Uzmanlığı", "Perakende ve Mağazacılık"),
+    # Level-2 sectoral splits for heterogeneous umbrellas ("services" & "sports_outdoors")
+    # so unrelated sectors (e.g. Tarım Kooperatifi vs Erkek Kuaförü, Stadyum vs Tepe,
+    # Güzellik Salonu vs Petrol Ofisi) NEVER conflate at semantic similarity 1.0!
     "services": ("Hizmet/Zanaat Uzmanlığı", "Hizmet, Zanaat ve Ticaret"),
+    "services.personal_care": ("Kişisel Bakım ve Güzellik", "Kişisel Bakım ve Kuaför"),
+    "services.automotive": ("Otomotiv ve Akaryakıt", "Otomotiv ve Akaryakıt"),
+    "services.finance_legal": ("Finans, Banka ve Hukuk", "Finans, Banka ve Hukuk"),
+    "services.agriculture": ("Tarım ve Hayvancılık", "Tarım ve Hayvancılık"),
+    "services.events": ("Etkinlik ve Organizasyon", "Etkinlik ve Toplantı Salonları"),
+    "services.cleaning": ("Temizlik Hizmetleri", "Temizlik ve Kuru Temizleme"),
+    "services.crafts_repair": ("Esnaf, Tamir ve Stüdyo", "Esnaf, Tamir ve Stüdyo"),
+    "services.business": ("İş, İnşaat ve Ticaret", "İş, İnşaat ve Ticaret"),
     "services.industrial": (
         "Sanayi/Ticari Ekipman Kavramı",
         "Sanayi, Üretim ve Ticari Ekipman",
     ),
     "culture": ("Kültür/Sanat Alanı", "Kültür ve Sanat"),
     "sports_outdoors": ("Spor/Rekreasyon Alanı", "Spor ve Açık Alan"),
+    "sports_outdoors.facilities": ("Spor Tesisi / Kulübü", "Spor Tesisleri ve Kulüpleri"),
+    "sports_outdoors.parks": ("Park ve Mesire Alanı", "Parklar ve Rekreasyon"),
+    "sports_outdoors.nature": ("Doğal Alan / Yer Şekli", "Doğal Alanlar ve Yer Şekilleri"),
     "transport": ("Ulaşım/Durak Alanı", "Ulaşım"),
     "address": ("Adres/Yerleşim", "Adres ve Yerleşim"),
 }
+
+# Umbrella roots whose Level-2 sub-sectors are genuinely disjoint business sectors
+_LEVEL2_SPLIT_UMBRELLAS: frozenset[str] = frozenset({"services", "sports_outdoors"})
 
 
 @dataclass(frozen=True)
@@ -194,10 +214,15 @@ def _root_from_concept_id(
         return None
     if cid.startswith("services.business.industrial"):
         return "services.industrial"
+    parts = cid.split(".")
+    if len(parts) >= 2 and parts[0] in _LEVEL2_SPLIT_UMBRELLAS:
+        lvl2 = f"{parts[0]}.{parts[1]}"
+        if lvl2 in _DOMAIN_ROOT_META:
+            return lvl2
     root = resolver.ontology_root_by_id.get(cid)
     if root:
         return root
-    return cid.split(".")[0] if "." in cid else cid
+    return parts[0] if parts else cid
 
 
 def _resolve_semantic_domain(
@@ -221,6 +246,17 @@ def _resolve_semantic_domain(
         ):
             st, dl = _DOMAIN_ROOT_META["address"]
             return "address", st, dl
+
+    # 1.5. Multi-word Compound Lexicon Sense FIRST (e.g. ("güzellik", "salon") -> services,
+    #      ("düğün", "salon") -> services, ("parti", "ev") -> services, ("çay", "ev") -> food,
+    #      ("spor", "salon") -> sports_outdoors, ("halı", "saha") -> sports_outdoors)
+    if norm_c and norm_h:
+        comp_sense = resolver.lexicon.get_compound_sense(norm_c, norm_h)
+        if comp_sense is not None and comp_sense.concept_id is not None:
+            r = _root_from_concept_id(comp_sense.concept_id, resolver)
+            if r and r in _DOMAIN_ROOT_META:
+                st, dl = _DOMAIN_ROOT_META[r]
+                return r, st, dl
 
     # 2. Direct concrete head ontology domain (Turkish Right-Headed Domain Dominance)
     if head_tok is not None and head_tok.selected_hypothesis is not None:
@@ -276,6 +312,32 @@ def _resolve_semantic_domain(
                         st, dl = _DOMAIN_ROOT_META[r]
                         return r, st, dl
 
+        # 4.5. Compound-modifier domain consensus from ontology lexicon:
+        #      if every registered compound starting with norm_c belongs to a single root domain
+        #      (e.g. "güzellik *" -> services, "diş *" -> health, "düğün *" -> services),
+        #      inherit that domain cleanly even before an unseen container head!
+        mod_comp_roots: set[str] = set()
+        for (c_mod, _c_head), c_sense in resolver.lexicon._compound_senses.items():
+            if c_mod == norm_c and c_sense.concept_id:
+                r = _root_from_concept_id(c_sense.concept_id, resolver)
+                if r and r in _DOMAIN_ROOT_META:
+                    mod_comp_roots.add(r)
+        if len(mod_comp_roots) == 1:
+            r = next(iter(mod_comp_roots))
+            st, dl = _DOMAIN_ROOT_META[r]
+            return r, st, dl
+
+    # 4.6. Non-ambiguous head lexicon sense fallback even for domain-bearing container nouns
+    #      such as "konak" (culture.heritage) or "saray" (culture.heritage.castles)
+    if norm_h:
+        for entry in resolver.lexicon.get_entries(norm_h):
+            for sense in entry.senses:
+                if sense.concept_id and not sense.sense_id.startswith("PROPER"):
+                    r = _root_from_concept_id(sense.concept_id, resolver)
+                    if r and r in _DOMAIN_ROOT_META:
+                        st, dl = _DOMAIN_ROOT_META[r]
+                        return r, st, dl
+
     mod_role = _MODIFIER_SEMANTIC_ROLES.get(norm_c, "")
     if any(k in mod_role for k in ("yiyecek", "yemek", "mutfak", "tatlı", "içecek")):
         st, dl = _DOMAIN_ROOT_META["food"]
@@ -285,7 +347,7 @@ def _resolve_semantic_domain(
         st, dl = _DOMAIN_ROOT_META["services.industrial"]
         return "services.industrial", st, dl
 
-    if norm_h in _HOSPITALITY_CONTAINER_LEMMAS:
+    if norm_h in _UNAMBIGUOUS_FOOD_HEAD_LEMMAS:
         st, dl = _DOMAIN_ROOT_META["food"]
         return "food", st, dl
 
@@ -443,7 +505,9 @@ class TurkishConstructionSchemaEngine:
                 mod_tok=mod_tok_ref,
                 resolver=self.resolver,
             )
-            is_hosp = dom_root == "food" or head_lemma in _HOSPITALITY_CONTAINER_LEMMAS
+            is_hosp = dom_root == "food" or (
+                dom_root == "generic" and head_lemma in _GENITIVE_HOSPITALITY_HEADS
+            )
             gram_id = "GENITIVE_POSSESSIVE_NP"
             gram_tmpl = (
                 "[NP_GEN: X + -(n)In] + ([NP_BARE: M]) + [N_POSS3: Y + -(s)I]"
@@ -912,12 +976,63 @@ class TurkishConstructionSchemaEngine:
                         )
                     )
 
-        pairs.sort(
-            key=lambda p: (
-                -(p.semantic_schema_similarity - p.surface_similarity),
-                -p.semantic_schema_similarity,
+        # Map each pair to its (schema_family, domain_root) for cross-sector diversity selection
+        pair_meta: list[tuple[int, str, MultiLevelSimilarityPair]] = []
+        trace_by_name = {t.poi_name: t for t in pair_traces}
+        for p in pairs:
+            ta = trace_by_name.get(p.poi_a)
+            # Prioritize high-signal idiomatic/hospitality/agentive schemas before generic compounds
+            if ta is not None and ta.semantic_id in {
+                "PERSON_OWNED_SPECIALTY_HOSPITALITY_VENUE",
+                "AGENTIVE_SPECIALIST_PERSON",
+            }:
+                fam_prio = 0
+            elif ta is not None and ta.semantic_id.startswith("BRANDED_FOCUSED_VENUE:"):
+                fam_prio = 1
+            else:
+                fam_prio = 2
+            bucket = ta.semantic_id if ta is not None else p.shared_semantic_schema
+            pair_meta.append((fam_prio, bucket, p))
+
+        pair_meta.sort(
+            key=lambda item: (
+                -(item[2].semantic_schema_similarity - item[2].surface_similarity),
+                -item[2].semantic_schema_similarity,
+                item[0],
+                item[2].poi_a.casefold(),
+                item[2].poi_b.casefold(),
             )
         )
+
+        # Greedy POI & cross-sector diversity selection:
+        #   - Pass 1: at most 1 pair per POI and at most 2 pairs per semantic schema bucket
+        #   - Pass 2 (fill if < 10): relax to at most 2 pairs per POI
+        diverse_pairs: list[MultiLevelSimilarityPair] = []
+        selected_keys: set[tuple[str, str]] = set()
+        poi_usage: dict[str, int] = defaultdict(int)
+        bucket_usage: dict[str, int] = defaultdict(int)
+        for _prio, bucket, p in pair_meta:
+            if poi_usage[p.poi_a] >= 1 or poi_usage[p.poi_b] >= 1 or bucket_usage[bucket] >= 2:
+                continue
+            pk = (min(p.poi_a, p.poi_b), max(p.poi_a, p.poi_b))
+            selected_keys.add(pk)
+            diverse_pairs.append(p)
+            poi_usage[p.poi_a] += 1
+            poi_usage[p.poi_b] += 1
+            bucket_usage[bucket] += 1
+            if len(diverse_pairs) >= 10:
+                break
+        if len(diverse_pairs) < 10:
+            for _prio, _bucket, p in pair_meta:
+                pk = (min(p.poi_a, p.poi_b), max(p.poi_a, p.poi_b))
+                if pk in selected_keys or poi_usage[p.poi_a] >= 2 or poi_usage[p.poi_b] >= 2:
+                    continue
+                selected_keys.add(pk)
+                diverse_pairs.append(p)
+                poi_usage[p.poi_a] += 1
+                poi_usage[p.poi_b] += 1
+                if len(diverse_pairs) >= 10:
+                    break
 
         # 3. Identify Recurring Proper / Person Names in Entity Slots (e.g. "Kemal")
         entity_occurrences: dict[str, list[_POIInstanceSchemaTrace]] = defaultdict(list)
@@ -956,4 +1071,4 @@ class TurkishConstructionSchemaEngine:
                 )
             )
 
-        return schemas, pairs[:10], entity_diagnostics
+        return schemas, diverse_pairs, entity_diagnostics

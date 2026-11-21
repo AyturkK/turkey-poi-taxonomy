@@ -1744,8 +1744,31 @@ _TR_QWERTY_NEIGHBORS: dict[str, frozenset[str]] = {
 }
 
 
+# Phonetic & Turkish diacritic confusion pairs eligible for Layer-4 substitution recovery
+_TR_PHONETIC_TYPO_PAIRS: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset(("ı", "i")),
+        frozenset(("o", "ö")),
+        frozenset(("u", "ü")),
+        frozenset(("c", "ç")),
+        frozenset(("s", "ş")),
+        frozenset(("g", "ğ")),
+        frozenset(("d", "t")),
+        frozenset(("b", "p")),
+        frozenset(("k", "g")),
+        frozenset(("f", "v")),
+        frozenset(("m", "n")),
+    }
+)
+
+
 def _is_plausible_typo_match(a: str, b: str, *, root_len: int) -> bool:
-    """High-precision Damerau-Levenshtein=1 check with keyboard-neighbor guard for short roots."""
+    """High-precision Damerau-Levenshtein=1 check with keyboard-neighbor & phonetic guard.
+
+    Prevents unrelated Turkish toponyms/names (e.g. ``"Kanlıca"`` vs ``"kaplıca"``,
+    where ``n`` and ``p`` are neither keyboard neighbors nor phonetically confusable)
+    from being erroneously rewritten into ontology roots.
+    """
 
     la, lb = len(a), len(b)
     if abs(la - lb) > 1 or a == b:
@@ -1756,14 +1779,14 @@ def _is_plausible_typo_match(a: str, b: str, *, root_len: int) -> bool:
         diffs = [i for i in range(la) if a[i] != b[i]]
         if len(diffs) == 1:
             pos = diffs[0]
-            # For short roots (<=5 chars), require first-char match and keyboard adjacency
-            # so distinct Turkish words like "Saraç"/"Saray" or "Çayla"/"Yayla" never collide.
-            if root_len <= 5:
-                if pos == 0:
-                    return False
-                c1, c2 = a[pos], b[pos]
-                return c2 in _TR_QWERTY_NEIGHBORS.get(c1, frozenset())
-            return pos > 0
+            if pos == 0:
+                return False
+            c1, c2 = a[pos], b[pos]
+            if c2 in _TR_QWERTY_NEIGHBORS.get(c1, frozenset()):
+                return True
+            if root_len > 5 and frozenset((c1, c2)) in _TR_PHONETIC_TYPO_PAIRS:
+                return True
+            return False
         if len(diffs) == 2 and diffs[1] == diffs[0] + 1:
             i, j = diffs
             return a[i] == b[j] and a[j] == b[i]
@@ -5036,13 +5059,36 @@ _BOOTSTRAP_VOWEL_DROP_LEMMAS: dict[str, str] = {
 _UNLENITE_TAIL_MAP: dict[str, str] = {"b": "p", "c": "ç", "d": "t"}
 
 
+@lru_cache(maxsize=1)
+def _zemberek_base_lemmas() -> tuple[frozenset[str], frozenset[str]]:
+    """Return ``(exact_lemmas, ascii_folded_lemmas)`` of valid Turkish NOUN/ADJ roots from Zemberek."""
+    entries = _parse_zemberek_dictionary_cached(str(DEFAULT_ZEMBEREK_DICT_PATH.resolve()))
+    exact = frozenset(e.lemma for e in entries if e.pos in {"NOUN", "ADJ"})
+    folded = frozenset(_ascii_fold(lem) for lem in exact if len(lem) >= 4)
+    return exact, folded
+
+
 def _strip_inflectional_for_bootstrap(token: str) -> str:
-    """Strip common Turkish possessive/plural endings when bootstrapping roots."""
+    """Dictionary- & phonology-grounded Turkish possessive/plural stripper for ontology bootstrap.
+
+    Enforces three formal Turkish linguistic invariants:
+      1. Dictionary Root Protection: never mutilate words that are already valid Turkish
+         NOUN/ADJ lemmas in Zemberek or ontology modifier lists (e.g. ``anadolu``, ``parti``,
+         ``endüstri``, ``tedavi``, ``gösteri``, ``türkü``, ``vergi``, ``garanti``, ``kredi``).
+      2. Buffer-``s`` Phonological Law: ``-sı/-si/-su/-sü`` is ONLY valid after a vowel-final
+         stem (``lise+si``, ``hastane+si``). Consonant-final stems (``servis+i``, ``tesis+i``,
+         ``kompleks+i``, ``kurs+u``) fall through cleanly to ``-I``.
+      3. Final-Stop Unlenition (``b/c/d/ğ -> p/ç/t/k``) verified against known roots
+         (e.g. ``kulübü -> kulüp``, ``mescidi -> mescit``, ``durağı -> durak``).
+    """
 
     norm = normalize_label(token)
+    if not norm:
+        return norm
     if (
         norm in _EXPLICIT_CONCRETE_HEAD_LEMMAS
         or norm in _LEGAL_SHELL_LEMMAS
+        or norm in _DOMAIN_MODIFIER_LEMMAS
         or norm in _UNSTRIPPABLE_BOOTSTRAP_LEMMAS
     ):
         return norm
@@ -5050,42 +5096,83 @@ def _strip_inflectional_for_bootstrap(token: str) -> str:
         return _BOOTSTRAP_VOWEL_DROP_LEMMAS[norm]
     if norm == "garı":
         return "gar"
-    # Do not strip the final vowel of agentive nouns like "dondurmacı", "kebapçı", "hamsici"
+
+    z_exact, z_folded = _zemberek_base_lemmas()
+    # 1. Never strip words that are ALREADY standalone Turkish dictionary NOUN/ADJ lemmas
+    #    (protects parti, vergi, garanti, ekonomi, kredi, endüstri, tedavi, gösteri, türkü, yeminli, etc.)
+    if norm in z_exact:
+        return norm
+
+    # Protect derived agentive nouns ("dondurmacı", "kebapçı", "hamsici", "sürücü")
     if len(norm) >= 5 and norm.endswith(("cı", "ci", "cu", "cü", "çı", "çi", "çu", "çü")):
         return norm
-    # Guard compound plural/possessive endings so "evleri" / "odası" do not fall through to bare -ı/-i
-    for long_suf in ("ları", "leri", "sı", "si", "su", "sü"):
-        if norm.endswith(long_suf):
-            if len(norm) - len(long_suf) >= 4:
-                return norm[: -len(long_suf)]
-            return norm
-    for suf in ("ğı", "ği", "ğu", "ğü", "ı", "i", "u", "ü"):
-        min_stem = (
-            3
-            if suf in ("ğı", "ği", "ğu", "ğü")
-            else 2
+
+    def _is_valid_stem(cand: str) -> bool:
+        return (
+            cand in z_exact
+            or cand in _EXPLICIT_CONCRETE_HEAD_LEMMAS
+            or cand in _CONTAINER_HEAD_LEMMAS
+            or cand in _ADDRESS_HEAD_LEMMAS
+            or cand in _DOMAIN_MODIFIER_LEMMAS
+            or cand.endswith(("lık", "lik", "luk", "lük", "hane", "okul"))
+            or (len(cand) >= 4 and _ascii_fold(cand) in z_folded)
         )
-        if norm.endswith(suf) and len(norm) - len(suf) >= 4:
-            stem = norm[: -len(suf)]
-            if suf in ("ğı", "ği", "ğu", "ğü"):
-                return stem + "k"
-            if stem[-1] in _UNLENITE_TAIL_MAP:
-                unlenited = stem[:-1] + _UNLENITE_TAIL_MAP[stem[-1]]
-                if (
-                    unlenited in _EXPLICIT_CONCRETE_HEAD_LEMMAS
-                    or unlenited in _DOMAIN_MODIFIER_LEMMAS
-                ):
-                    return unlenited
-            return stem
-        if norm.endswith(suf) and len(norm) - len(suf) >= min_stem:
-            stem = norm[: -len(suf)]
-            cand = stem + "k" if suf in ("ğı", "ği", "ğu", "ğü") else stem
-            if (
-                cand in _EXPLICIT_CONCRETE_HEAD_LEMMAS
-                or cand in _CONTAINER_HEAD_LEMMAS
-                or cand in _ADDRESS_HEAD_LEMMAS
-            ):
+
+    # 2. Plural + 3sg possessive (-ları / -leri): strip when stem length >= 4
+    #    (keeps plural housing-estate sense "evleri" intact while stripping "tesisleri -> tesis", "sinemaları -> sinema")
+    for plur_suf in ("ları", "leri"):
+        if norm.endswith(plur_suf):
+            stem = norm[: -len(plur_suf)]
+            if len(stem) >= 4:
+                return stem
+            return norm
+
+    # 3. Buffer-s 3sg possessive (-sı / -si / -su / -sü): ONLY phonologically valid after a VOWEL,
+    #    AND yield to a longer valid consonant-final root under Turkish root-economy!
+    #    (e.g. "servis" + "-i" beats "servi" + "-si"; "tesis" + "-i" beats "tesi" + "-si";
+    #    "kompleks" + "-i" & "kurs" + "-u" have consonant stems so fall through to -I cleanly!)
+    for buf_suf in ("sı", "si", "su", "sü"):
+        if norm.endswith(buf_suf):
+            longer_stem = norm[:-1]
+            if _is_valid_stem(longer_stem):
+                return longer_stem
+            stem = norm[: -len(buf_suf)]
+            if stem and stem[-1] in _VOWELS:
+                if len(stem) >= 4:
+                    return stem
+                # Keep "odası" (chamber/guild) intact rather than collapsing to bare "oda"
+                return norm
+
+    # 4. Consonant-stem 3sg possessive: k-lenition (-ğı/-ği/-ğu/-ğü) and bare -ı/-i/-u/-ü
+    for suf in ("ğı", "ği", "ğu", "ğü"):
+        if norm.endswith(suf) and len(norm) - len(suf) >= 3:
+            cand = norm[: -len(suf)] + "k"
+            if len(norm) - len(suf) >= 4 or _is_valid_stem(cand):
                 return cand
+
+    for suf in ("ı", "i", "u", "ü"):
+        if norm.endswith(suf) and len(norm) >= 3:
+            stem = norm[:-1]
+            # Final-stop unlenition: b/c/d -> p/ç/t (kulüb -> kulüp, mescid -> mescit, yurd -> yurt)
+            if stem and stem[-1] in _UNLENITE_TAIL_MAP:
+                unlenited = stem[:-1] + _UNLENITE_TAIL_MAP[stem[-1]]
+                if _is_valid_stem(unlenited):
+                    return unlenited
+            # Direct stem verification (handles kurs+u, tesis+i, servis+i, kompleks+i, okul+u, ev+i, yer+i, göl+ü, cami+i)
+            if _is_valid_stem(stem) and (
+                len(stem) >= 4
+                or stem in _EXPLICIT_CONCRETE_HEAD_LEMMAS
+                or stem in _CONTAINER_HEAD_LEMMAS
+                or stem in _ADDRESS_HEAD_LEMMAS
+                or stem == "cami"
+            ):
+                return stem
+            # Fallback for longer OOV Turkish compounds ending in vowel-harmonized -I
+            if len(stem) >= 5 and stem[-1] not in _VOWELS and stem[-1] not in _UNLENITE_TAIL_MAP:
+                lv = _last_vowel(stem)
+                if lv is not None and _FOUR_WAY_HARMONY.get(lv) == suf:
+                    return stem
+
     return norm
 
 

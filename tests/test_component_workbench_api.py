@@ -433,5 +433,125 @@ def test_discovery_gates_async_job_progress_eta_and_cancellation() -> None:
     assert cancelled_job["cancel_requested"] is True
 
 
+def test_principled_turkish_algorithms_bootstrap_entropy_boundary_and_sectoral_coherence() -> None:
+    """Regression suite covering 8 principled linguistic & statistical algorithms."""
+    from poi_classifier.domain.turkish_morphosyntax import (
+        DEFAULT_TURKISH_MORPHOSYNTAX,
+        _strip_inflectional_for_bootstrap,
+    )
+
+    # 1. Dictionary- & phonology-grounded bootstrap lemmatizer never mutilates Turkish roots
+    #    and enforces Turkish buffer-s phonology (servisi -> servis, kursu -> kurs, kulübü -> kulüp)
+    assert _strip_inflectional_for_bootstrap("anadolu") == "anadolu"
+    assert _strip_inflectional_for_bootstrap("parti") == "parti"
+    assert _strip_inflectional_for_bootstrap("endüstri") == "endüstri"
+    assert _strip_inflectional_for_bootstrap("tedavi") == "tedavi"
+    assert _strip_inflectional_for_bootstrap("servisi") == "servis"
+    assert _strip_inflectional_for_bootstrap("tesisi") == "tesis"
+    assert _strip_inflectional_for_bootstrap("kursu") == "kurs"
+    assert _strip_inflectional_for_bootstrap("kulübü") == "kulüp"
+
+    # 2. Keyboard/phonetic typo guard prevents "Kanlıca" -> "kaplıca" hallucination
+    kanlica_hyps = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.process_word_with_fallback("Kanlıca")
+    assert all(h.root_entry.lemma != "kaplıca" for h in kanlica_hyps)
+
+    # 3. End-to-end discovery checks: compound-first parent, left-boundary expansion,
+    #    non-Latin filtering, sectoral convergence coherence, and occupational -CI exemption
+    resp = client.post(
+        "/api/components/discovery-gates",
+        json={
+            "source": "manual",
+            "min_support": 2,
+            "pois": [
+                # Anadolu Lisesi & Sürücü Kursu -> reinforce existing, no "Anadol" or "Kursuları"
+                "Şarköy Anadolu Lisesi",
+                "Atatürk Anadolu Lisesi",
+                "Huzur Sürücü Kursu",
+                "Cerit Sürücü Kursu",
+                # Left-boundary expansion (Accessor Variety = 1): Hatip -> İmam Hatip
+                "Sincik Anadolu İmam Hatip Lisesi",
+                "Şehit Mustafa Koçak Kız Anadolu İmam Hatip Lisesi",
+                # Compound-first parent: Halı/Koltuk Yıkama -> Temizlik ve Kuru Temizleme (NOT Mağazalar!)
+                "Atlas Halı ve Koltuk Yıkama",
+                "Güneş Halı ve Koltuk Yıkama",
+                # Singular possessive compound pluralization -> Jandarma Karakolları (NOT Mekanları!)
+                "Hacılar Jandarma Karakolu",
+                "Geçitli Jandarma Karakolu",
+                # Same-sector -CI modifier ("Muhasebeci" + "Müşavirlik") exempt from surname guard
+                "Finad Serbest Muhasebeci Mali Müşavirlik Ltd Şti",
+                # Disjoint sectors must NEVER converge semantically ("Güzellik Salonu" vs "Pastanesi",
+                # "Tarım Kredi Kooperatifi" vs "Erkek Kuaförü")
+                "Anka Saç Tasarım ve Güzellik Salonu",
+                "Elit Güzellik Salonu",
+                "Manisa Çetinkaya Pastanesi",
+                "Dostlar Çay Evi",
+                "1597 Sayılı Doğanyol Tarım Kredi Kooperatifi",
+                "1964 Sayılı Kürecik Tarım Kredi Kooperatifi",
+                "Atılgan Erkek Kuaförü",
+                "Emrah Erkek Kuaförü",
+                # Mixed-script non-Latin noise must be filtered out
+                "Կոնտուր Արտ Ստուդիո-Contour Art Studio",
+                "Sotiris Vasilas Hair Art Studio",
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    by_lemma = {p["concept_lemma"]: p for p in data["accepted_paradigms"]}
+
+    # No stem mutilation or double inflection
+    assert "anadol" not in by_lemma
+    assert "anadolu" in by_lemma
+    assert by_lemma["anadolu"]["proposed_category_label"] == "Anadolu Liseleri"
+    assert by_lemma["anadolu"]["taxonomy_action"] == "reinforce_existing_category"
+
+    assert "sürücü" in by_lemma
+    assert by_lemma["sürücü"]["proposed_category_label"] == "Sürücü Kursları"
+    assert by_lemma["sürücü"]["taxonomy_action"] == "reinforce_existing_category"
+
+    # Left-boundary expansion turns "hatip" -> "imam hatip" and "kredi kooperatifi" -> "tarım kredi kooperatifi"
+    assert "hatip" not in by_lemma
+    assert "imam hatip" in by_lemma
+    assert by_lemma["imam hatip"]["proposed_category_label"] == "İmam Hatip Liseleri"
+    assert by_lemma["imam hatip"]["taxonomy_action"] == "reinforce_existing_category"
+
+    assert "tarım kredi kooperatifi" in by_lemma
+    assert by_lemma["tarım kredi kooperatifi"]["proposed_category_label"] == "Tarım Kredi Kooperatifleri"
+
+    # Halı & Koltuk Yıkama map to Temizlik ve Kuru Temizleme, NOT Mağazalar
+    assert "halı" in by_lemma
+    assert by_lemma["halı"]["suggested_parent_id"] == "services.cleaning"
+    assert "koltuk" in by_lemma
+    assert by_lemma["koltuk"]["suggested_parent_id"] == "services.cleaning"
+
+    # Clean pluralization of singular possessive compounds
+    assert "jandarma karakolu" in by_lemma
+    assert by_lemma["jandarma karakolu"]["proposed_category_label"] == "Jandarma Karakolları"
+
+    # Mixed-script Armenian string filtered out
+    assert "art" not in by_lemma
+
+    # Occupational/compound -CI modifiers NOT blocked by pre_head_surname_guard
+    surname_cands = [
+        g["candidate"]
+        for g in data["gate_diagnostics"]
+        if g["gate_name"] == "pre_head_surname_guard"
+    ]
+    assert all("Sürücü" not in c for c in surname_cands)
+    assert all("Muhasebeci" not in c for c in surname_cands)
+
+    # Strict Level-2 sectoral coherence on similarity convergences
+    for pair in data["similarity_convergences"]:
+        pset = {pair["poi_a"], pair["poi_b"]}
+        assert not (
+            "Anka Saç Tasarım ve Güzellik Salonu" in pset
+            and ("Manisa Çetinkaya Pastanesi" in pset or "Dostlar Çay Evi" in pset)
+        )
+        assert not (
+            any("Tarım Kredi Kooperatifi" in x for x in pset)
+            and any("Erkek Kuaförü" in x for x in pset)
+        )
+
+
 
 
