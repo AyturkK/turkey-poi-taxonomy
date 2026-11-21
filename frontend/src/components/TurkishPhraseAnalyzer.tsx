@@ -122,13 +122,36 @@ const STATUS_BADGE_MAP: Record<
   abstain: { label: 'Çekinildi (Abstain)', className: 'ana-status--abstain' },
 }
 
-export function TurkishPhraseAnalyzer() {
-  const [mode, setMode] = useState<'single' | 'corpus'>('single')
-  const [text, setText] = useState('Osman Halı Saha')
-  const [menu, setMenu] = useState('')
+interface TurkishPhraseAnalyzerProps {
+  initialPhrase?: string
+  initialMenu?: string
+  initialMode?: 'single' | 'corpus'
+  seedNonce?: number
+}
+
+export function TurkishPhraseAnalyzer({
+  initialPhrase,
+  initialMenu,
+  initialMode,
+  seedNonce = 0,
+}: TurkishPhraseAnalyzerProps = {}) {
+  const [mode, setMode] = useState<'single' | 'corpus'>(initialMode ?? 'single')
+  const [text, setText] = useState(initialPhrase ?? 'Osman Halı Saha')
+  const [menu, setMenu] = useState(initialMenu ?? '')
   const [reviews, setReviews] = useState('')
   const [website, setWebsite] = useState('')
-  const [showContextFields, setShowContextFields] = useState(false)
+  const [showContextFields, setShowContextFields] = useState(Boolean(initialMenu))
+  const [showGuide, setShowGuide] = useState(false)
+
+  useEffect(() => {
+    if (seedNonce <= 0) return
+    if (initialMode) setMode(initialMode)
+    if (initialPhrase !== undefined) setText(initialPhrase)
+    if (initialMenu !== undefined) {
+      setMenu(initialMenu)
+      if (initialMenu.trim()) setShowContextFields(true)
+    }
+  }, [seedNonce, initialPhrase, initialMenu, initialMode])
 
   const [result, setResult] = useState<PhraseAnalyzeResponse | null>(null)
   const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null)
@@ -290,26 +313,70 @@ export function TurkishPhraseAnalyzer() {
         </div>
       </header>
 
-      <div className="ana-mode-tabs" role="tablist" aria-label="Çözümleyici modu">
+      <div className="ana-mode-row">
+        <div className="ana-mode-tabs" role="tablist" aria-label="Çözümleyici modu">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'single'}
+            className={`ana-mode-tab ${mode === 'single' ? 'ana-mode-tab--active' : ''}`}
+            onClick={() => setMode('single')}
+          >
+            Tekli İfade Çözümleyici (CYK + 4 Katman)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'corpus'}
+            className={`ana-mode-tab ${mode === 'corpus' ? 'ana-mode-tab--active' : ''}`}
+            onClick={() => setMode('corpus')}
+          >
+            Veriden Örüntü &amp; Kavram Keşfi (Uzman Önerisi)
+          </button>
+        </div>
+
         <button
           type="button"
-          role="tab"
-          aria-selected={mode === 'single'}
-          className={`ana-mode-tab ${mode === 'single' ? 'ana-mode-tab--active' : ''}`}
-          onClick={() => setMode('single')}
+          className="ana-guide-toggle"
+          aria-expanded={showGuide}
+          onClick={() => setShowGuide((v) => !v)}
         >
-          Tekli İfade Çözümleyici (CYK + 4 Katman)
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'corpus'}
-          className={`ana-mode-tab ${mode === 'corpus' ? 'ana-mode-tab--active' : ''}`}
-          onClick={() => setMode('corpus')}
-        >
-          Veriden Örüntü &amp; Kavram Keşfi (Uzman Önerisi)
+          {showGuide ? 'Rehberi Gizle ▲' : 'Bu sayfadaki bileşenler ne yapar? ▼'}
         </button>
       </div>
+
+      {showGuide && (
+        <section className="ana-guide-strip" aria-label="Sade Türkçe bileşen rehberi">
+          <div className="ana-guide-item">
+            <strong>1. Kelime &amp; Ek Analizi (Katman 1–2 &amp; 4)</strong>
+            <p>
+              Her sözcüğü Türkçe köküne ve eklerine ayırır (<code>döner + -ci + -si</code>),
+              yazım hatası varsa (<code>Bsnkası → banka + -sı</code>) onarır.
+            </p>
+          </div>
+          <div className="ana-guide-item">
+            <strong>2. Türkçe Tamlama Ağacı (CYK Grameri)</strong>
+            <p>
+              Belirtisiz, belirtili ve zincirleme isim tamlamalarının tüm dilbilgisel
+              gruplamalarını üretir (<code>[[Akköy Park] [Çay Bahçesi]]</code>).
+            </p>
+          </div>
+          <div className="ana-guide-item">
+            <strong>3. Anlam &amp; Kanıt Kararı (Katman 3 + Sınıflandırıcı)</strong>
+            <p>
+              Sağdaki asıl mekân başını öne çıkarır, sol özel ad/markaları bastırır ve
+              kanıt yetersizse yanlış tahmin yapmak yerine çekinir.
+            </p>
+          </div>
+          <div className="ana-guide-item">
+            <strong>4. Veriden Kavram Keşfi &amp; Canlı Öğrenme</strong>
+            <p>
+              Çok sayıda POI&apos;den yeni Türkiye kavramlarını (ör. <em>Kumpirciler</em>,{' '}
+              <em>Kahvaltı Salonları</em>) bulup uzman onayıyla canlı sınıflandırıcıya ekler.
+            </p>
+          </div>
+        </section>
+      )}
 
       {customState && customState.count > 0 && (
         <div

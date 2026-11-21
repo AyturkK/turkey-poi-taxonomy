@@ -273,6 +273,26 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         min_descent_confidence=0.70,
     ),
     OntologyConceptSpec(
+        id="food.restaurants.fast_food",
+        label="Fast Food ve Burger",
+        parent_id="food.restaurants",
+        keywords=(
+            "fast food",
+            "burger",
+            "hamburger",
+            "burgerci",
+            "sandviç",
+            "sandwich",
+            "tostçu",
+            "tost",
+            "tavuk dünyası",
+            "fried chicken",
+        ),
+        attribute_keywords=("burger", "hamburger", "patates kızartması", "tost", "sandviç", "çıtır tavuk"),
+        agentive_stems=("burger", "tost"),
+        min_descent_confidence=0.58,
+    ),
+    OntologyConceptSpec(
         id="food.cafe",
         label="Kafe ve Çay Mekanları",
         parent_id="food",
@@ -544,7 +564,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="health.clinics",
         label="Poliklinikler ve Merkezler",
         parent_id="health",
-        keywords=("poliklinik", "polikliniği", "sağlık merkezi", "sağlık ocağı", "sağlık hizmetleri", "klinik", "kliniği", "clinic", "muayenehane", "tüp bebek", "saç ekim", "sağlık kabini", "ambulans", "ambulans servisi", "acil sağlık"),
+        keywords=("poliklinik", "polikliniği", "sağlık merkezi", "sağlık ocağı", "sağlık hizmetleri", "klinik", "kliniği", "clinic", "muayenehane", "tüp bebek", "saç ekim", "sağlık kabini", "ambulans", "ambulans servisi", "acil sağlık", "kan merkezi", "kızılay"),
         min_descent_confidence=0.52,
     ),
     OntologyConceptSpec(
@@ -595,7 +615,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="health.pharmacy_medical.vet",
         label="Veteriner Klinikleri",
         parent_id="health.pharmacy_medical",
-        keywords=("veteriner", "pet klinik", "hayvan hastane"),
+        keywords=("veteriner", "veteriner kliniği", "veteriner klinik", "pet klinik", "hayvan hastane", "vet"),
         min_descent_confidence=0.60,
     ),
     # =========================================================================
@@ -805,7 +825,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="retail.stores.clothing",
         label="Giyim ve Tekstil",
         parent_id="retail.stores",
-        keywords=("giyim", "butik", "boutique", "tekstil", "ayakkabı", "terzi", "moda", "konfeksiyon"),
+        keywords=("giyim", "butik", "boutique", "tekstil", "ayakkabı", "moda", "konfeksiyon", "lc waikiki"),
         min_descent_confidence=0.58,
     ),
     OntologyConceptSpec(
@@ -835,7 +855,14 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="retail.stores.electronics",
         label="Elektronik",
         parent_id="retail.stores",
-        keywords=("elektronik", "bilgisayar", "telefon", "bilişim", "teknoloji", "iletişim", "gsm"),
+        keywords=("elektronik", "bilgisayar", "telefon", "bilişim", "teknoloji", "iletişim", "gsm", "teknosa", "mediamarkt"),
+        min_descent_confidence=0.58,
+    ),
+    OntologyConceptSpec(
+        id="retail.stores.hardware",
+        label="Yapı Market ve Hırdavat",
+        parent_id="retail.stores",
+        keywords=("yapı market", "hırdavat", "hırdavat market", "nalbur", "nalburiye", "inşaat malzemeleri", "koçtaş", "bauhaus"),
         min_descent_confidence=0.58,
     ),
     # =========================================================================
@@ -858,7 +885,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="services.personal_care.hair",
         label="Kuaförler ve Berberler",
         parent_id="services.personal_care",
-        keywords=("kuaför", "kuaförü", "berber", "berberi", "saç tasarım", "coiffeur", "hair", "hair studio", "hair salon", "hair design"),
+        keywords=("kuaför", "kuaförü", "berber", "berberi", "saç tasarım", "coiffeur", "hair", "hair studio", "hair salon", "hair design", "salon makas"),
         min_descent_confidence=0.58,
     ),
     OntologyConceptSpec(
@@ -914,7 +941,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="services.automotive.wash_tire",
         label="Oto Yıkama ve Lastik",
         parent_id="services.automotive",
-        keywords=("oto yıkama", "oto lastik", "lastik", "car care", "car wash"),
+        keywords=("oto yıkama", "oto lastik", "lastik", "car care", "car wash", "autocar", "auto care"),
         min_descent_confidence=0.60,
     ),
     OntologyConceptSpec(
@@ -935,7 +962,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="services.finance_legal.banks",
         label="Bankalar",
         parent_id="services.finance_legal",
-        keywords=("banka", "bankası", "bank", "atm"),
+        keywords=("banka", "bankası", "bank", "atm", "bankamatik"),
         min_descent_confidence=0.58,
     ),
     OntologyConceptSpec(
@@ -1122,6 +1149,40 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         keywords=("düğün salonu", "konferans salonu", "balo salonu", "parti evi", "sosyal tesisleri", "sosyal tesis"),
         min_descent_confidence=0.58,
     ),
+    OntologyConceptSpec(
+        id="services.cleaning",
+        label="Temizlik ve Kuru Temizleme",
+        parent_id="services",
+        keywords=(
+            "kuru temizleme",
+            "dry clean",
+            "halı yıkama",
+            "koltuk yıkama",
+            "temizlik hizmet",
+            "temizlik şirketi",
+            "çamaşırhane",
+        ),
+        min_descent_confidence=0.58,
+    ),
+    OntologyConceptSpec(
+        id="services.crafts_repair",
+        label="Esnaf, Tamir ve Stüdyo Hizmetleri",
+        parent_id="services",
+        keywords=(
+            "çilingir",
+            "anahtarcı",
+            "terzi",
+            "terzihane",
+            "fotoğrafçı",
+            "fotoğraf stüdyosu",
+            "stüdyo fotoğraf",
+            "lostra",
+            "saat tamir",
+            "tamirci",
+        ),
+        agentive_stems=("anahtar", "fotoğraf", "çilingir"),
+        min_descent_confidence=0.58,
+    ),
     # =========================================================================
     # 8. KAMU VE YEREL YÖNETİM (Public & Local Government)
     # =========================================================================
@@ -1255,7 +1316,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="sports_outdoors.facilities",
         label="Spor Tesisleri",
         parent_id="sports_outdoors",
-        keywords=("spor tesis", "stadyum", "stat", "yüzme havuzu", "havuz"),
+        keywords=("spor tesis", "stadyum", "stat", "yüzme havuzu", "havuz", "sports arena", "spor kompleksi"),
         min_descent_confidence=0.52,
     ),
     OntologyConceptSpec(
@@ -1269,7 +1330,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="sports_outdoors.facilities.gyms",
         label="Spor Salonları ve Kulüpleri",
         parent_id="sports_outdoors.facilities",
-        keywords=("spor salon", "spor kulübü", "fitness", "pilates", "gym", "spor merkezi", "personal training", "fit studio"),
+        keywords=("spor salon", "spor kulübü", "fitness", "pilates", "gym", "spor merkezi", "personal training", "fit studio", "fit studios"),
         min_descent_confidence=0.58,
     ),
     OntologyConceptSpec(

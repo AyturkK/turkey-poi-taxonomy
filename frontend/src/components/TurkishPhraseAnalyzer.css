@@ -1576,8 +1576,64 @@
   color: #145235;
 }
 
+.ana-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ana-guide-toggle {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #cbd9cd;
+  background: #f6faf6;
+  color: #1d5140;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ana-guide-toggle:hover {
+  background: #e7f3ea;
+}
+
+.ana-guide-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #f5faf6;
+  border: 1px solid #cfe0d2;
+}
+
+.ana-guide-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #dce6dd;
+}
+
+.ana-guide-item strong {
+  font-size: 12.5px;
+  color: #154537;
+}
+
+.ana-guide-item p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #4f6459;
+}
+
 @media (max-width: 820px) {
-  .ana-context-grid {
+  .ana-context-grid,
+  .ana-guide-strip {
     grid-template-columns: 1fr;
   }
 }

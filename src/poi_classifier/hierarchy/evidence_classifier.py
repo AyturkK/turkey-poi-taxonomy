@@ -1007,6 +1007,7 @@ class KnowledgeGuidedHybridInducer:
                     and adj.token_index not in matched_token_indices
                     and adj.adjusted_weight >= 0.45
                 ):
+                    matched_token_indices.add(adj.token_index)
                     signals.append(
                         EvidenceSignal(
                             field="name",
@@ -1017,6 +1018,76 @@ class KnowledgeGuidedHybridInducer:
                             reason=f"Typo-corrected '{adj.matched_text}': {adj.reason}",
                         )
                     )
+
+            # General Morphosyntax Fallbacks for unmatched tokens:
+            # 1) Derived agentive -CI + -lIk professions ("Fotoğrafçılık", "Çilingirlik", "Kuyumculuk")
+            # 2) Purely OOV fused Turkish compound right-heads ("Baydöner", "Etdöner", "Halkekmek")
+            for tok in np_analysis.tokens:
+                if tok.token_index in matched_token_indices:
+                    continue
+                if tok.phrase_role in {"PEELED_LEGAL_SHELL", "HONORIFIC_TITLE", "LOCATION_QUALIFIER"}:
+                    continue
+                sel = tok.selected_hypothesis
+                if sel is not None and sel.has_agentive and sel.morphotactic_prob >= 0.60:
+                    ag_lem = normalize_label(sel.root_entry.lemma)
+                    ag_fold = _ascii_fold(ag_lem)
+                    for cid, comp in self.compiled.items():
+                        if ag_lem in comp.agentive_stems or (
+                            len(ag_lem) >= 4 and ag_fold in comp.agentive_fold_stems
+                        ):
+                            matched_token_indices.add(tok.token_index)
+                            signals.append(
+                                EvidenceSignal(
+                                    field="name",
+                                    source="poi.name",
+                                    matched_text=tok.raw_token,
+                                    concept_id=cid,
+                                    weight=0.88,
+                                    reason=(
+                                        f"Morfolojik uzmanlık/meslek türetimi "
+                                        f"'{tok.raw_token}' [{sel.segmentation.format_chain()}]"
+                                    ),
+                                )
+                            )
+                            break
+                    continue
+
+                # Purely OOV fused Turkish brand/venue compounds (e.g. "Baydöner" -> Bay + döner)
+                norm_tok = tok.normalized_token
+                if not tok.hypotheses and len(norm_tok) >= 7 and norm_tok.isalpha():
+                    fold_tok = _ascii_fold(norm_tok)
+                    matched_tail: tuple[int, str, str] | None = None
+                    for cid, comp in self.compiled.items():
+                        if cid in _NAME_ONLY_STRUCTURAL_CONCEPTS:
+                            continue
+                        for kw in comp.name_keywords:
+                            if len(kw.exact_tokens) != 1:
+                                continue
+                            kw_tok = kw.exact_tokens[0]
+                            kw_fold = _ascii_fold(kw_tok)
+                            if (
+                                len(kw_tok) >= 5
+                                and len(norm_tok) - len(kw_tok) >= 3
+                                and (norm_tok.endswith(kw_tok) or fold_tok.endswith(kw_fold))
+                            ):
+                                if matched_tail is None or len(kw_tok) > matched_tail[0]:
+                                    matched_tail = (len(kw_tok), kw_tok, cid)
+                    if matched_tail is not None:
+                        _, kw_tok, cid = matched_tail
+                        matched_token_indices.add(tok.token_index)
+                        signals.append(
+                            EvidenceSignal(
+                                field="name",
+                                source="poi.name",
+                                matched_text=tok.raw_token,
+                                concept_id=cid,
+                                weight=0.78,
+                                reason=(
+                                    f"Bitişik bileşik sağ-kök çözümü "
+                                    f"('{tok.raw_token}' → …+{kw_tok})"
+                                ),
+                            )
+                        )
 
         has_non_health_concrete_head = bool(clause_concrete_head) and all(
             self.root_by_id.get(h_cid) != "health"

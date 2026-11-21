@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react'
 import { fetchHealth } from './api/health'
 import { CalibrationWorkbench } from './components/CalibrationWorkbench'
 import { PipelineLab } from './components/PipelineLab'
+import {
+  SystemShowcase,
+  type ShowcaseTargetPage,
+} from './components/SystemShowcase'
 import { TurkishPhraseAnalyzer } from './components/TurkishPhraseAnalyzer'
 import './App.css'
 
@@ -10,7 +14,28 @@ type ActivePage = 'overview' | 'lab' | 'analyzer' | 'calibration'
 
 function App() {
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
-  const [activePage, setActivePage] = useState<ActivePage>('lab')
+  const [activePage, setActivePage] = useState<ActivePage>('overview')
+  const [analyzerSeed, setAnalyzerSeed] = useState<{
+    phrase?: string
+    menu?: string
+    mode?: 'single' | 'corpus'
+    nonce: number
+  }>({ nonce: 0 })
+
+  const handleShowcaseNavigate = (
+    page: ShowcaseTargetPage,
+    options?: { phrase?: string; menu?: string; analyzerMode?: 'single' | 'corpus' },
+  ) => {
+    if (page === 'analyzer' && options) {
+      setAnalyzerSeed((prev) => ({
+        phrase: options.phrase,
+        menu: options.menu,
+        mode: options.analyzerMode,
+        nonce: prev.nonce + 1,
+      }))
+    }
+    setActivePage(page)
+  }
 
   useEffect(() => {
     let isMounted = true
@@ -56,14 +81,7 @@ function App() {
             className={`nav-link ${activePage === 'overview' ? 'nav-link--active' : ''}`}
             onClick={() => setActivePage('overview')}
           >
-            Genel Bakış
-          </button>
-          <button
-            type="button"
-            className={`nav-link ${activePage === 'lab' ? 'nav-link--active' : ''}`}
-            onClick={() => setActivePage('lab')}
-          >
-            Pipeline Deney Stüdyosu
+            Sistemi Keşfet
           </button>
           <button
             type="button"
@@ -71,6 +89,13 @@ function App() {
             onClick={() => setActivePage('analyzer')}
           >
             Metin Çözümleyici
+          </button>
+          <button
+            type="button"
+            className={`nav-link ${activePage === 'lab' ? 'nav-link--active' : ''}`}
+            onClick={() => setActivePage('lab')}
+          >
+            Pipeline Deney Stüdyosu
           </button>
           <button
             type="button"
@@ -87,52 +112,20 @@ function App() {
       {activePage === 'lab' ? (
         <PipelineLab />
       ) : activePage === 'analyzer' ? (
-        <TurkishPhraseAnalyzer />
+        <TurkishPhraseAnalyzer
+          initialPhrase={analyzerSeed.phrase}
+          initialMenu={analyzerSeed.menu}
+          initialMode={analyzerSeed.mode}
+          seedNonce={analyzerSeed.nonce}
+        />
       ) : activePage === 'calibration' ? (
         <CalibrationWorkbench />
       ) : (
-        <>
-          <section className="hero" aria-labelledby="page-title">
-            <p className="eyebrow">TÜRKİYE · MEKÂN VERİSİ</p>
-            <h1 id="page-title">Mekânları anlamlandırın.</h1>
-            <p className="intro">
-              Farklı kaynaklardan gelen POI verilerini inceleyin, kavramları keşfedin
-              ve kanıta dayalı bir kategori ağacı oluşturun.
-            </p>
-
-            <div className="hero-actions">
-              <div className={`connection-card connection-card--${apiStatus}`} role="status">
-                <span className="status-indicator" aria-hidden="true" />
-                <span>{statusLabel}</span>
-              </div>
-              <button
-                type="button"
-                className="hero-cta"
-                onClick={() => setActivePage('lab')}
-              >
-                Pipeline Deney Stüdyosu →
-              </button>
-            </div>
-          </section>
-
-          <section className="workflow" aria-label="Araştırma akışı">
-            <article className="workflow-step">
-              <span className="step-number">01</span>
-              <h2>Veriyi içe aktarın</h2>
-              <p>Kaynak adaptörleri veriyi ortak bir biçime hazırlar.</p>
-            </article>
-            <article className="workflow-step">
-              <span className="step-number">02</span>
-              <h2>Kavramları keşfedin</h2>
-              <p>Yöntemleri aynı koşullarda deneyip sonuçlarını karşılaştırın.</p>
-            </article>
-            <article className="workflow-step">
-              <span className="step-number">03</span>
-              <h2>Taksonomiyi değerlendirin</h2>
-              <p>Önerileri örnekler ve izlenebilir kanıtlarla gözden geçirin.</p>
-            </article>
-          </section>
-        </>
+        <SystemShowcase
+          apiStatus={apiStatus}
+          statusLabel={statusLabel}
+          onNavigate={handleShowcaseNavigate}
+        />
       )}
 
       <footer className="footer">

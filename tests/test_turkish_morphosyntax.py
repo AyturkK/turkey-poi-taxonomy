@@ -992,11 +992,14 @@ def test_real_world_turkish_induction_guards_idioms_surnames_purity_lik_and_scri
         POI(id="h1", name="Güneyler Halı Saha"),
         POI(id="h2", name="Yıldız Halı Saha"),
         # 2. Low-purity container head ('Merkez'/'Hizmet'): Eğitim stays under Education,
-        #    Temizlik keeps its -lIk derived noun stem and safely abstains instead of Health!
+        #    Temizlik maps to services.cleaning, while an unseeded -lIk noun (Rehberlik)
+        #    keeps its derived -lIk stem and safely abstains instead of Health!
         POI(id="e1", name="Anadolu Eğitim Merkezi"),
         POI(id="e2", name="Başarı Eğitim Hizmetleri"),
         POI(id="t1", name="Marmara Temizlik Hizmetleri"),
         POI(id="t2", name="Ege Temizlik Dünyası"),
+        POI(id="r1", name="Marmara Rehberlik Hizmetleri"),
+        POI(id="r2", name="Ege Rehberlik Dünyası"),
         # 3. Pre-concrete-head surname -CI & plural surname guard: Akıncı Market / Saççılar
         POI(id="a1", name="Akıncı Market"),
         POI(id="a2", name="Akıncı Eczanesi"),
@@ -1026,14 +1029,17 @@ def test_real_world_turkish_induction_guards_idioms_surnames_purity_lik_and_scri
     assert "halı" not in by_lemma
     assert by_lemma["halı saha"].suggested_parent_id == "sports_outdoors.facilities"
 
-    # Transparent container heads don't hijack Education or fabricate Health for Temizlik
+    # Transparent container heads don't hijack Education or fabricate Health for unseeded -lIk nouns
     assert "eğitim" in by_lemma
     assert by_lemma["eğitim"].suggested_parent_id is not None
     assert by_lemma["eğitim"].suggested_parent_id.startswith("education")
     assert "temizlik" in by_lemma
     assert "temiz" not in by_lemma
-    assert by_lemma["temizlik"].suggested_parent_id is None
-    assert by_lemma["temizlik"].taxonomy_action == "review_domain_concept"
+    assert by_lemma["temizlik"].suggested_parent_id == "services.cleaning"
+    assert "rehberlik" in by_lemma
+    assert "rehber" not in by_lemma
+    assert by_lemma["rehberlik"].suggested_parent_id is None
+    assert by_lemma["rehberlik"].taxonomy_action == "review_domain_concept"
 
     # Surname -CI & plural surname guards + ASCII variant unification (Saç + Sac -> Saç)
     assert "akın" not in by_lemma
@@ -1079,10 +1085,9 @@ def test_clitic_ascii_coherence_market_shift_and_franchise_guards() -> None:
         POI(id="sy2", name="Serdar Bayram Saç Tasarım"),
         POI(id="z1", name="Ziraat Bankası Yıldırım Beyazıt Şubesi"),
         POI(id="z2", name="Ziraat Fakültesi"),
-        # 4. Non-food modifier + Market -> retail.stores (Mağazalar), NOT retail.grocery (Market ve Gıda)
-        POI(id="hm1", name="Delta Teknik Hırdavat"),
-        POI(id="hm2", name="Hırdavat Market"),
-        POI(id="hm3", name="Anadolu Hırdavat Market"),
+        # 4. Unseeded non-food modifier + Market -> retail.stores (Mağazalar), NOT retail.grocery
+        POI(id="hm1", name="Marmara Oyuncak Market"),
+        POI(id="hm2", name="Anadolu Oyuncak Market"),
         # 5. Same franchise with two city names -> distinct_instance_count == 1 (toponym stripped)
         POI(id="hv1", name="Helvacı Ali Van"),
         POI(id="hv2", name="Helvacı Ali Kastamonu"),
@@ -1096,9 +1101,59 @@ def test_clitic_ascii_coherence_market_shift_and_franchise_guards() -> None:
     assert "ilçe" not in by_lemma
     assert "ziraat" not in by_lemma
     assert "saç" not in by_lemma  # only 1 valid Saç POI once Saççılar yaylası is rejected!
-    assert "hırdavat" in by_lemma
-    assert by_lemma["hırdavat"].suggested_parent_id == "retail.stores"
+    assert "oyuncak" in by_lemma
+    assert by_lemma["oyuncak"].suggested_parent_id == "retail.stores"
     if "kokoreç" in by_lemma:
         assert "Kofte" not in by_lemma["kokoreç"].focused_venue_heads
     if "helva" in by_lemma:
         assert by_lemma["helva"].distinct_instance_count == 1
+
+
+def test_custom_ontology_store_persists_and_merges_expert_concepts(tmp_path) -> None:
+    from poi_classifier.domain.concept_discovery import SeedConceptDefinition
+    from poi_classifier.domain.custom_ontology_store import CustomOntologyStore
+
+    store_file = tmp_path / "custom_concepts.json"
+    store1 = CustomOntologyStore(storage_path=store_file, persist=True)
+    store1.upsert(
+        SeedConceptDefinition(
+            concept_id="food.restaurants.kumpirci",
+            label="Kumpirciler",
+            parent_id="food.restaurants",
+            keywords=("kumpirci", "kumpir ev", "kumpir"),
+            agentive_stems=("kumpir",),
+        ),
+        sample_poi="Boğaziçi Kumpir Evi",
+    )
+    assert store_file.exists()
+
+    # Fresh store instance reloads persisted expert concepts from disk
+    store2 = CustomOntologyStore(storage_path=store_file, persist=True)
+    items = store2.list_items()
+    assert len(items) == 1
+    assert items[0].definition.concept_id == "food.restaurants.kumpirci"
+    assert items[0].sample_poi == "Boğaziçi Kumpir Evi"
+    merged_ids = {s.id for s in store2.merged_specs()}
+    assert "food.restaurants.kumpirci" in merged_ids
+
+
+def test_derived_agentive_lik_fused_oov_compounds_and_compound_service_dominance() -> None:
+    from poi_classifier.hierarchy.evidence_classifier import KnowledgeGuidedHybridInducer
+
+    inducer = KnowledgeGuidedHybridInducer(min_dynamic_support=None, calibrate_cues=False)
+    cases = [
+        ("Baydöner", "food.restaurants.kebab.donerci"),
+        ("Stüdyo Fotoğrafçılık", "services.crafts_repair"),
+        ("Koçtaş Yapı Market", "retail.stores.hardware"),
+        ("Anadolu Halı Yıkama", "services.cleaning"),
+        ("Pati Veteriner Kliniği", "health.pharmacy_medical.vet"),
+        ("Dry Clean Kuru Temizleme", "services.cleaning"),
+        ("Çilingir Ali", "services.crafts_repair"),
+    ]
+    for name, expected_cid in cases:
+        poi = POI(id=f"c-{name}", name=name)
+        decs = inducer._classify_from_signals(poi, inducer.extract_poi_evidence(poi))
+        assert decs, f"Expected classification for {name}"
+        assert decs[0].category_id == expected_cid, (
+            f"{name}: expected {expected_cid}, got {decs[0].category_id}"
+        )

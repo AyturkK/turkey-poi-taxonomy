@@ -22,8 +22,8 @@ from poi_classifier.domain.concept_discovery import (
     SeedConceptDefinition,
     TaxonomyAction,
     TurkishConceptDiscoveryEngine,
-    _merge_specs_with_custom_concepts,
 )
+from poi_classifier.domain.custom_ontology_store import CustomOntologyStore
 from poi_classifier.domain.turkiye_ontology import TURKIYE_ONTOLOGY_SPECS
 from poi_classifier.domain.turkish_morphosyntax import (
     CompoundNPAndContextResolver,
@@ -176,14 +176,14 @@ class PhraseAnalyzeResponse(BaseModel):
     signals: list[SignalTraceItemDTO] = Field(default_factory=list)
 
 
-_LIVE_CUSTOM_CONCEPTS: dict[str, SeedConceptDefinition] = {}
-_LIVE_CUSTOM_SAMPLES: dict[str, str] = {}
+_CUSTOM_ONTOLOGY_STORE = CustomOntologyStore()
 
 
 def _rebuild_live_engines() -> None:
     """Rebuild live hybrid inducer & discovery engine whenever expert-approved concepts change."""
     global _SINGLETON_INDUCER, _SINGLETON_DISCOVERY_ENGINE
-    if not _LIVE_CUSTOM_CONCEPTS:
+    custom_list = _CUSTOM_ONTOLOGY_STORE.definitions()
+    if not custom_list:
         _SINGLETON_INDUCER = KnowledgeGuidedHybridInducer(
             min_dynamic_support=None,
             calibrate_cues=False,
@@ -191,8 +191,7 @@ def _rebuild_live_engines() -> None:
         _SINGLETON_DISCOVERY_ENGINE = TurkishConceptDiscoveryEngine()
         return
 
-    custom_list = list(_LIVE_CUSTOM_CONCEPTS.values())
-    merged_specs = _merge_specs_with_custom_concepts(TURKIYE_ONTOLOGY_SPECS, custom_list)
+    merged_specs = _CUSTOM_ONTOLOGY_STORE.merged_specs(TURKIYE_ONTOLOGY_SPECS)
     inducer = KnowledgeGuidedHybridInducer(
         specs=merged_specs,
         min_dynamic_support=None,
@@ -1076,7 +1075,8 @@ def list_custom_concepts() -> CustomConceptsStateResponse:
     """Return all currently active expert-approved custom concepts."""
     inducer = _get_inducer()
     items: list[CustomConceptItemDTO] = []
-    for cid, seed in _LIVE_CUSTOM_CONCEPTS.items():
+    for stored in _CUSTOM_ONTOLOGY_STORE.list_items():
+        seed = stored.definition
         p_label = (
             inducer.specs_by_id[seed.parent_id].label
             if seed.parent_id and seed.parent_id in inducer.specs_by_id
@@ -1084,13 +1084,13 @@ def list_custom_concepts() -> CustomConceptsStateResponse:
         )
         items.append(
             CustomConceptItemDTO(
-                concept_id=cid,
+                concept_id=seed.concept_id,
                 label=seed.label,
                 parent_id=seed.parent_id,
                 parent_label=p_label,
                 keywords=list(seed.keywords),
                 agentive_stems=list(seed.agentive_stems),
-                sample_poi=_LIVE_CUSTOM_SAMPLES.get(cid, ""),
+                sample_poi=stored.sample_poi,
             )
         )
     return CustomConceptsStateResponse(
@@ -1103,8 +1103,8 @@ def list_custom_concepts() -> CustomConceptsStateResponse:
 def register_custom_concept(
     payload: CustomConceptPayload,
 ) -> CustomConceptsStateResponse:
-    """Promote an expert-approved concept into the live ontology & rebuild live classifier."""
-    base_ids = {s.id for s in TURKIYE_ONTOLOGY_SPECS} | set(_LIVE_CUSTOM_CONCEPTS)
+    """Promote an expert-approved concept into the live persistent ontology & rebuild classifier."""
+    base_ids = {s.id for s in TURKIYE_ONTOLOGY_SPECS} | _CUSTOM_ONTOLOGY_STORE.known_ids()
     cid = payload.concept_id.strip()
     label = payload.label.strip()
     parent_id = (payload.parent_id or "").strip() or None
@@ -1121,30 +1121,29 @@ def register_custom_concept(
     if not kws and not stems:
         kws = (label.lower(),)
 
-    _LIVE_CUSTOM_CONCEPTS[cid] = SeedConceptDefinition(
-        concept_id=cid,
-        label=label,
-        parent_id=parent_id,
-        keywords=kws,
-        agentive_stems=stems,
+    _CUSTOM_ONTOLOGY_STORE.upsert(
+        SeedConceptDefinition(
+            concept_id=cid,
+            label=label,
+            parent_id=parent_id,
+            keywords=kws,
+            agentive_stems=stems,
+        ),
+        sample_poi=payload.sample_poi.strip(),
     )
-    if payload.sample_poi.strip():
-        _LIVE_CUSTOM_SAMPLES[cid] = payload.sample_poi.strip()
     _rebuild_live_engines()
     return list_custom_concepts()
 
 
 def remove_custom_concept(concept_id: str) -> CustomConceptsStateResponse:
     """Remove one custom concept from the live registry and rebuild live engines."""
-    _LIVE_CUSTOM_CONCEPTS.pop(concept_id, None)
-    _LIVE_CUSTOM_SAMPLES.pop(concept_id, None)
+    _CUSTOM_ONTOLOGY_STORE.remove(concept_id)
     _rebuild_live_engines()
     return list_custom_concepts()
 
 
 def clear_custom_concepts() -> CustomConceptsStateResponse:
     """Reset all live expert-approved custom concepts back to the base Türkiye ontology."""
-    _LIVE_CUSTOM_CONCEPTS.clear()
-    _LIVE_CUSTOM_SAMPLES.clear()
+    _CUSTOM_ONTOLOGY_STORE.clear()
     _rebuild_live_engines()
     return list_custom_concepts()
