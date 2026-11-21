@@ -11,6 +11,7 @@ import {
   pollDiscoveryGatesJob,
   runCYKSyntaxLab,
   runContextRolesLab,
+  runDiscoveryGatesLab,
   runEvidenceDescentLab,
   runMorphologyLab,
   startDiscoveryGatesJob,
@@ -334,6 +335,8 @@ export function ComponentWorkbench({
   const [discError, setDiscError] = useState<string | null>(null)
   const activeJobIdRef = useRef<string | null>(null)
   const pollTimerRef = useRef<number | null>(null)
+  const runTokenRef = useRef(0)
+  const isMountedRef = useRef(true)
 
   // Live auto-fetch for Module 1
   useEffect(() => {
@@ -482,23 +485,40 @@ export function ComponentWorkbench({
   }
 
   useEffect(() => {
+    isMountedRef.current = true
     return () => {
+      isMountedRef.current = false
+      runTokenRef.current += 1
       clearDiscoveryPolling()
       if (activeJobIdRef.current) {
         void cancelDiscoveryGatesJob(activeJobIdRef.current).catch(() => undefined)
         activeJobIdRef.current = null
       }
+      setDiscLoading(false)
     }
   }, [])
 
   const handleCancelDiscovery = async () => {
     const jid = activeJobIdRef.current
-    if (!jid) return
+    if (!jid) {
+      runTokenRef.current += 1
+      clearDiscoveryPolling()
+      setDiscLoading(false)
+      setDiscJob(null)
+      setDiscCancelNotice('Keşif işlemi kullanıcı tarafından iptal edildi.')
+      return
+    }
     try {
       const updated = await cancelDiscoveryGatesJob(jid)
-      setDiscJob(updated)
+      if (isMountedRef.current) setDiscJob(updated)
     } catch {
-      // ignore transient cancel error; polling will observe final state
+      runTokenRef.current += 1
+      activeJobIdRef.current = null
+      clearDiscoveryPolling()
+      if (isMountedRef.current) {
+        setDiscLoading(false)
+        setDiscCancelNotice('Keşif işlemi iptal edildi.')
+      }
     }
   }
 
@@ -509,6 +529,7 @@ export function ComponentWorkbench({
     seed?: number
     useEditedSample?: boolean
   }) => {
+    const runToken = ++runTokenRef.current
     clearDiscoveryPolling()
     if (activeJobIdRef.current) {
       const prevId = activeJobIdRef.current
@@ -519,6 +540,7 @@ export function ComponentWorkbench({
     setDiscLoading(true)
     setDiscError(null)
     setDiscCancelNotice(null)
+    setDiscJob(null)
     const effectiveSource = override?.useEditedSample
       ? 'manual'
       : (override?.source ?? discSource)
@@ -531,23 +553,58 @@ export function ComponentWorkbench({
         .filter(Boolean)
     const maxPoisVal = Math.max(2, override?.maxPois ?? discMaxPois)
     const seedVal = Math.max(0, override?.seed ?? discSeed)
+    const requestPayload = {
+      source: effectiveSource,
+      pois: effectiveSource === 'manual' ? poiList : [],
+      max_pois: maxPoisVal,
+      seed: seedVal,
+      min_support: discMinSupport,
+      include_known: discIncludeKnown,
+    }
     try {
-      const started = await startDiscoveryGatesJob({
-        source: effectiveSource,
-        pois: effectiveSource === 'manual' ? poiList : [],
-        max_pois: maxPoisVal,
-        seed: seedVal,
-        min_support: discMinSupport,
-        include_known: discIncludeKnown,
-      })
+      let started: DiscoveryJobStatus
+      try {
+        started = await startDiscoveryGatesJob(requestPayload)
+      } catch (startErr) {
+        // Fallback if backend process was not yet restarted with /jobs routes
+        if (startErr instanceof Error && startErr.message.includes('404')) {
+          const syncRes = await runDiscoveryGatesLab(requestPayload)
+          if (!isMountedRef.current || runTokenRef.current !== runToken) return
+          setDiscData(syncRes)
+          if (effectiveSource === 'anythingpoi') {
+            setDiscSampleText(syncRes.sample_poi_names.join('\n'))
+            setDiscSampleDirty(false)
+          }
+          setDiscLoading(false)
+          return
+        }
+        throw startErr
+      }
+
+      if (!isMountedRef.current || runTokenRef.current !== runToken) {
+        void cancelDiscoveryGatesJob(started.job_id).catch(() => undefined)
+        return
+      }
       activeJobIdRef.current = started.job_id
       setDiscJob(started)
 
       const poll = async (jobId: string) => {
-        if (activeJobIdRef.current !== jobId) return
+        if (
+          !isMountedRef.current ||
+          runTokenRef.current !== runToken ||
+          activeJobIdRef.current !== jobId
+        ) {
+          return
+        }
         try {
           const status = await pollDiscoveryGatesJob(jobId)
-          if (activeJobIdRef.current !== jobId) return
+          if (
+            !isMountedRef.current ||
+            runTokenRef.current !== runToken ||
+            activeJobIdRef.current !== jobId
+          ) {
+            return
+          }
           setDiscJob(status)
 
           if (status.status === 'completed' && status.result) {
@@ -576,7 +633,13 @@ export function ComponentWorkbench({
             void poll(jobId)
           }, 220)
         } catch (err) {
-          if (activeJobIdRef.current !== jobId) return
+          if (
+            !isMountedRef.current ||
+            runTokenRef.current !== runToken ||
+            activeJobIdRef.current !== jobId
+          ) {
+            return
+          }
           activeJobIdRef.current = null
           setDiscError(err instanceof Error ? err.message : 'Keşif durumu alınamadı')
           setDiscLoading(false)
@@ -587,19 +650,12 @@ export function ComponentWorkbench({
         void poll(started.job_id)
       }, 150)
     } catch (err) {
+      if (!isMountedRef.current || runTokenRef.current !== runToken) return
       activeJobIdRef.current = null
       setDiscError(err instanceof Error ? err.message : 'Keşif isteği başarısız')
       setDiscLoading(false)
     }
   }
-
-  // Initial load for Module 5 when first opened
-  useEffect(() => {
-    if (activeModule === 'discovery' && !discData && !discLoading) {
-      void executeDiscoveryGates()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeModule])
 
   const filteredDiagnostics =
     discData?.gate_diagnostics.filter(
