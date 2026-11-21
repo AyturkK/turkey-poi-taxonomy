@@ -820,14 +820,46 @@ class KnowledgeGuidedHybridInducer:
             if self.morphosyntax is not None
             else None
         )
+        # Location-only spatial reference guard ("Adalet Sarayı Karşısı", "Belediye Yanı"):
+        # A bare PP_SPATIAL with no subject venue NP gives WHERE a point is, not WHAT it is -> abstain!
+        if np_analysis is not None and np_analysis.is_location_only_reference:
+            return []
+
         clause_concrete_head: dict[tuple[int, int], tuple[int, str, str]] = {}
         clause_container_head: dict[tuple[int, int], tuple[int, str]] = {}
         constituent_by_token_idx = {}
+        # Compositional semantics maps from Layer 3B (single unified source of truth!)
+        effective_subject_spans: list[tuple[int, int]] = []
+        suppressed_poly_heads: dict[int, tuple[str | None, tuple[str, ...], str]] = {}
+        specialized_mod_targets: dict[int, tuple[tuple[str, ...], str]] = {}
         if np_analysis is not None and len(np_analysis.tokens) == len(tokens):
             for const in np_analysis.constituents:
                 for tok_idx in range(const.start_token_index, const.end_token_index):
                     constituent_by_token_idx[tok_idx] = const
-            for c_start, c_end in np_analysis.clause_boundaries:
+            if np_analysis.semantic_interpretations:
+                for interp in np_analysis.semantic_interpretations:
+                    if interp.is_location_only_reference:
+                        continue
+                    for subj in interp.subject_entities:
+                        effective_subject_spans.append((subj.start_token, subj.end_token))
+                        if subj.composition_operator == "SPECIALIZE_POLYMORPHIC":
+                            if subj.head_token_index is not None:
+                                suppressed_poly_heads[subj.head_token_index] = (
+                                    subj.suppressed_default_concept_id,
+                                    subj.composed_concept_ids,
+                                    subj.explanation,
+                                )
+                            if subj.specializing_modifier_index is not None and subj.composed_concept_ids:
+                                specialized_mod_targets[subj.specializing_modifier_index] = (
+                                    subj.composed_concept_ids,
+                                    subj.explanation,
+                                )
+            active_clause_bounds = (
+                tuple(effective_subject_spans)
+                if effective_subject_spans
+                else np_analysis.clause_boundaries
+            )
+            for c_start, c_end in active_clause_bounds:
                 for tok_idx in range(c_end - 1, c_start - 1, -1):
                     t_info = np_analysis.tokens[tok_idx]
                     if t_info.phrase_role == "PRIMARY_CONCRETE_HEAD":
@@ -852,6 +884,8 @@ class KnowledgeGuidedHybridInducer:
                             t_info.raw_token,
                         )
                         break
+        else:
+            active_clause_bounds = ()
 
         matched_token_indices: set[int] = set()
         signals: list[EvidenceSignal] = []
@@ -868,16 +902,44 @@ class KnowledgeGuidedHybridInducer:
 
             if np_analysis is not None and len(np_analysis.tokens) == len(tokens):
                 span_tokens = np_analysis.tokens[s_idx:e_idx]
+                # Exclude peeled legal shells, isolated spatial landmarks/relators (WHERE adjuncts),
+                # and bare coordinator conjunction tokens from primary category voting!
                 if span_tokens and all(
-                    t.phrase_role == "PEELED_LEGAL_SHELL" for t in span_tokens
+                    t.phrase_role
+                    in {
+                        "PEELED_LEGAL_SHELL",
+                        "SPATIAL_LANDMARK",
+                        "SPATIAL_RELATOR",
+                        "COORDINATOR_CONJ",
+                    }
+                    for t in span_tokens
                 ):
                     continue
+                if span_tokens and all(t.phrase_role == "INSTRUMENTAL_ADJUNCT" for t in span_tokens):
+                    adj_weight = round(min(adj_weight, weight * 0.20), 4)
+                    adj_reason = f"{reason} (Bileşimsel Anlambilim: araç/birliktelik eklentisi)"
 
-                # Locate the enclosing clause for this span
+                # Polymorphic Commercial Head Specialization ("Medikal market", "Teknoloji market", "Balık market"):
+                # Suppress the head's overridden default grocery sense ("Süpermarketler") and apply the
+                # composed specialized target concept from Layer 3B!
+                if e_idx - s_idx == 1 and s_idx in suppressed_poly_heads:
+                    sup_def_cid, _comp_cids, comp_expl = suppressed_poly_heads[s_idx]
+                    if sup_def_cid is None or concept_id == sup_def_cid:
+                        continue
+                if e_idx - s_idx == 1 and s_idx in specialized_mod_targets:
+                    comp_cids, comp_expl = specialized_mod_targets[s_idx]
+                    if comp_cids and comp_cids[0] in self.specs_by_id:
+                        concept_id = comp_cids[0]
+                        adj_weight = round(min(0.95, max(adj_weight, weight) * 1.06), 4)
+                        adj_reason = (
+                            f"{reason} (Bileşimsel Anlambilim — SPECIALIZE_POLYMORPHIC: {comp_expl})"
+                        )
+
+                # Locate the enclosing subject span / clause for this token span
                 enclosing_clause = next(
                     (
                         cb
-                        for cb in np_analysis.clause_boundaries
+                        for cb in active_clause_bounds
                         if cb[0] <= s_idx and e_idx <= cb[1]
                     ),
                     None,
@@ -1019,13 +1081,53 @@ class KnowledgeGuidedHybridInducer:
                         )
                     )
 
+            # 3) Layer 3B Compositional Semantics fallback for derived governing modifiers
+            #    (e.g. "Adliye karşısı avukatlık bürosu" -> avukat + -lık + bürosu => services.finance_legal)
+            #    when no surface keyword directly matched the inflected/derived form inside the subject!
+            for interp in np_analysis.semantic_interpretations:
+                if interp.is_location_only_reference:
+                    continue
+                for subj in interp.subject_entities:
+                    if not subj.composed_concept_ids:
+                        continue
+                    subj_indices = set(range(subj.start_token, subj.end_token))
+                    if subj_indices & matched_token_indices:
+                        continue
+                    for comp_cid in subj.composed_concept_ids:
+                        if comp_cid not in self.specs_by_id:
+                            continue
+                        matched_token_indices.update(subj_indices)
+                        signals.append(
+                            EvidenceSignal(
+                                field="name",
+                                source="poi.name",
+                                matched_text=subj.raw_text,
+                                concept_id=comp_cid,
+                                weight=0.88,
+                                reason=(
+                                    f"Bileşimsel Anlambilim ({subj.composition_operator}): "
+                                    f"'{subj.raw_text}' → '{self.specs_by_id[comp_cid].label}'"
+                                    + (f" ({subj.explanation})" if subj.explanation else "")
+                                ),
+                            )
+                        )
+                        break
+
             # General Morphosyntax Fallbacks for unmatched tokens:
             # 1) Derived agentive -CI + -lIk professions ("Fotoğrafçılık", "Çilingirlik", "Kuyumculuk")
             # 2) Purely OOV fused Turkish compound right-heads ("Baydöner", "Etdöner", "Halkekmek")
             for tok in np_analysis.tokens:
                 if tok.token_index in matched_token_indices:
                     continue
-                if tok.phrase_role in {"PEELED_LEGAL_SHELL", "HONORIFIC_TITLE", "LOCATION_QUALIFIER"}:
+                if tok.phrase_role in {
+                    "PEELED_LEGAL_SHELL",
+                    "HONORIFIC_TITLE",
+                    "LOCATION_QUALIFIER",
+                    "SPATIAL_LANDMARK",
+                    "SPATIAL_RELATOR",
+                    "COORDINATOR_CONJ",
+                    "INSTRUMENTAL_ADJUNCT",
+                }:
                     continue
                 sel = tok.selected_hypothesis
                 if sel is not None and sel.has_agentive and sel.morphotactic_prob >= 0.60:

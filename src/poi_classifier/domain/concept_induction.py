@@ -805,7 +805,7 @@ class TurkishConceptInductionEngine:
             if not h.has_agentive and self._is_product_specialty_lemma(h_lem):
                 continue
             if (
-                h.effective_head_role in {"CONCRETE_HEAD", "CONTAINER_HEAD"}
+                h.effective_head_role in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
                 or h_lem in _PRODUCTIVE_VENUE_HEAD_FALLBACKS
                 or _ascii_fold(h_lem) in _AMBIGUOUS_CONTAINER_HEADS_FOLD
             ):
@@ -862,7 +862,16 @@ class TurkishConceptInductionEngine:
         ):
             return False, ""
         sel = token.selected_hypothesis
-        if token.phrase_role in {"HONORIFIC_TITLE", "LOCATION_QUALIFIER", "PEELED_LEGAL_SHELL", "ADDRESS_HEAD"}:
+        if token.phrase_role in {
+            "HONORIFIC_TITLE",
+            "LOCATION_QUALIFIER",
+            "PEELED_LEGAL_SHELL",
+            "ADDRESS_HEAD",
+            "SPATIAL_LANDMARK",
+            "SPATIAL_RELATOR",
+            "COORDINATOR_CONJ",
+            "INSTRUMENTAL_ADJUNCT",
+        }:
             return False, ""
         if _is_toponym_token(norm, sel):
             return False, ""
@@ -955,14 +964,41 @@ class TurkishConceptInductionEngine:
         if not tokens:
             return []
 
-        clauses = analysis.clause_boundaries or ((0, len(tokens)),)
+        # Skip pure location-only spatial references ("Adalet Sarayı Karşısı", "Belediye Yanı",
+        # "Green Beach Otel Karşısı") — they specify WHERE a point is, not a venue category!
+        if analysis.is_location_only_reference:
+            return []
+
+        # Use tree-derived SubjectEntityFrame spans from Layer 3B compositional semantics so
+        # spatial adjuncts (PP_SPATIAL) are cleanly excluded and multi-venue coordinations
+        # ("Kafe ve Oyun Salonu", "Anka Saç Tasarım ve Güzellik Salonu") each keep their own head!
+        subject_clauses: list[tuple[int, int]] = []
+        if analysis.semantic_interpretations:
+            for interp in analysis.semantic_interpretations:
+                if interp.is_location_only_reference:
+                    continue
+                for s_i, subj in enumerate(interp.subject_entities):
+                    s_start = subj.start_token
+                    s_end = subj.end_token
+                    # Preserve trailing person/branch proper modifiers after the effective head
+                    # (e.g. "Perdeci Hasan", "Dönerci Ahmet") so AGENTIVE_PREFIX_TITLE retains
+                    # its instance context while excluding any trailing spatial adjuncts!
+                    if s_i == len(interp.subject_entities) - 1 and s_end < interp.clause_end:
+                        while s_end < interp.clause_end and tokens[s_end].phrase_role in {
+                            "PROPER_MODIFIER",
+                            "LOCATION_QUALIFIER",
+                        }:
+                            s_end += 1
+                    if s_end > s_start:
+                        subject_clauses.append((s_start, s_end))
+        clauses = tuple(subject_clauses) if subject_clauses else (analysis.clause_boundaries or ((0, len(tokens)),))
         occurrences: list[ConceptFrameOccurrence] = []
 
         # Collect token indices belonging to TITLED_PERSON constituents (e.g. "Prof Dr Fulya Akın")
-        # so a doctor's/person's surname immediately before "Kliniği"/"Ofisi" is NEVER mined as a concept!
+        # and SPATIAL_ADJUNCT / COORDINATOR_CONJ spans so they are never mined as concepts!
         titled_person_indices: set[int] = set()
         for c in analysis.constituents:
-            if c.constituent_role == "TITLED_PERSON":
+            if c.constituent_role in {"TITLED_PERSON", "SPATIAL_ADJUNCT", "COORDINATOR_CONJ"}:
                 titled_person_indices.update(range(c.start_token_index, c.end_token_index))
 
         def _has_hard_separator_between(idx_a: int, idx_b: int) -> bool:
@@ -1147,7 +1183,16 @@ class TurkishConceptInductionEngine:
                     if ok_mod and mod_lemma != head_lemma and not is_corporate_brand_pair:
                         inst = self._format_instance_span(tokens, cs, mod_pos)
                         trailing_inst = self._format_instance_span(tokens, head_pos + 1, eff_end + 1)
-                        full_inst = inst or trailing_inst or "<STANDALONE>"
+                        spatial_inst = next(
+                            (
+                                adj.raw_text
+                                for interp in analysis.semantic_interpretations
+                                if interp.clause_start <= cs and eff_end < interp.clause_end
+                                for adj in interp.spatial_adjuncts
+                            ),
+                            None,
+                        )
+                        full_inst = inst or trailing_inst or spatial_inst or "<STANDALONE>"
                         left_tok_lem, left_tok_is_noun = _left_token_info(mod_pos, cs)
 
                         # Non-Compositional Idiom Protection ("Halı Saha", "Çay Bahçesi")
@@ -1342,7 +1387,69 @@ class TurkishConceptInductionEngine:
                             )
                         )
 
-        # --- Pass 2: Shared-Head Coordination ("Gündoğdu Döner ve İskender Salonu", "Otoyol Lastik ve Jant Servisi") ---
+        # --- Pass 2A: Tree-Derived Shared-Head Coordination from Layer 3B Compositional Semantics ---
+        # Reads [[A ve/ile B] Head] directly from the CYK + Compositional Semantics tree!
+        seen_coord_pairs: set[tuple[str, str, str]] = set()
+        for interp in analysis.semantic_interpretations:
+            for pair in interp.coordinated_modifier_pairs:
+                if (
+                    pair.left_token_index in titled_person_indices
+                    or pair.right_token_index in titled_person_indices
+                ):
+                    continue
+                is_vh_p, head_lem_p = self._is_venue_head_token(tokens[pair.head_token_index])
+                if not is_vh_p or head_lem_p is None:
+                    continue
+                ok_l, l_lemma = self._is_valid_concept_candidate_token(
+                    tokens[pair.left_token_index],
+                    allow_oov_modifier=True,
+                    venue_head_lemma=head_lem_p,
+                )
+                ok_r, r_lemma = self._is_valid_concept_candidate_token(
+                    tokens[pair.right_token_index],
+                    allow_oov_modifier=True,
+                    venue_head_lemma=head_lem_p,
+                )
+                if not (ok_l and ok_r) or l_lemma == r_lemma or l_lemma == head_lem_p or r_lemma == head_lem_p:
+                    continue
+                key_p = (l_lemma, r_lemma, head_lem_p)
+                if key_p in seen_coord_pairs:
+                    continue
+                seen_coord_pairs.add(key_p)
+                shared_inst = (
+                    self._format_instance_span(tokens, interp.clause_start, pair.left_token_index)
+                    or "<STANDALONE>"
+                )
+                coord_surface = (
+                    f"{tokens[pair.left_token_index].raw_token} {pair.connector_surface} "
+                    f"{tokens[pair.right_token_index].raw_token} {tokens[pair.head_token_index].raw_token}"
+                )
+                occurrences.append(
+                    ConceptFrameOccurrence(
+                        poi_id=poi.id,
+                        poi_name=raw_name,
+                        concept_lemma=l_lemma,
+                        frame_type="COORDINATED_MODIFIER_HEAD",
+                        surface_form=coord_surface,
+                        venue_head_lemma=head_lem_p,
+                        coordinated_sibling=r_lemma,
+                        instance_context=shared_inst,
+                    )
+                )
+                occurrences.append(
+                    ConceptFrameOccurrence(
+                        poi_id=poi.id,
+                        poi_name=raw_name,
+                        concept_lemma=r_lemma,
+                        frame_type="COORDINATED_MODIFIER_HEAD",
+                        surface_form=coord_surface,
+                        venue_head_lemma=head_lem_p,
+                        coordinated_sibling=l_lemma,
+                        instance_context=shared_inst,
+                    )
+                )
+
+        # --- Pass 2B: Punctuation-Split Shared-Head Coordination ("Pide & Lahmacun Salonu") ---
         if len(clauses) >= 2:
             for c_idx in range(len(clauses) - 1):
                 c0_start, c0_end = clauses[c_idx]
@@ -1768,10 +1875,18 @@ class TurkishConceptInductionEngine:
         for head_lemma, h_count in venue_heads.most_common(6):
             is_ambig = self._is_transparent_container_head(head_lemma)
             head_entropy = self._head_domain_entropy.get(head_lemma, 0.0)
-            # Modified 'market' shift: bare 'Market' is grocery, whereas 'Yapı Market',
-            # 'Hırdavat Market', 'Çiçek Market' (non-food modifier + market) are retail stores!
+            # Polymorphic Commercial Head Specialization Law: bare "Market" defaults to grocery,
+            # whereas a polymorphic commercial head ("market", "mağaza", "dükkan", "store", "shop",
+            # "galeri", "depo") modified by a non-food domain ("Yapı Market", "Medikal Market",
+            # "Hırdavat Market", "Çiçek Market") shifts to specialty retail ("retail.stores")
+            # unless Channel 1 already anchors the modifier in its own non-retail specialty domain!
+            is_poly_commercial = any(
+                e.head_role == "POLYMORPHIC_COMMERCIAL"
+                for e in self.resolver.lexicon.get_entries(head_lemma)
+            )
             if (
-                head_lemma == "market"
+                is_poly_commercial
+                and head_lemma == "market"
                 and "retail.stores" in self.specs_by_id
                 and not (
                     existing_spec is not None
@@ -1781,7 +1896,8 @@ class TurkishConceptInductionEngine:
                 w = 1.05 * (1.0 + 0.12 * min(3, h_count - 1))
                 parent_scores["retail.stores"] += w
                 evidence.append(
-                    f"Mekân başı çıkarımı (tamlayanlı market → perakende mağaza): 'Market' ×{h_count} "
+                    f"Mekân başı çıkarımı (çok-biçimli ticari baş → perakende mağaza): "
+                    f"'{_turkish_capitalize(head_lemma)}' ×{h_count} "
                     f"→ '{self.specs_by_id['retail.stores'].label}'"
                 )
                 continue

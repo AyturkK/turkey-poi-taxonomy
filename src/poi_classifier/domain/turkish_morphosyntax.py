@@ -39,10 +39,16 @@ import threading
 from typing import Literal
 
 from poi_classifier.concept_extraction.phrase import TOKEN_PATTERN
+from poi_classifier.domain.turkish_compositional_semantics import (
+    StructuredSemanticInterpretation,
+    TurkishCompositionalSemanticsEngine,
+)
 from poi_classifier.domain.turkish_np_grammar import (
     GRAMMAR_RULE_LABELS_TR,
+    SPATIAL_RELATIONAL_ROOTS,
     SyntaxTreeNode,
     TurkishNPChartParser,
+    is_spatial_relator_token,
 )
 from poi_classifier.domain.turkiye_ontology import (
     TURKIYE_ONTOLOGY_SPECS,
@@ -56,11 +62,13 @@ _NP_CHART_PARSER = TurkishNPChartParser()
 # Public Types & Data Contracts
 # ---------------------------------------------------------------------------
 
-POS = Literal["NOUN", "VERB", "ADJ", "PROPER", "UNKNOWN"]
+POS = Literal["NOUN", "VERB", "ADJ", "PROPER", "CONJ", "POSTP", "UNKNOWN"]
 
 HeadRole = Literal[
     "CONCRETE_HEAD",
+    "POLYMORPHIC_COMMERCIAL",
     "CONTAINER_HEAD",
+    "SPATIAL_REL_HEAD",
     "LEGAL_SHELL",
     "ADDRESS_HEAD",
     "DOMAIN_MODIFIER",
@@ -85,15 +93,21 @@ SuffixFunction = Literal[
     "ABLATIVE",
     "DATIVE",
     "GENITIVE",
+    "INSTRUMENTAL",
     "RELATIONAL_KI",
 ]
 
 PhraseRole = Literal[
     "PRIMARY_CONCRETE_HEAD",
+    "POLYMORPHIC_COMMERCIAL_HEAD",
     "TRANSPARENT_CONTAINER_HEAD",
     "GOVERNING_DOMAIN_MODIFIER",
     "COMPOUND_CONCEPT_MODIFIER",
     "SUPPRESSED_POSSESSOR_MODIFIER",
+    "SPATIAL_LANDMARK",
+    "SPATIAL_RELATOR",
+    "COORDINATOR_CONJ",
+    "INSTRUMENTAL_ADJUNCT",
     "PEELED_LEGAL_SHELL",
     "ADDRESS_HEAD",
     "HONORIFIC_TITLE",
@@ -108,6 +122,9 @@ ConstituentRole = Literal[
     "TRANSPARENT_CONTAINER_HEAD",
     "GOVERNING_DOMAIN_MODIFIER",
     "SUPPRESSED_POSSESSOR_MODIFIER",
+    "SPATIAL_ADJUNCT",
+    "INSTRUMENTAL_ADJUNCT",
+    "COORDINATOR_CONJ",
     "PROPER_ACRONYM",
     "TITLED_PERSON",
     "PROPER_ENTITY",
@@ -311,7 +328,7 @@ class PhraseParseBranch:
 
 @dataclass(frozen=True)
 class PhraseAnalysisResult:
-    """Layer-3 full morpho-syntactic analysis of a POI name or short phrase."""
+    """Layer-3 full morpho-syntactic & compositional semantic analysis of a POI phrase."""
 
     raw_text: str
     tokens: tuple[PhraseTokenAnalysis, ...]
@@ -320,6 +337,17 @@ class PhraseAnalysisResult:
     candidate_signals: tuple[TokenSignalAdjustment, ...] = ()
     constituents: tuple[PhraseConstituent, ...] = ()
     parse_branches: tuple[PhraseParseBranch, ...] = ()
+    semantic_interpretations: tuple[StructuredSemanticInterpretation, ...] = ()
+
+    @property
+    def primary_semantic_interpretation(self) -> StructuredSemanticInterpretation | None:
+        return self.semantic_interpretations[0] if self.semantic_interpretations else None
+
+    @property
+    def is_location_only_reference(self) -> bool:
+        return bool(self.semantic_interpretations) and all(
+            s.is_location_only_reference for s in self.semantic_interpretations
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -447,11 +475,12 @@ _INFLECTIONAL_FUNCTIONS: frozenset[SuffixFunction] = frozenset(
         "ABLATIVE",
         "DATIVE",
         "GENITIVE",
+        "INSTRUMENTAL",
     }
 )
 
 _CASE_FUNCTIONS: frozenset[SuffixFunction] = frozenset(
-    {"ACCUSATIVE", "LOCATIVE", "ABLATIVE", "DATIVE", "GENITIVE"}
+    {"ACCUSATIVE", "LOCATIVE", "ABLATIVE", "DATIVE", "GENITIVE", "INSTRUMENTAL"}
 )
 
 # Purely surface-level set of possessive-like endings that can precede
@@ -709,6 +738,17 @@ def _build_default_surface_suffix_inventory() -> tuple[SurfaceSuffix, ...]:
         requires_preceding_possessive_surface=True,
     )
     add_group(
+        ("yla", "yle"),
+        "-ylA",
+        harmony_type="2way",
+        buffer_consonant="y",
+    )
+    add_group(
+        ("la", "le"),
+        "-lA",
+        harmony_type="2way",
+    )
+    add_group(
         ("ki",),
         "-ki",
         harmony_type="none",
@@ -808,6 +848,12 @@ SURFACE_CANONICAL_TO_FUNCTIONS: dict[str, tuple[SuffixFunctionSpec, ...]] = {
     ),
     "-nA": (
         SuffixFunctionSpec("DATIVE", frozenset({"NOUN"}), "NOUN"),
+    ),
+    "-ylA": (
+        SuffixFunctionSpec("INSTRUMENTAL", frozenset({"NOUN", "PROPER"}), "NOUN", function_prior=0.85),
+    ),
+    "-lA": (
+        SuffixFunctionSpec("INSTRUMENTAL", frozenset({"NOUN", "PROPER"}), "NOUN", function_prior=0.75),
     ),
     "-ki": (
         SuffixFunctionSpec("RELATIONAL_KI", frozenset({"NOUN"}), "ADJ"),
@@ -1434,6 +1480,7 @@ _TRANSITION_PROBS: dict[tuple[SuffixFunction, SuffixFunction], float] = {
     ("ACCUSATIVE", "RELATIONAL_KI"): 0.005,
     ("DATIVE", "RELATIONAL_KI"): 0.005,
     ("ABLATIVE", "RELATIONAL_KI"): 0.005,
+    ("INSTRUMENTAL", "RELATIONAL_KI"): 0.005,
     # Marginal / rare but syntactically conceivable derivations
     ("NEGATION", "VERBAL_NOUN"): 0.55,
     ("VERBAL_NOUN", "WITH_ATTR"): 0.15,
@@ -1490,6 +1537,12 @@ _TRANSITION_PROBS: dict[tuple[SuffixFunction, SuffixFunction], float] = {
     ("POSSESSIVE_3SG", "DATIVE"): 0.98,
     ("POSSESSIVE_3SG", "GENITIVE"): 0.98,
     ("POSSESSIVE_3SG", "ACCUSATIVE"): 0.98,
+    ("POSSESSIVE_3SG", "INSTRUMENTAL"): 0.96,
+    ("POSSESSIVE_2SG", "INSTRUMENTAL"): 0.94,
+    ("PLURAL", "INSTRUMENTAL"): 0.94,
+    ("VERBAL_NOUN", "INSTRUMENTAL"): 0.90,
+    ("NESS_ABSTRACTION", "INSTRUMENTAL"): 0.92,
+    ("AGENTIVE", "INSTRUMENTAL"): 0.92,
     ("LOCATIVE", "RELATIONAL_KI"): 0.90,
     ("GENITIVE", "RELATIONAL_KI"): 0.90,
 }
@@ -1610,6 +1663,7 @@ class MorphotacticAndSenseScorer:
                                 and root.head_role
                                 in {
                                     "CONCRETE_HEAD",
+                                    "POLYMORPHIC_COMMERCIAL",
                                     "CONTAINER_HEAD",
                                     "ADDRESS_HEAD",
                                     "LEGAL_SHELL",
@@ -1920,7 +1974,12 @@ class TypoAndLoanwordWrapper:
 # Layer 3: Turkish Compound NP & Contextual Disambiguator
 # ---------------------------------------------------------------------------
 
-_COORDINATION_SPLIT_RE = re.compile(r"\s*(?:&|/|\+|\bve\b)\s*", re.IGNORECASE | re.UNICODE)
+# Split only on hard punctuation delimiters ('&', '/', '+', '|', spaced ' - ').
+# Turkish linguistic conjunctions ('ve', 'veya', 'ile') remain INSIDE the clause so
+# Layer 3A CYK grammar & Layer 3B compositional semantics disambiguate shared-head
+# modifier coordination ('Döner ve İskender Salonu', 'Kültür ile Sanat Merkezi') vs.
+# multi-venue coordination ('Kafe ve Oyun Salonu') and instrumental adjuncts ('Lazer ile ...')!
+_COORDINATION_SPLIT_RE = re.compile(r"(?:\s*(?:&|/|\+|\|)\s*|\s+[-–—]\s+)", re.IGNORECASE | re.UNICODE)
 _TRAILING_ADDR_MARKERS = frozenset({"no", "kat", "blok", "daire"})
 
 _UNCONDITIONAL_SHORT_TITLES: frozenset[str] = frozenset(
@@ -2486,9 +2545,15 @@ PHRASE_ROLE_LABELS_TR: dict[str, str] = {
     "COMPOUND_CONCEPT_HEAD": "Bileşik Kavram Başı",
     "COMPOUND_CONCEPT_MODIFIER": "Tür / Kavram Tamlayanı",
     "PRIMARY_CONCRETE_HEAD": "Somut Mekân Başı",
+    "POLYMORPHIC_COMMERCIAL_HEAD": "Çok-Biçimli Ticari Baş",
     "TRANSPARENT_CONTAINER_HEAD": "Saydam / Taşıyıcı Baş",
     "GOVERNING_DOMAIN_MODIFIER": "Alan Tamlayanı",
     "SUPPRESSED_POSSESSOR_MODIFIER": "Bastırılan Tamlayan",
+    "SPATIAL_ADJUNCT": "Konum / Referans Eklentisi (WHERE)",
+    "SPATIAL_LANDMARK": "Konum Referansı (Landmark)",
+    "SPATIAL_RELATOR": "Konum İlişki Başı",
+    "COORDINATOR_CONJ": "Eşgüdüm Bağlacı (ve / veya / ile)",
+    "INSTRUMENTAL_ADJUNCT": "Araç / Birliktelik Eklentisi (ile / -(y)lA)",
     "PROPER_ACRONYM": "Özel Ad (Kısaltma)",
     "TITLED_PERSON": "Ünvanlı Kişi / Özel Ad",
     "PROPER_ENTITY": "Özel Ad / Marka",
@@ -2578,6 +2643,7 @@ def _is_toponym_token(norm_tok: str, sel: ScoredWordHypothesis | None) -> bool:
     if sel is not None:
         if sel.effective_head_role in {
             "CONCRETE_HEAD",
+            "POLYMORPHIC_COMMERCIAL",
             "CONTAINER_HEAD",
             "ADDRESS_HEAD",
             "LEGAL_SHELL",
@@ -2604,7 +2670,12 @@ def _is_toponym_token(norm_tok: str, sel: ScoredWordHypothesis | None) -> bool:
 def _is_structural_head_token(norm_tok: str, sel: ScoredWordHypothesis | None) -> bool:
     if sel is None or _is_toponym_token(norm_tok, sel):
         return False
-    return sel.effective_head_role in {"CONCRETE_HEAD", "CONTAINER_HEAD", "ADDRESS_HEAD"}
+    return sel.effective_head_role in {
+        "CONCRETE_HEAD",
+        "POLYMORPHIC_COMMERCIAL",
+        "CONTAINER_HEAD",
+        "ADDRESS_HEAD",
+    }
 
 
 def _has_possessive_common_noun(norm_tok: str, sel: ScoredWordHypothesis | None) -> bool:
@@ -2644,6 +2715,11 @@ class CompoundNPAndContextResolver:
         self.wrapper = wrapper
         self.ontology_root_by_id = dict(ontology_root_by_id or {})
         self.ontology_ancestors_by_id = dict(ontology_ancestors_by_id or {})
+        self.semantics_engine = TurkishCompositionalSemanticsEngine(
+            lexicon,
+            ontology_root_by_id=self.ontology_root_by_id,
+            ontology_ancestors_by_id=self.ontology_ancestors_by_id,
+        )
         self._phrase_cache: dict[str, PhraseAnalysisResult] = {}
         self._phrase_cache_lock = threading.Lock()
 
@@ -2999,6 +3075,61 @@ class CompoundNPAndContextResolver:
             while i < c_end:
                 role = token_roles[i]
 
+                # 0. Spatial Adjunct span (SPATIAL_LANDMARK + SPATIAL_RELATOR -> SPATIAL_ADJUNCT)
+                if role in {"SPATIAL_LANDMARK", "SPATIAL_RELATOR"}:
+                    j = i + 1
+                    while j < c_end and token_roles[j] in {"SPATIAL_LANDMARK", "SPATIAL_RELATOR"}:
+                        j += 1
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=j,
+                            raw_text=" ".join(raw_tokens[i:j]),
+                            decomposition=" + ".join(_tok_decomp(k) for k in range(i, j)),
+                            constituent_role="SPATIAL_ADJUNCT",
+                            role_weight_multiplier=0.0,
+                            is_typo_corrected=_span_typo(i, j),
+                            explanation=token_reasons[j - 1] or "Konum / referans eklentisi (WHERE)",
+                        )
+                    )
+                    i = j
+                    continue
+
+                if role == "INSTRUMENTAL_ADJUNCT":
+                    j = i + 1
+                    while j < c_end and token_roles[j] == "INSTRUMENTAL_ADJUNCT":
+                        j += 1
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=j,
+                            raw_text=" ".join(raw_tokens[i:j]),
+                            decomposition=" + ".join(_tok_decomp(k) for k in range(i, j)),
+                            constituent_role="INSTRUMENTAL_ADJUNCT",
+                            role_weight_multiplier=round(token_mults[i], 3),
+                            is_typo_corrected=_span_typo(i, j),
+                            explanation=token_reasons[i] or "Araç / birliktelik eklentisi",
+                        )
+                    )
+                    i = j
+                    continue
+
+                if role == "COORDINATOR_CONJ":
+                    constituents.append(
+                        PhraseConstituent(
+                            start_token_index=i,
+                            end_token_index=i + 1,
+                            raw_text=raw_tokens[i],
+                            decomposition=raw_tokens[i],
+                            constituent_role="COORDINATOR_CONJ",
+                            role_weight_multiplier=0.0,
+                            is_typo_corrected=False,
+                            explanation=token_reasons[i] or "Eşgüdüm bağlacı",
+                        )
+                    )
+                    i += 1
+                    continue
+
                 # 1. Multi-letter acronym / dotted legal shell ("E.M.L.", "A.Ş.", "T.A.Ş.")
                 acr_end = _is_acronym_end(i, c_end)
                 if acr_end > i:
@@ -3158,7 +3289,7 @@ class CompoundNPAndContextResolver:
                         continue
 
                 # 4. Head tokens
-                if role == "PRIMARY_CONCRETE_HEAD" or (
+                if role in {"PRIMARY_CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL_HEAD"} or (
                     role == "GOVERNING_DOMAIN_MODIFIER" and i in clause_concept_head_indices
                 ):
                     head_sel = selected_per_token[i]
@@ -4267,10 +4398,16 @@ class CompoundNPAndContextResolver:
                         hyps_per_token[k] = [updated_sel]
 
             # --- Step 1B: Resolve effective head past trailing location / branch qualifiers ---
-            if not _is_venue_or_concept_head(
-                norm_tokens[eff_idx], selected_per_token[eff_idx]
-            ) and not _has_possessive_common_noun(
-                norm_tokens[eff_idx], selected_per_token[eff_idx]
+            if (
+                not _is_venue_or_concept_head(
+                    norm_tokens[eff_idx], selected_per_token[eff_idx]
+                )
+                and not _has_possessive_common_noun(
+                    norm_tokens[eff_idx], selected_per_token[eff_idx]
+                )
+                and not is_spatial_relator_token(
+                    raw_tokens[eff_idx], hyps_per_token[eff_idx]
+                )
             ):
                 candidate_head_idx = next(
                     (
@@ -4295,6 +4432,7 @@ class CompoundNPAndContextResolver:
                     )
                 if candidate_head_idx is not None and not any(
                     _has_possessive_common_noun(norm_tokens[j], selected_per_token[j])
+                    or is_spatial_relator_token(raw_tokens[j], hyps_per_token[j])
                     for j in range(candidate_head_idx + 1, eff_idx + 1)
                 ):
                     for j in range(candidate_head_idx + 1, eff_idx + 1):
@@ -4319,7 +4457,8 @@ class CompoundNPAndContextResolver:
             head_sel_pre = selected_per_token[eff_idx]
             head_is_concrete = (
                 head_sel_pre is not None
-                and head_sel_pre.effective_head_role == "CONCRETE_HEAD"
+                and head_sel_pre.effective_head_role
+                in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL"}
             )
             sub_hyps = self._apply_context_conditioning(
                 hyps_per_token[c_start:c_end],
@@ -4387,9 +4526,13 @@ class CompoundNPAndContextResolver:
             )
 
             # --- Step 3A: Concrete Venue Head ---
-            if head_role == "CONCRETE_HEAD":
+            if head_role in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL"}:
                 clause_concept_head_indices.add(eff_idx)
-                token_roles[eff_idx] = "PRIMARY_CONCRETE_HEAD"
+                token_roles[eff_idx] = (
+                    "POLYMORPHIC_COMMERCIAL_HEAD"
+                    if head_role == "POLYMORPHIC_COMMERCIAL"
+                    else "PRIMARY_CONCRETE_HEAD"
+                )
                 token_mults[eff_idx] = 1.04 if (head_sel and head_sel.has_possessive_3sg) else 1.0
                 poss_note = " (iyelik/tamlanan eki teyitli)" if (head_sel and head_sel.has_possessive_3sg) else ""
                 token_reasons[eff_idx] = (
@@ -4629,6 +4772,117 @@ class CompoundNPAndContextResolver:
                             token_mults[i] = 1.0
                             token_reasons[i] = "Sözlük dışı / özel ad"
 
+        # --- Step 5: Syntax-Directed Bottom-Up Compositional Semantics (Layer 3A CYK -> Layer 3B) ---
+        # Run the extended Turkish CFG + bottom-up semantic composer over every clause so that
+        # spatial adjuncts (PP_SPATIAL), polymorphic commercial specialization (Medikal Market),
+        # shared-head vs multi-venue coordination (ve/ile), and instrumental adjuncts (ile/-(y)lA)
+        # govern token roles, multipliers, constituents, and downstream classification uniformly!
+        prelim_constituents = self._build_constituents(
+            raw_tokens=raw_tokens,
+            norm_tokens=norm_tokens,
+            selected_per_token=selected_per_token,
+            token_roles=token_roles,
+            token_mults=token_mults,
+            token_reasons=token_reasons,
+            clause_spans=clause_spans,
+            titled_person_indices=all_titled_person_indices,
+            clause_concept_head_indices=clause_concept_head_indices,
+        )
+        toponym_indices = {
+            idx
+            for idx in range(len(raw_tokens))
+            if _is_toponym_token(norm_tokens[idx], selected_per_token[idx])
+        }
+        semantic_interps: list[StructuredSemanticInterpretation] = []
+        for c_start, eff_idx, c_end in clause_head_records:
+            if eff_idx < c_start:
+                continue
+            units = _NP_CHART_PARSER.build_atomic_units(
+                raw_text=text,
+                raw_tokens=raw_tokens,
+                raw_hyps_per_token=raw_hyps_per_token,
+                hyps_per_token=hyps_per_token,
+                primary_constituents=prelim_constituents,
+                c_start=c_start,
+                eff_idx=eff_idx,
+            )
+            cyk_trees = _NP_CHART_PARSER.parse(units, max_trees_per_cell=16, max_total_trees=12)
+            interp = self.semantics_engine.evaluate_trees(
+                cyk_trees,
+                clause_start=c_start,
+                clause_end=c_end,
+                raw_tokens=raw_tokens,
+                norm_tokens=norm_tokens,
+                selected_per_token=selected_per_token,
+                title_indices=all_title_indices,
+                titled_person_indices=all_titled_person_indices,
+                toponym_indices=toponym_indices,
+            )
+            if interp is None:
+                continue
+            semantic_interps.append(interp)
+
+            # Apply tree-derived semantic role overrides directly onto token_roles & multipliers
+            for ov in interp.token_role_overrides:
+                if c_start <= ov.token_index <= eff_idx:
+                    token_roles[ov.token_index] = ov.phrase_role
+                    token_mults[ov.token_index] = ov.role_weight_multiplier
+                    token_reasons[ov.token_index] = ov.role_explanation
+
+            # For multi-venue coordination ("Kafe ve Oyun Salonu", "Kuaför ve Güzellik Salonu"),
+            # restore non-final subject heads that the initial single-head pass discounted!
+            if len(interp.subject_entities) >= 2:
+                for subj in interp.subject_entities:
+                    h_i = subj.head_token_index
+                    if h_i is not None and c_start <= h_i <= eff_idx:
+                        if token_roles[h_i] in {"SUPPRESSED_POSSESSOR_MODIFIER", "PROPER_MODIFIER", "UNRESOLVED"}:
+                            if subj.head_behavior == "CONCRETE_HEAD":
+                                token_roles[h_i] = "PRIMARY_CONCRETE_HEAD"
+                                token_mults[h_i] = 1.0
+                                token_reasons[h_i] = f"Çoklu mekân eşgüdümü başı '{raw_tokens[h_i]}'"
+                                clause_concept_head_indices.add(h_i)
+                            elif subj.head_behavior == "POLYMORPHIC_COMMERCIAL":
+                                token_roles[h_i] = "POLYMORPHIC_COMMERCIAL_HEAD"
+                                token_mults[h_i] = 1.0 if subj.specializing_modifier_index is None else 0.35
+                                token_reasons[h_i] = f"Çoklu mekân ticari başı '{raw_tokens[h_i]}'"
+                                clause_concept_head_indices.add(h_i)
+                            elif subj.head_behavior == "CONTAINER_HEAD":
+                                token_roles[h_i] = "TRANSPARENT_CONTAINER_HEAD"
+                                token_mults[h_i] = 0.40
+                                clause_concept_head_indices.add(h_i)
+                    if subj.specializing_modifier_index is not None:
+                        m_i = subj.specializing_modifier_index
+                        if c_start <= m_i <= eff_idx:
+                            token_roles[m_i] = "GOVERNING_DOMAIN_MODIFIER"
+                            token_mults[m_i] = 1.08
+                    # Also un-suppress local domain modifiers inside an earlier coordinated subject
+                    for k in range(subj.start_token, subj.end_token):
+                        if (
+                            k != h_i
+                            and token_roles[k] == "SUPPRESSED_POSSESSOR_MODIFIER"
+                            and selected_per_token[k] is not None
+                            and selected_per_token[k].sense is not None  # type: ignore[union-attr]
+                            and selected_per_token[k].sense.concept_id is not None  # type: ignore[union-attr]
+                            and subj.head_behavior in {"CONTAINER_HEAD", "POLYMORPHIC_COMMERCIAL"}
+                        ):
+                            token_roles[k] = "GOVERNING_DOMAIN_MODIFIER"
+                            token_mults[k] = 1.05
+                            token_reasons[k] = f"Çoklu mekân dalı ('{subj.raw_text}') alan tamlayanı"
+
+            # When a single-subject polymorphic head was NOT specialized ("Yıldız Market", "Şok Market"),
+            # keep standard concrete head behavior so default "Süpermarketler" stays intact!
+            if (
+                not interp.is_location_only_reference
+                and len(interp.subject_entities) == 1
+                and interp.subject_entities[0].head_behavior == "POLYMORPHIC_COMMERCIAL"
+                and interp.subject_entities[0].specializing_modifier_index is None
+                and interp.subject_entities[0].head_token_index is not None
+            ):
+                ph_i = interp.subject_entities[0].head_token_index
+                if token_roles[ph_i] == "POLYMORPHIC_COMMERCIAL_HEAD":
+                    token_roles[ph_i] = "PRIMARY_CONCRETE_HEAD"
+                    token_mults[ph_i] = 1.0
+
         # Assemble immutable PhraseTokenAnalysis, TokenSignalAdjustment & PhraseConstituent lists
         analyses: list[PhraseTokenAnalysis] = []
         adjustments: list[TokenSignalAdjustment] = []
@@ -4702,6 +4956,7 @@ class CompoundNPAndContextResolver:
             candidate_signals=tuple(adjustments),
             constituents=constituents,
             parse_branches=parse_branches,
+            semantic_interpretations=tuple(semantic_interps),
         )
         with self._phrase_cache_lock:
             if len(self._phrase_cache) >= 16384:
@@ -4734,6 +4989,26 @@ _LEGAL_SHELL_LEMMAS: frozenset[str] = frozenset(
     }
 )
 
+_POLYMORPHIC_COMMERCIAL_HEAD_LEMMAS: frozenset[str] = frozenset(
+    {
+        "market",
+        "mağaza",
+        "dükkan",
+        "dükkân",
+        "store",
+        "shop",
+        "galeri",
+        "depo",
+        "pazar",
+        "satış",
+    }
+)
+
+_CONJUNCTION_LEMMAS: frozenset[str] = frozenset({"ve", "veya"})
+_POSTPOSITION_LEMMAS: frozenset[str] = frozenset(
+    {"ile", "için", "gibi", "kadar", "göre", "üzere"}
+)
+
 _CONTAINER_HEAD_LEMMAS: frozenset[str] = frozenset(
     {
         "hizmet",
@@ -4745,9 +5020,6 @@ _CONTAINER_HEAD_LEMMAS: frozenset[str] = frozenset(
         "yer",
         "ofis",
         "büro",
-        "mağaza",
-        "dükkan",
-        "dükkân",
         "atölye",
         "kulüp",
         "stüdyo",
@@ -4840,7 +5112,6 @@ _EXPLICIT_CONCRETE_HEAD_LEMMAS: frozenset[str] = frozenset(
         "berber",
         "hamam",
         "spa",
-        "market",
         "süpermarket",
         "bakkal",
         "kasap",
@@ -5383,6 +5654,50 @@ def _register_core_linguistic_entries(lexicon: RootLexicon) -> None:
             )
         )
 
+    # 4B. Polymorphic commercial heads ("market", "mağaza", "dükkan", "store", "shop", "galeri", "depo", "pazar")
+    for poly_c in _POLYMORPHIC_COMMERCIAL_HEAD_LEMMAS:
+        if poly_c != "market":  # "market" gets its default supermarkets sense from ontology Pass 1
+            lexicon.register_root(
+                RootEntry(
+                    surface=poly_c,
+                    lemma=poly_c,
+                    pos="NOUN",
+                    head_role="POLYMORPHIC_COMMERCIAL",
+                )
+            )
+
+    # 4C. Turkish closed-class conjunctions & postpositions ("ve", "veya", "ile", "için", ...)
+    for conj in _CONJUNCTION_LEMMAS:
+        lexicon.register_root(
+            RootEntry(
+                surface=conj,
+                lemma=conj,
+                pos="CONJ",
+                head_role="PROPER_OR_AMBIGUOUS",
+            )
+        )
+    for postp in _POSTPOSITION_LEMMAS:
+        lexicon.register_root(
+            RootEntry(
+                surface=postp,
+                lemma=postp,
+                pos="POSTP",
+                head_role="PROPER_OR_AMBIGUOUS",
+            )
+        )
+
+    # 4D. Turkish spatial relational heads (karşı, yan, arka, ön, iç, üzeri, alt, yakın, civar...)
+    for srel in SPATIAL_RELATIONAL_ROOTS:
+        if len(srel) >= 2 and srel.islower():
+            lexicon.register_root(
+                RootEntry(
+                    surface=srel,
+                    lemma=srel,
+                    pos="NOUN",
+                    head_role="SPATIAL_REL_HEAD",
+                )
+            )
+
     # 5. Address heads
     for addr in _ADDRESS_HEAD_LEMMAS:
         cid = (
@@ -5600,8 +5915,10 @@ def bootstrap_lexicon_from_ontology(
             ):
                 continue
 
-            if lemma in _CONTAINER_HEAD_LEMMAS:
-                role: HeadRole = "CONTAINER_HEAD"
+            if lemma in _POLYMORPHIC_COMMERCIAL_HEAD_LEMMAS:
+                role: HeadRole = "POLYMORPHIC_COMMERCIAL"
+            elif lemma in _CONTAINER_HEAD_LEMMAS:
+                role = "CONTAINER_HEAD"
             elif lemma in _EXPLICIT_CONCRETE_HEAD_LEMMAS:
                 role = "CONCRETE_HEAD"
             elif lemma in _DOMAIN_MODIFIER_LEMMAS:

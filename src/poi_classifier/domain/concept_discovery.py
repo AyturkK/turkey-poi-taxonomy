@@ -788,7 +788,7 @@ class TurkishConceptDiscoveryEngine:
             if not is_latin_turkish_text(raw_name):
                 continue
             analysis = self.resolver.analyze_phrase(raw_name)
-            if not analysis.parse_branches or not analysis.tokens:
+            if not analysis.parse_branches or not analysis.tokens or analysis.is_location_only_reference:
                 continue
 
             tokens = analysis.tokens

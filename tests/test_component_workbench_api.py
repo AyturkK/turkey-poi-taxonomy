@@ -782,6 +782,115 @@ def test_phonology_lenition_inverse_harmony_oblique_case_diacritic_and_sibling_d
     assert "yeni" not in pe_labels
 
 
+def test_syntax_directed_compositional_turkish_semantics_end_to_end() -> None:
+    """Verify end-to-end Layer 3A (CYK) -> 3B (Compositional Semantics) -> Module 3/4/5 backbone."""
+    # 1. User's canonical case: spatial adjunct + polymorphic commercial specialization
+    r_med = client.post(
+        "/api/components/context-roles",
+        json={"phrase": "Yatağan devlet hastanesi karşısında medikal market"},
+    )
+    assert r_med.status_code == 200
+    d_med = r_med.json()
+    assert d_med["is_location_only_reference"] is False
+    assert len(d_med["spatial_adjuncts"]) == 1
+    assert "devlet hastanesi" in d_med["spatial_adjuncts"][0]["landmark_text"].lower()
+    assert [x["category_id"] for x in d_med["with_layer3"]["decisions"]] == [
+        "health.pharmacy_medical"
+    ]
+    assert d_med["ablation_changed_decision"] is True
+
+    # CYK parses it strictly (0 relaxed fallback needed!) with PP_SPATIAL + medikal market
+    r_cyk = client.post(
+        "/api/components/cyk-syntax",
+        json={"phrase": "Yatağan devlet hastanesi karşısında medikal market"},
+    )
+    assert r_cyk.status_code == 200
+    d_cyk = r_cyk.json()
+    assert d_cyk["strict_tree_count"] >= 1
+    assert d_cyk["trees"][0]["root_category"] == "POI_PHRASE"
+
+    # 2. Spatial adjunct + transparent container + derived -lIk noun -> Finans ve Hukuk (NOT Kaymakamlık!)
+    r_av = client.post(
+        "/api/components/context-roles",
+        json={"phrase": "Adliye karşısı avukatlık bürosu"},
+    ).json()
+    assert [x["category_id"] for x in r_av["with_layer3"]["decisions"]] == [
+        "services.finance_legal"
+    ]
+
+    # 3. Bare location-only spatial references -> Safe Abstention (NOT Castle / Municipality!)
+    for loc_only in ("Adalet Sarayı Karşısı", "Belediye Yanı"):
+        r_loc = client.post("/api/components/context-roles", json={"phrase": loc_only}).json()
+        assert r_loc["is_location_only_reference"] is True
+        assert r_loc["with_layer3"]["decisions"] == []
+
+    # 4. Polymorphic commercial head specialization vs proper brand default
+    assert [
+        x["category_id"]
+        for x in client.post("/api/components/context-roles", json={"phrase": "Teknoloji market"})
+        .json()["with_layer3"]["decisions"]
+    ] == ["retail.stores.electronics"]
+    assert [
+        x["category_id"]
+        for x in client.post("/api/components/context-roles", json={"phrase": "Balık market"})
+        .json()["with_layer3"]["decisions"]
+    ] == ["retail.grocery"]
+    assert [
+        x["category_id"]
+        for x in client.post("/api/components/context-roles", json={"phrase": "Yıldız market"})
+        .json()["with_layer3"]["decisions"]
+    ] == ["retail.grocery.supermarkets"]
+
+    # 5. First-class Turkish conjunctions & postpositions ("ve", "ile", "-(y)lA") inside CYK
+    r_ile = client.post(
+        "/api/components/cyk-syntax",
+        json={"phrase": "Kültür ile Sanat Merkezi"},
+    ).json()
+    assert r_ile["strict_tree_count"] >= 1
+    assert any("ile" in t["brackets"] for t in r_ile["trees"])
+
+    r_lazer = client.post(
+        "/api/components/context-roles",
+        json={"phrase": "Lazer ile Epilasyon Merkezi"},
+    ).json()
+    assert [x["category_id"] for x in r_lazer["with_layer3"]["decisions"]] == [
+        "services.personal_care.beauty"
+    ]
+
+    r_odun = client.post(
+        "/api/components/context-roles",
+        json={"phrase": "Odun ateşiyle pide salonu"},
+    ).json()
+    assert [x["category_id"] for x in r_odun["with_layer3"]["decisions"]] == [
+        "food.restaurants.pide"
+    ]
+    assert any(c["constituent_role"] == "INSTRUMENTAL_ADJUNCT" for c in r_odun["constituents"])
+
+    # 6. Module 5 Discovery automatically ignores location-only references & spatial landmarks
+    r_disc = client.post(
+        "/api/components/discovery-gates",
+        json={
+            "source": "manual",
+            "min_support": 2,
+            "include_known": True,
+            "pois": [
+                "Adalet Sarayı Karşısı",
+                "Belediye Yanı",
+                "Devlet Hastanesi Karşısında Medikal Market",
+                "Adliye Karşısında Medikal Market",
+                "Yıldız Kültür ile Sanat Merkezi",
+                "Güneş Kültür ile Sanat Merkezi",
+            ],
+        },
+    ).json()
+    paradigm_lemmas = {p["concept_lemma"] for p in r_disc["accepted_paradigms"]}
+    assert "adalet" not in paradigm_lemmas
+    assert "belediye" not in paradigm_lemmas
+    assert "hastane" not in paradigm_lemmas
+    assert "medikal" in paradigm_lemmas
+
+
+
 
 
 

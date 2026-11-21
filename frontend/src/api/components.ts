@@ -207,6 +207,23 @@ export interface AblationOutcome {
   signals: SignalTraceItem[]
 }
 
+export interface SpatialAdjunctInfo {
+  raw_text: string
+  landmark_text: string
+  relation_surface: string
+  landmark_concept_id: string | null
+}
+
+export interface SubjectEntityInfo {
+  raw_text: string
+  head_lemma: string | null
+  head_behavior: string
+  composed_concept_ids: string[]
+  suppressed_default_concept_id: string | null
+  composition_operator: string
+  explanation: string
+}
+
 export interface ContextRolesLabResponse {
   phrase: string
   elapsed_ms: number
@@ -217,6 +234,10 @@ export interface ContextRolesLabResponse {
   without_layer3: AblationOutcome
   ablation_changed_decision: boolean
   ablation_summary: string
+  is_location_only_reference?: boolean
+  spatial_adjuncts?: SpatialAdjunctInfo[]
+  subject_entities?: SubjectEntityInfo[]
+  composition_trace?: string[]
 }
 
 // ---------------------------------------------------------------------------

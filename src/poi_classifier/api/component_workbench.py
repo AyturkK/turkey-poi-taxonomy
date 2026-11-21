@@ -59,8 +59,8 @@ from poi_classifier.domain.turkish_morphosyntax import (
 from poi_classifier.domain.turkish_np_grammar import (
     GRAMMAR_RULE_LABELS_TR,
     SyntaxTreeNode,
-    _RELAXED_BINARY_RULES,
-    _STRICT_BINARY_RULES,
+    _RELAXED_BINARY_RULES_MULTI,
+    _STRICT_BINARY_RULES_MULTI,
 )
 from poi_classifier.hierarchy.evidence_classifier import (
     EvidenceSignal,
@@ -79,7 +79,9 @@ from poi_classifier.text import normalize_label
 
 HEAD_ROLE_LABELS_TR: dict[str, str] = {
     "CONCRETE_HEAD": "Somut Mekân Başı",
+    "POLYMORPHIC_COMMERCIAL": "Çok-Biçimli Ticari Baş",
     "CONTAINER_HEAD": "Taşıyıcı / Saydam Baş",
+    "SPATIAL_REL_HEAD": "Konum İlişki Başı",
     "LEGAL_SHELL": "Hukuki Kabuk",
     "ADDRESS_HEAD": "Adres Başı",
     "DOMAIN_MODIFIER": "Alan / Tür Tamlayanı",
@@ -104,6 +106,7 @@ SUFFIX_FUNCTION_LABELS_TR: dict[str, str] = {
     "ABLATIVE": "Ayrılma Durumu (-DAn)",
     "DATIVE": "Yönelme Durumu (-(y)A)",
     "GENITIVE": "İlgi / Tamlayan Eki (-(n)In)",
+    "INSTRUMENTAL": "Vasıta / Birliktelik (-(y)lA)",
     "RELATIONAL_KI": "İlgi Zamiri / Sıfatı (-ki)",
 }
 
@@ -627,13 +630,13 @@ def inspect_cyk_syntax_module(
 
     strict_roots = _NP_CHART_PARSER._run_cyk(
         units,
-        binary_rules=_STRICT_BINARY_RULES,
+        binary_rules=_STRICT_BINARY_RULES_MULTI,
         max_trees_per_cell=20,
         is_fallback=False,
     )
     relaxed_roots = _NP_CHART_PARSER._run_cyk(
         units,
-        binary_rules=_RELAXED_BINARY_RULES,
+        binary_rules=_RELAXED_BINARY_RULES_MULTI,
         max_trees_per_cell=20,
         is_fallback=True,
     )
@@ -659,6 +662,23 @@ def inspect_cyk_syntax_module(
 
     # Explain which formal Turkish CFG laws were active on this phrase
     laws: list[str] = []
+    if any("N_SPATIAL_REL" in u.categories or "ADJP_REL" in u.categories for u in units):
+        laws.append(
+            "Konum / Referans Eklentisi Yasası (PP_SPATIAL / ADJP_REL): 'karşısında', 'yanındaki', "
+            "'arkası', 'caddedeki' gibi yer-yön ilişkileri solundaki yer öbeğini WHERE eklentisi "
+            "olarak kapatır; asıl mekân öbeğinin türünü kirletmez."
+        )
+    if any("CONJ" in u.categories for u in units):
+        laws.append(
+            "Türkçe Eşgüdüm Yasası (ve / veya / ile): Bağlaçlar metinden silinmez; CYK içinde "
+            "ortak başlı tamlayan eşgüdümü ([Döner ve İskender] Salonu) veya çoklu mekân eşgüdümü "
+            "([Kafe] ve [Oyun Salonu]) olarak yapısal biçimde ayrıştırılır."
+        )
+    if any("POSTP_INST" in u.categories or "PP_INST" in u.categories for u in units):
+        laws.append(
+            "Araç / Birliktelik Eklentisi Yasası (ile / -(y)lA): 'Lazer ile', 'Odun ateşiyle' gibi "
+            "öbekler araç/yöntem niteleyicisi olarak asıl mekân öbeğine bağlanır."
+        )
     if any("N_POSS3" in u.categories for u in units):
         laws.append(
             "Zorunlu Sol Tamlayan Yasası (N_POSS3): 3. tekil iyelik eki (-(s)I) taşıyan başlar "
@@ -807,6 +827,23 @@ class AblationOutcomeDTO(BaseModel):
     signals: list[SignalTraceItemDTO] = Field(default_factory=list)
 
 
+class SpatialAdjunctDTO(BaseModel):
+    raw_text: str
+    landmark_text: str
+    relation_surface: str
+    landmark_concept_id: str | None = None
+
+
+class SubjectEntityDTO(BaseModel):
+    raw_text: str
+    head_lemma: str | None = None
+    head_behavior: str
+    composed_concept_ids: list[str] = Field(default_factory=list)
+    suppressed_default_concept_id: str | None = None
+    composition_operator: str
+    explanation: str = ""
+
+
 class ContextRolesLabResponse(BaseModel):
     phrase: str
     elapsed_ms: float
@@ -817,6 +854,10 @@ class ContextRolesLabResponse(BaseModel):
     without_layer3: AblationOutcomeDTO
     ablation_changed_decision: bool
     ablation_summary: str
+    is_location_only_reference: bool = False
+    spatial_adjuncts: list[SpatialAdjunctDTO] = Field(default_factory=list)
+    subject_entities: list[SubjectEntityDTO] = Field(default_factory=list)
+    composition_trace: list[str] = Field(default_factory=list)
 
 
 def _serialize_ablation_outcome(
@@ -1002,6 +1043,39 @@ def inspect_context_roles_module(
         else None
     )
 
+    spatial_dtos: list[SpatialAdjunctDTO] = []
+    subject_dtos: list[SubjectEntityDTO] = []
+    comp_trace: list[str] = []
+    for interp in analysis.semantic_interpretations:
+        for adj in interp.spatial_adjuncts:
+            spatial_dtos.append(
+                SpatialAdjunctDTO(
+                    raw_text=adj.raw_text,
+                    landmark_text=adj.landmark_text,
+                    relation_surface=adj.relation_surface,
+                    landmark_concept_id=adj.landmark_concept_id,
+                )
+            )
+        for subj in interp.subject_entities:
+            subject_dtos.append(
+                SubjectEntityDTO(
+                    raw_text=subj.raw_text,
+                    head_lemma=subj.head_lemma,
+                    head_behavior=subj.head_behavior,
+                    composed_concept_ids=list(subj.composed_concept_ids),
+                    suppressed_default_concept_id=subj.suppressed_default_concept_id,
+                    composition_operator=subj.composition_operator,
+                    explanation=subj.explanation,
+                )
+            )
+        comp_trace.extend(interp.composition_trace)
+
+    if analysis.is_location_only_reference and not with_l3.decisions:
+        summary = (
+            "Salt konum referansı (PP_SPATIAL — ör. '... Karşısı / Yanı') tespit edildi: "
+            "Katman 3 AÇIK referans yer adını mekân türü sanmayıp güvenli çekinme (abstain) uyguladı."
+        )
+
     return ContextRolesLabResponse(
         phrase=text,
         elapsed_ms=round((perf_counter() - t0) * 1000.0, 2),
@@ -1025,6 +1099,10 @@ def inspect_context_roles_module(
         without_layer3=without_l3,
         ablation_changed_decision=changed,
         ablation_summary=summary,
+        is_location_only_reference=analysis.is_location_only_reference,
+        spatial_adjuncts=spatial_dtos,
+        subject_entities=subject_dtos,
+        composition_trace=comp_trace,
     )
 
 

@@ -84,20 +84,33 @@ const MORPH_PRESETS = [
 ]
 
 const CYK_PRESETS = [
+  {
+    label: 'Hastane karşısında medikal market (PP_SPATIAL)',
+    phrase: 'Yatağan devlet hastanesi karşısında medikal market',
+    mode: 'auto' as const,
+  },
+  { label: 'Adliye karşısı avukatlık bürosu', phrase: 'Adliye karşısı avukatlık bürosu', mode: 'auto' as const },
+  { label: 'Döner ve İskender Salonu (Ortak Baş)', phrase: 'Döner ve İskender Salonu', mode: 'auto' as const },
+  { label: 'Kültür ile Sanat Merkezi (ile)', phrase: 'Kültür ile Sanat Merkezi', mode: 'auto' as const },
+  { label: 'Odun ateşiyle pide salonu (-(y)lA)', phrase: 'Odun ateşiyle pide salonu', mode: 'auto' as const },
   { label: 'Akköy Park Çay Bahçesi', phrase: 'Akköy Park Çay Bahçesi', mode: 'auto' as const },
   { label: 'İş Bankası Müzesi', phrase: 'İş Bankası Müzesi', mode: 'auto' as const },
   { label: 'Kadıköy Belediyesi Cafe (Relaxed)', phrase: 'Kadıköy Belediyesi Cafe', mode: 'auto' as const },
   { label: '5 Boyutlu Sinema (Sayı+Sıfat)', phrase: '5 Boyutlu Sinema', mode: 'auto' as const },
-  { label: 'Soğuk Hava Dondurma Tesisi', phrase: 'Soğuk Hava Dondurma Tesisi', mode: 'auto' as const },
   { label: "Hasan'ın Yeri (İlgi Eki)", phrase: "Hasan'ın Yeri", mode: 'auto' as const },
 ]
 
 const CONTEXT_PRESETS = [
+  {
+    label: 'Hastane karşısında medikal market (Konum + Çok-Biçimli)',
+    phrase: 'Yatağan devlet hastanesi karşısında medikal market',
+  },
+  { label: 'Adliye karşısı avukatlık bürosu (Konum Ayrımı)', phrase: 'Adliye karşısı avukatlık bürosu' },
+  { label: 'Adalet Sarayı Karşısı (Salt Konum → Çekinme)', phrase: 'Adalet Sarayı Karşısı' },
+  { label: 'Teknoloji market (Çok-Biçimli Baş)', phrase: 'Teknoloji market' },
   { label: 'İş Bankası Müzesi (Sağ-Baş Baskınlığı)', phrase: 'İş Bankası Müzesi' },
   { label: 'Soğuk Hava Dondurma Tesisi (WSD Kayması)', phrase: 'Soğuk Hava Dondurma Tesisi' },
-  { label: 'Osman Halı Saha (Bileşik İdiom)', phrase: 'Osman Halı Saha' },
-  { label: 'CRN Sigorta Aracılık Hizmetleri Ltd. Şti.', phrase: 'CRN Sigorta Aracılık Hizmetleri Ltd. Şti.' },
-  { label: 'Marmara Balık Restoranı (Aynı Dal)', phrase: 'Marmara Balık Restoranı' },
+  { label: 'Lazer ile Epilasyon Merkezi (Araç Eklentisi)', phrase: 'Lazer ile Epilasyon Merkezi' },
 ]
 
 const DESCENT_PRESETS = [
@@ -1340,6 +1353,56 @@ export function ComponentWorkbench({
                 <strong>Ablasyon Özeti:</strong> {ctxData.ablation_summary}
                 {ctxLoading ? ' · güncelleniyor…' : ''}
               </div>
+
+              {/* Layer 3A -> 3B Syntax-Directed Compositional Semantics Summary */}
+              {((ctxData.spatial_adjuncts && ctxData.spatial_adjuncts.length > 0) ||
+                (ctxData.composition_trace && ctxData.composition_trace.length > 0) ||
+                ctxData.is_location_only_reference) && (
+                <div className="cw-card">
+                  <div className="cw-card-head-row">
+                    <h3>Sözdizimi Güdümlü Bileşimsel Anlambilim (Katman 3A → 3B)</h3>
+                    {ctxData.is_location_only_reference ? (
+                      <span className="cw-badge cw-badge--warn">Salt Konum Referansı → Güvenli Çekinme</span>
+                    ) : (
+                      <span className="cw-badge cw-badge--ok">Ağaç Tabanlı Anlam Birleştirme</span>
+                    )}
+                  </div>
+                  <div className="cw-sig-mini">
+                    {ctxData.spatial_adjuncts && ctxData.spatial_adjuncts.length > 0 && (
+                      <div className="cw-sig-line">
+                        <strong>Konum Eklentisi (WHERE — Sınıflandırma Dışı):</strong>{' '}
+                        {ctxData.spatial_adjuncts.map((a, i) => (
+                          <span key={i} className="cw-badge cw-badge--warn" style={{ marginRight: 6 }}>
+                            {a.raw_text} (referans: {a.landmark_text} · ilişki: {a.relation_surface})
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {ctxData.subject_entities && ctxData.subject_entities.length > 0 && (
+                      <div className="cw-sig-line">
+                        <strong>Asıl Mekân Öbeği (WHAT):</strong>{' '}
+                        {ctxData.subject_entities.map((s, i) => (
+                          <span key={i} className="cw-badge cw-badge--ok" style={{ marginRight: 6 }}>
+                            {s.raw_text} [{s.composition_operator}]
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {ctxData.composition_trace && ctxData.composition_trace.length > 0 && (
+                      <div style={{ marginTop: 6 }}>
+                        <strong>Anlamsal Birleştirme İzi:</strong>
+                        {ctxData.composition_trace.map((step, i) => (
+                          <div key={i} className="cw-sig-line">
+                            <small>
+                              {i + 1}. {step}
+                            </small>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Side-by-side Layer 3 ON vs OFF */}
               <div className="cw-two-col">
