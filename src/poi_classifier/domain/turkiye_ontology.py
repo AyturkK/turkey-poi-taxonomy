@@ -392,6 +392,14 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         agentive_stems=("simit",),
         min_descent_confidence=0.60,
     ),
+    OntologyConceptSpec(
+        id="food.nightlife",
+        label="Barlar ve Gece Hayatı",
+        parent_id="food",
+        keywords=("bar", "pub", "meyhane", "türkü evi", "gece kulübü", "night club", "lounge", "club"),
+        attribute_keywords=("kokteyl", "canlı müzik", "bira", "rakı", "meze"),
+        min_descent_confidence=0.58,
+    ),
     # =========================================================================
     # 2. KÜLTÜR (Culture, Heritage & Arts)
     # =========================================================================
@@ -564,7 +572,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="health.clinics",
         label="Poliklinikler ve Merkezler",
         parent_id="health",
-        keywords=("poliklinik", "polikliniği", "sağlık merkezi", "sağlık ocağı", "sağlık hizmetleri", "klinik", "kliniği", "clinic", "muayenehane", "tüp bebek", "saç ekim", "sağlık kabini", "ambulans", "ambulans servisi", "acil sağlık", "kan merkezi", "kızılay"),
+        keywords=("poliklinik", "polikliniği", "sağlık merkezi", "sağlık ocağı", "sağlık hizmetleri", "klinik", "kliniği", "clinic", "muayenehane", "tüp bebek", "saç ekim", "sağlık kabini", "ambulans", "ambulans servisi", "acil sağlık", "kan merkezi", "kızılay", "diyetisyen", "psikolog", "psikoterapi", "fizyoterapi", "palyatif bakım"),
         min_descent_confidence=0.52,
     ),
     OntologyConceptSpec(
@@ -759,7 +767,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="lodging.pensions",
         label="Pansiyonlar ve Konukevleri",
         parent_id="lodging",
-        keywords=("pansiyon", "pansiyonu", "konukevi", "misafirhane", "öğretmenevi", "apart", "hostel", "bungalow", "kamp"),
+        keywords=("pansiyon", "pansiyonu", "konukevi", "misafirhane", "öğretmenevi", "apart", "apartment", "apartments", "hostel", "bungalow", "kamp"),
         min_descent_confidence=0.58,
     ),
     OntologyConceptSpec(
@@ -1238,7 +1246,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="public.services.police",
         label="Polis ve Güvenlik",
         parent_id="public.services",
-        keywords=("polis", "emniyet", "karakol", "jandarma", "itfaiye"),
+        keywords=("polis", "emniyet", "karakol", "jandarma", "itfaiye", "büro amirliği", "asayiş", "polis merkezi", "jandarma komutanlığı"),
         min_descent_confidence=0.60,
     ),
     OntologyConceptSpec(
@@ -1330,7 +1338,7 @@ TURKIYE_ONTOLOGY_SPECS: tuple[OntologyConceptSpec, ...] = (
         id="sports_outdoors.facilities.gyms",
         label="Spor Salonları ve Kulüpleri",
         parent_id="sports_outdoors.facilities",
-        keywords=("spor salon", "spor kulübü", "fitness", "pilates", "gym", "spor merkezi", "personal training", "fit studio", "fit studios"),
+        keywords=("spor salon", "spor kulübü", "fitness", "pilates", "yoga", "gym", "spor merkezi", "personal training", "training studio", "fit studio", "fit studios"),
         min_descent_confidence=0.58,
     ),
     OntologyConceptSpec(

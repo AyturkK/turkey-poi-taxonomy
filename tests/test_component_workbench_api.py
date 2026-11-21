@@ -299,3 +299,73 @@ def test_discovery_gates_allows_unbounded_sample_and_returns_full_sample_names()
     assert len(data_ap["sample_poi_names"]) == data_ap["poi_count"]
 
 
+def test_real_world_domain_coherence_ness_guard_and_productive_frame_support() -> None:
+    resp = client.post(
+        "/api/components/discovery-gates",
+        json={
+            "source": "manual",
+            "min_support": 2,
+            "pois": [
+                # Disjoint domains must NEVER converge semantically
+                "Ada Park Sitesi",
+                "Anadolu Sağlık Meslek Lisesi",
+                "Kağıthane Asayiş Büro Amirliği",
+                # -CI + -lIk abstract activities must NOT trigger surname guard
+                "Atlıhan Binicilik Tesisi",
+                "Batı Kampüsü Okçuluk Kulübü",
+                "Akbank Bankacılık Merkezi",
+                "Özel Amerikan Yabancı Dil Kursu",
+                # Genuine surname before concrete head MUST still trigger surname guard
+                "Akıncı Market",
+                # Toponym / plural -CI must NOT enter AGENTIVE_SPECIALIST_PERSON
+                "Saççılar Yaylası",
+                "Demirci Adliye Sarayı",
+                # Single productive frame + bare unrelated POI must NOT over-generalize
+                "Gölpark Davet",
+                "Doğubayazıt Kardeş İlim ve Davet Derneği",
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    # 1. No cross-domain false semantic convergence between Sitesi / Lisesi / Amirliği
+    for pair in data["similarity_convergences"]:
+        pair_set = {pair["poi_a"], pair["poi_b"]}
+        assert not (
+            "Ada Park Sitesi" in pair_set
+            and (
+                "Anadolu Sağlık Meslek Lisesi" in pair_set
+                or "Kağıthane Asayiş Büro Amirliği" in pair_set
+            )
+        )
+
+    # 2. -CI + -lIk activities and "Yabancı" are NOT blocked by pre_head_surname_guard
+    surname_cands = [
+        g["candidate"]
+        for g in data["gate_diagnostics"]
+        if g["gate_name"] == "pre_head_surname_guard"
+    ]
+    assert any("Akıncı" in c for c in surname_cands)
+    assert all("Binicilik" not in c for c in surname_cands)
+    assert all("Okçuluk" not in c for c in surname_cands)
+    assert all("Bankacılık" not in c for c in surname_cands)
+    assert all("Yabancı" not in c for c in surname_cands)
+
+    # 3. Saççılar Yaylası / Demirci Adliye Sarayı do NOT leak into AGENTIVE_SPECIALIST_PERSON
+    ag_schemas = [
+        s
+        for s in data["construction_schemas"]
+        if s["schema_id"] == "AGENTIVE_SPECIALIST_PERSON"
+    ]
+    for s in ag_schemas:
+        assert "Saççılar Yaylası" not in s["sample_pois"]
+        assert "Demirci Adliye Sarayı" not in s["sample_pois"]
+
+    # 4. Single "Derneği" + bare "Gölpark Davet" does NOT create "Davet Dernekleri"
+    assert all(
+        cp["concept_lemma"] != "davet" for cp in data["accepted_paradigms"]
+    )
+
+
+

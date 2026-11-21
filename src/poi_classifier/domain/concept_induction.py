@@ -150,6 +150,12 @@ _NON_CONCEPT_GENERIC_MODIFIERS: frozenset[str] = frozenset(
         "sanayi",
         "hizmet",
         "işletme",
+        "bakım",
+        "onarım",
+        "destek",
+        "kontrol",
+        "yönetim",
+        "danışma",
         "grup",
         "şube",
         "numara",
@@ -536,21 +542,32 @@ class TurkishConceptInductionEngine:
     def _extract_agentive_hypothesis(
         token: PhraseTokenAnalysis,
     ) -> ScoredWordHypothesis | None:
-        """Return a non-plural agentive hypothesis even when a lexicalized ``-CI`` entry ranked #1."""
+        """Return a non-plural, non-abstract agentive ``-CI`` hypothesis.
+
+        Excludes plural family/place names (``-CI + -lAr`` like ``Saççılar``),
+        abstract activity/industry nouns (``-CI + -lIk`` like ``Binicilik``,
+        ``Okçuluk``, ``Bankacılık``), and lexicalized adjectives (``Yabancı``).
+        """
         if not is_latin_turkish_text(token.raw_token):
             return None
 
-        def _has_plural(h: ScoredWordHypothesis) -> bool:
-            return any(a.function == "PLURAL" for a in h.applied_suffixes)
+        def _is_disqualified(h: ScoredWordHypothesis) -> bool:
+            return any(
+                a.function in {"PLURAL", "NESS_ABSTRACTION"}
+                for a in h.applied_suffixes
+            )
 
         sel = token.selected_hypothesis
-        if (
-            sel is not None
-            and sel.has_agentive
-            and sel.morphotactic_prob >= 0.60
-            and not _has_plural(sel)
-        ):
-            return sel
+        if sel is not None:
+            # Lexicalized adjectives (e.g. "yabancı") are NOT agentive specialists
+            if sel.effective_pos == "ADJ" and not sel.has_agentive:
+                return None
+            if (
+                sel.has_agentive
+                and sel.morphotactic_prob >= 0.60
+                and not _is_disqualified(sel)
+            ):
+                return sel
         # Handle lexicalized entries like "künefeci" / "tatlıcı" whose 2nd hypothesis is "künefe + -ci"
         if sel is not None and any(
             sel.root_entry.lemma.endswith(end) for end in _AGENTIVE_SURFACE_ENDINGS
@@ -558,10 +575,10 @@ class TurkishConceptInductionEngine:
             for h in token.hypotheses:
                 if (
                     h.has_agentive
-                    and not _has_plural(h)
+                    and not _is_disqualified(h)
                     and h.morphotactic_prob >= 0.75
                     and len(h.root_entry.lemma) >= 3
-                    and h.root_entry.pos in {"NOUN", "ADJ"}
+                    and h.root_entry.pos == "NOUN"
                     and not h.segmentation.is_typo_corrected
                 ):
                     return h
@@ -1508,8 +1525,10 @@ class TurkishConceptInductionEngine:
         )
 
         for lemma, occs in occ_by_lemma.items():
-            # Gate 1: Must have at least 1 genuinely productive morphosyntactic frame
-            # (never promote a concept from bare 2-word proper names alone)
+            # Gate 1: Must have genuinely productive morphosyntactic frame backing.
+            # Without -CI agentive specialization, require at least `min_support` distinct POIs
+            # in productive frames (so a single "X Derneği" + a bare unrelated "Gölpark X"
+            # never over-generalizes into "X Dernekleri").
             productive_occs = [o for o in occs if o.frame_type in productive_frame_set]
             if not productive_occs:
                 continue
@@ -1520,6 +1539,9 @@ class TurkishConceptInductionEngine:
                 o.frame_type in {"AGENTIVE_POSSESSIVE_HEAD", "AGENTIVE_PREFIX_TITLE", "AGENTIVE_BARE_HEAD"}
                 for o in productive_occs
             )
+            productive_poi_ids = {o.poi_id for o in productive_occs}
+            if not has_agentive and len(productive_poi_ids) < min_support:
+                continue
             if len(head_role_pois.get(lemma, ())) >= 2 and not has_agentive:
                 continue
 
@@ -1668,7 +1690,13 @@ class TurkishConceptInductionEngine:
 
             # Synthesize canonical Turkish subcategory label & ID
             canon_concept = _turkish_title(lemma)
-            dominant_head = venue_heads.most_common(1)[0][0] if venue_heads else None
+            dominant_head, dominant_head_cnt = (
+                venue_heads.most_common(1)[0] if venue_heads else (None, 0)
+            )
+            total_vh_cnt = sum(venue_heads.values())
+            dominant_head_share = (
+                dominant_head_cnt / total_vh_cnt if total_vh_cnt > 0 else 0.0
+            )
             if idiomatic_cid is not None and existing_label is not None:
                 proposed_cat_label = existing_label
                 proposed_slug = _slugify_concept_id_segment(lemma)
@@ -1677,7 +1705,11 @@ class TurkishConceptInductionEngine:
                 proposed_slug = _slugify_concept_id_segment(
                     _inflect_turkish_agentive_singular(lemma)
                 )
-            elif dominant_head is not None and " " not in lemma:
+            elif (
+                dominant_head is not None
+                and " " not in lemma
+                and (len(venue_heads) == 1 or dominant_head_share >= 0.60)
+            ):
                 proposed_cat_label = (
                     f"{canon_concept} {_inflect_turkish_head_plural_possessive(dominant_head)}"
                 )
@@ -1689,7 +1721,7 @@ class TurkishConceptInductionEngine:
                 proposed_cat_label = canon_concept
                 proposed_slug = _slugify_concept_id_segment(lemma)
             else:
-                proposed_cat_label = f"{canon_concept} Mekanları"
+                proposed_cat_label = f"{canon_concept} Hizmetleri" if len(venue_heads) >= 2 else f"{canon_concept} Mekanları"
                 proposed_slug = _slugify_concept_id_segment(lemma)
 
             # Prevent self-parenting (e.g. "Güzellik Salonları -> Güzellik Salonları" or

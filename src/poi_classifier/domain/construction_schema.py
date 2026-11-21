@@ -7,24 +7,21 @@ Bridges three levels of linguistic representation across a POI corpus:
   2. Grammatical Construction Level (CYK + Morphosyntactic Slots):
      e.g. ``[NP_GEN: X-(n)In] + ([NP_BARE: M]) + [N_POSS3: Y-(s)I]`` (Definite / Chained
      Definite Genitive-Possessive Compound) or ``[N_AGENTIVE: X-CI] + [PROPER: Person]``.
-  3. Semantic Construction Schema Level (Role-Typed Conceptual Frames):
+  3. Semantic Construction Schema Level (Role- & Domain-Typed Conceptual Frames):
      e.g. ``[Özel İsim / İşletmeci]'nin + ([Uzmanlık Kavramı]) + [Konukseverlik / Yeme-İçme Mekânı]``
      or ``[Ürün/Zanaat Uzmanlığı + -CI] + [Usta / Kişi Özel Adı]``.
 
-At Level 3, phrases that look completely unrelated at the character/word level
-converge into the same semantic schema, allowing the system to:
-  - Induce that ``"Kumpirci"`` in ``"Kumpirci Mehmet"`` denotes a specialty food venue
-    even without an explicit word like ``"Restoran"``,
-  - Extract ``"Kumpir"`` from the inner modifier slot of ``"Kemal'in Kumpir Yeri"``
-    by aligning it with ``"Hasan'ın Yeri"`` (``[Özel İsim]'in ([Uzmanlık]) [Mekân]ı``),
-  - Recognize recurring left-slot personal/brand names like ``"Kemal"`` as
-    ``[Özel İsim / İşletme Adı (Tamlayan Slotu — Kategori Açılmaz)]`` rather than
-    venue concepts.
+Crucially, Level-3 semantic similarity enforces **ontology root-domain coherence**:
+two phrases from disjoint domains (e.g. ``"Ada Park Sitesi"`` [residential/address] vs.
+``"Anadolu Meslek Lisesi"`` [education] vs. ``"Asayiş Büro Amirliği"`` [public/police])
+may share Level-2 grammatical syntax (indefinite possessive NP), yet remain semantically
+distant, whereas same-domain constructions (``"Kemal'in Kumpir Yeri"`` <-> ``"Hasan'ın Yeri"``)
+strongly converge.
 """
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -90,6 +87,24 @@ _INDUSTRIAL_COMMERCIAL_HEAD_LEMMAS: frozenset[str] = frozenset(
     }
 )
 
+_DOMAIN_ROOT_META: dict[str, tuple[str, str]] = {
+    "food": ("Yiyecek/İçecek Uzmanlığı", "Yeme-İçme ve Konukseverlik"),
+    "education": ("Eğitim/Öğretim Alanı", "Eğitim ve Öğretim"),
+    "health": ("Sağlık/Tedavi Alanı", "Sağlık"),
+    "public": ("Kamu/Güvenlik/İdare Alanı", "Kamu ve Yerel Yönetim"),
+    "lodging": ("Konaklama/Konut Türü", "Konaklama ve Konut"),
+    "retail": ("Perakende Ürün Uzmanlığı", "Perakende ve Mağazacılık"),
+    "services": ("Hizmet/Zanaat Uzmanlığı", "Hizmet, Zanaat ve Ticaret"),
+    "services.industrial": (
+        "Sanayi/Ticari Ekipman Kavramı",
+        "Sanayi, Üretim ve Ticari Ekipman",
+    ),
+    "culture": ("Kültür/Sanat Alanı", "Kültür ve Sanat"),
+    "sports_outdoors": ("Spor/Rekreasyon Alanı", "Spor ve Açık Alan"),
+    "transport": ("Ulaşım/Durak Alanı", "Ulaşım"),
+    "address": ("Adres/Yerleşim", "Adres ve Yerleşim"),
+}
+
 
 @dataclass(frozen=True)
 class InducedConstructionSchema:
@@ -146,6 +161,7 @@ class _POIInstanceSchemaTrace:
     semantic_template: str
     semantic_meaning_tr: str
     semantic_features: frozenset[str]
+    domain_root: str
     domain_label: str
     concept_slot: str | None
     entity_slot: str | None
@@ -170,47 +186,151 @@ def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
     return len(a & b) / union if union else 0.0
 
 
-def _infer_concept_domain_category(
+def _root_from_concept_id(
+    cid: str | None,
+    resolver: CompoundNPAndContextResolver,
+) -> str | None:
+    if not cid:
+        return None
+    if cid.startswith("services.business.industrial"):
+        return "services.industrial"
+    root = resolver.ontology_root_by_id.get(cid)
+    if root:
+        return root
+    return cid.split(".")[0] if "." in cid else cid
+
+
+def _resolve_semantic_domain(
+    *,
     concept_lemma: str,
     head_lemma: str | None,
+    head_tok: PhraseTokenAnalysis | None,
+    mod_tok: PhraseTokenAnalysis | None,
     resolver: CompoundNPAndContextResolver,
-) -> tuple[str, str]:
-    """Return ``(semantic_slot_type, domain_label_tr)`` for a concept + head combination."""
+) -> tuple[str, str, str]:
+    """Return ``(domain_root, semantic_slot_type, domain_label_tr)`` grounded in the ontology."""
     norm_c = normalize_label(concept_lemma)
     norm_h = normalize_label(head_lemma or "")
 
-    mod_role = _MODIFIER_SEMANTIC_ROLES.get(norm_c, "")
-    if any(k in mod_role for k in ("yiyecek", "yemek", "mutfak", "tatlı", "içecek", "ürün")):
-        return "Yiyecek/İçecek Uzmanlığı", "Yeme-İçme ve Konukseverlik"
+    # 1. Address/residential head check (never conflate with business establishments)
+    if head_tok is not None:
+        h_sel = head_tok.selected_hypothesis
+        if (
+            head_tok.phrase_role == "ADDRESS_HEAD"
+            or (h_sel is not None and h_sel.effective_head_role == "ADDRESS_HEAD")
+        ):
+            st, dl = _DOMAIN_ROOT_META["address"]
+            return "address", st, dl
 
-    if norm_h in _HOSPITALITY_CONTAINER_LEMMAS:
-        return "Yiyecek/Mekân Uzmanlığı", "Yeme-İçme ve Konukseverlik"
+    # 2. Direct concrete head ontology domain (Turkish Right-Headed Domain Dominance)
+    if head_tok is not None and head_tok.selected_hypothesis is not None:
+        h_sel = head_tok.selected_hypothesis
+        if (
+            h_sel.effective_head_role == "CONCRETE_HEAD"
+            and h_sel.sense is not None
+            and h_sel.sense.concept_id is not None
+            and not h_sel.sense.sense_id.startswith("PROPER")
+            and norm_h not in _AMBIGUOUS_CONTAINER_HEADS
+        ):
+            r = _root_from_concept_id(h_sel.sense.concept_id, resolver)
+            if r and r in _DOMAIN_ROOT_META:
+                st, dl = _DOMAIN_ROOT_META[r]
+                return r, st, dl
 
-    if norm_h in _INDUSTRIAL_COMMERCIAL_HEAD_LEMMAS or norm_c in _INDUSTRIAL_COMMERCIAL_HEAD_LEMMAS:
-        return "Sanayi/Ticari Ekipman Kavramı", "Sanayi, Üretim ve Ticari Ekipman"
+    # 3. Direct modifier / concept ontology sense (especially before transparent container heads)
+    if mod_tok is not None and mod_tok.selected_hypothesis is not None:
+        m_sel = mod_tok.selected_hypothesis
+        if (
+            m_sel.sense is not None
+            and m_sel.sense.concept_id is not None
+            and not m_sel.sense.sense_id.startswith("PROPER")
+        ):
+            r = _root_from_concept_id(m_sel.sense.concept_id, resolver)
+            if r and r in _DOMAIN_ROOT_META:
+                st, dl = _DOMAIN_ROOT_META[r]
+                return r, st, dl
 
-    for entry in resolver.lexicon.get_entries(norm_c):
-        for sense in entry.senses:
-            if sense.concept_id:
-                if sense.concept_id.startswith("food"):
-                    return "Yiyecek/İçecek Uzmanlığı", "Yeme-İçme ve Konukseverlik"
-                if sense.concept_id.startswith("retail"):
-                    return "Perakende Ürün Uzmanlığı", "Perakende ve Mağazacılık"
-                if sense.concept_id.startswith("services"):
-                    return "Hizmet/Zanaat Uzmanlığı", "Hizmet, Zanaat ve Sanayi"
-                if sense.concept_id.startswith("culture"):
-                    return "Kültür/Sanat Uzmanlığı", "Kültür ve Sanat"
+    # 4. Lexicon senses on head & concept
+    if norm_h and norm_h not in _AMBIGUOUS_CONTAINER_HEADS:
+        for entry in resolver.lexicon.get_entries(norm_h):
+            for sense in entry.senses:
+                if sense.concept_id and not sense.sense_id.startswith("PROPER"):
+                    r = _root_from_concept_id(sense.concept_id, resolver)
+                    if r and r in _DOMAIN_ROOT_META:
+                        st, dl = _DOMAIN_ROOT_META[r]
+                        return r, st, dl
 
     if norm_h in _PRODUCTIVE_VENUE_HEAD_FALLBACKS:
         pid = _PRODUCTIVE_VENUE_HEAD_FALLBACKS[norm_h]
-        if pid.startswith("food"):
-            return "Yiyecek/İçecek Uzmanlığı", "Yeme-İçme ve Konukseverlik"
-        if pid.startswith("retail"):
-            return "Perakende Ürün Uzmanlığı", "Perakende ve Mağazacılık"
-        if pid.startswith("services"):
-            return "Hizmet/Zanaat Uzmanlığı", "Hizmet, Zanaat ve Sanayi"
+        r = _root_from_concept_id(pid, resolver)
+        if r and r in _DOMAIN_ROOT_META:
+            st, dl = _DOMAIN_ROOT_META[r]
+            return r, st, dl
 
-    return "Alan/Ürün Uzmanlığı", "Uzmanlaşmış İşletme / Hizmet"
+    if norm_c:
+        for entry in resolver.lexicon.get_entries(norm_c):
+            for sense in entry.senses:
+                if sense.concept_id and not sense.sense_id.startswith("PROPER"):
+                    r = _root_from_concept_id(sense.concept_id, resolver)
+                    if r and r in _DOMAIN_ROOT_META:
+                        st, dl = _DOMAIN_ROOT_META[r]
+                        return r, st, dl
+
+    mod_role = _MODIFIER_SEMANTIC_ROLES.get(norm_c, "")
+    if any(k in mod_role for k in ("yiyecek", "yemek", "mutfak", "tatlı", "içecek")):
+        st, dl = _DOMAIN_ROOT_META["food"]
+        return "food", st, dl
+
+    if norm_h in _INDUSTRIAL_COMMERCIAL_HEAD_LEMMAS or norm_c in _INDUSTRIAL_COMMERCIAL_HEAD_LEMMAS:
+        st, dl = _DOMAIN_ROOT_META["services.industrial"]
+        return "services.industrial", st, dl
+
+    if norm_h in _HOSPITALITY_CONTAINER_LEMMAS:
+        st, dl = _DOMAIN_ROOT_META["food"]
+        return "food", st, dl
+
+    return "generic", "Alan/Ürün Uzmanlığı", "Genel / Belirlenmemiş Alan"
+
+
+def _has_following_concrete_or_possessive_head(
+    tokens: Sequence[PhraseTokenAnalysis],
+) -> bool:
+    """Return True when tokens after index 0 contain a venue/topographic/possessive head.
+
+    Prevents surname/toponym compounds like ``"Demirci Adliye Sarayı"``,
+    ``"Saççılar Yaylası"``, ``"Akıncı Market"`` from being misclassified as
+    agentive-prefix + person constructions (``"Kumpirci Mehmet Usta"``).
+    """
+    for tok in tokens:
+        sel = tok.selected_hypothesis
+        if tok.phrase_role in {
+            "PRIMARY_CONCRETE_HEAD",
+            "TRANSPARENT_CONTAINER_HEAD",
+            "ADDRESS_HEAD",
+        }:
+            return True
+        if sel is not None:
+            if sel.has_possessive_3sg:
+                return True
+            if sel.effective_head_role in {
+                "CONCRETE_HEAD",
+                "CONTAINER_HEAD",
+                "ADDRESS_HEAD",
+            }:
+                return True
+            if (
+                sel.sense is not None
+                and sel.sense.concept_id is not None
+                and not sel.sense.sense_id.startswith("PROPER")
+            ):
+                return True
+            lem = sel.root_entry.lemma
+            if (
+                lem in _PRODUCTIVE_VENUE_HEAD_FALLBACKS
+                or lem in _AMBIGUOUS_CONTAINER_HEADS
+            ):
+                return True
+    return False
 
 
 class TurkishConstructionSchemaEngine:
@@ -240,6 +360,15 @@ class TurkishConstructionSchemaEngine:
             return None
 
         active_tokens: Sequence[PhraseTokenAnalysis] = tokens[: eff_end + 1]
+        head_tok = active_tokens[-1]
+        head_sel = head_tok.selected_hypothesis
+
+        # Exclude pure address / residential street/site heads from commercial venue schemas
+        if head_tok.phrase_role == "ADDRESS_HEAD" or (
+            head_sel is not None and head_sel.effective_head_role == "ADDRESS_HEAD"
+        ):
+            return None
+
         surface_set = frozenset(
             t.normalized_token
             for t in active_tokens
@@ -276,8 +405,6 @@ class TurkishConstructionSchemaEngine:
                 gen_entity_text = " ".join(prefix_parts)
                 break
 
-        head_tok = active_tokens[-1]
-        head_sel = head_tok.selected_hypothesis
         head_has_poss3 = bool(head_sel is not None and head_sel.has_possessive_3sg)
         head_has_plural = bool(
             head_sel is not None
@@ -299,21 +426,26 @@ class TurkishConstructionSchemaEngine:
                 and t.normalized_token not in _NON_CONCEPT_GENERIC_MODIFIERS
             ]
             concept_slot: str | None = None
+            mod_tok_ref: PhraseTokenAnalysis | None = None
             if middle_concepts:
-                c_tok = middle_concepts[-1]
+                mod_tok_ref = middle_concepts[-1]
                 c_lem = (
-                    c_tok.selected_hypothesis.root_entry.lemma
-                    if c_tok.selected_hypothesis is not None
-                    else c_tok.normalized_token
+                    mod_tok_ref.selected_hypothesis.root_entry.lemma
+                    if mod_tok_ref.selected_hypothesis is not None
+                    else mod_tok_ref.normalized_token
                 )
                 concept_slot = _title_tr(c_lem)
 
-            is_hosp = (
-                head_lemma in _HOSPITALITY_CONTAINER_LEMMAS
-                or concept_slot is not None
+            dom_root, _slot_t, dom_lbl = _resolve_semantic_domain(
+                concept_lemma=concept_slot or "",
+                head_lemma=head_lemma,
+                head_tok=head_tok,
+                mod_tok=mod_tok_ref,
+                resolver=self.resolver,
             )
+            is_hosp = dom_root == "food" or head_lemma in _HOSPITALITY_CONTAINER_LEMMAS
             gram_id = "GENITIVE_POSSESSIVE_NP"
-            gram_Wait = (
+            gram_tmpl = (
                 "[NP_GEN: X + -(n)In] + ([NP_BARE: M]) + [N_POSS3: Y + -(s)I]"
             )
             gram_lbl = "Belirtili / Zincirleme Belirtili İsim Tamlaması (X'in [M] Y'si)"
@@ -327,6 +459,7 @@ class TurkishConstructionSchemaEngine:
                 }
             )
             if is_hosp:
+                dom_root = "food"
                 sem_id = "PERSON_OWNED_SPECIALTY_HOSPITALITY_VENUE"
                 sem_tmpl = "[Kişi / İşletmeci Özel Adı]'nın + ([Uzmanlık Kavramı]) + [Yeme-İçme / Konukseverlik Mekânı]"
                 sem_mean = (
@@ -338,20 +471,20 @@ class TurkishConstructionSchemaEngine:
                     {
                         "SLOT:PERSON_OWNER",
                         "SLOT:HOSPITALITY_VENUE_HEAD",
-                        "DOMAIN:FOOD_HOSPITALITY",
+                        "DOMAIN:food",
                         "FRAME:OWNER_ESTABLISHMENT",
                         *(("SLOT:PRODUCT_SPECIALTY",) if concept_slot else ()),
                     }
                 )
             else:
-                sem_id = "ENTITY_OWNED_POSSESSIVE_VENUE"
-                sem_tmpl = "[Özel Ad]'ın + ([Alan Kavramı]) + [Mekân / Kurum Başı]"
-                sem_mean = "Özel ad sahipliğinde tanımlanan kurum veya hizmet mekânı"
-                dom_lbl = "Hizmet ve İşletme"
+                sem_id = f"ENTITY_OWNED_POSSESSIVE_VENUE:{dom_root}"
+                sem_tmpl = f"[Özel Ad]'ın + ([Alan Kavramı]) + [Mekân / Kurum Başı ({dom_lbl})]"
+                sem_mean = f"Özel ad sahipliğinde tanımlanan kurum veya hizmet mekânı ({dom_lbl})"
                 sem_feats = frozenset(
                     {
                         "SLOT:PERSON_OWNER",
                         "SLOT:VENUE_HEAD",
+                        f"DOMAIN:{dom_root}",
                         "FRAME:OWNER_ESTABLISHMENT",
                     }
                 )
@@ -360,13 +493,14 @@ class TurkishConstructionSchemaEngine:
                 poi_name=raw_name,
                 surface_tokens=surface_set,
                 grammatical_id=gram_id,
-                grammatical_template=gram_Wait,
+                grammatical_template=gram_tmpl,
                 grammatical_label_tr=gram_lbl,
                 grammatical_features=gram_feats,
                 semantic_id=sem_id,
                 semantic_template=sem_tmpl,
                 semantic_meaning_tr=sem_mean,
                 semantic_features=sem_feats,
+                domain_root=dom_root,
                 domain_label=dom_lbl,
                 concept_slot=concept_slot,
                 entity_slot=_title_tr(gen_entity_text),
@@ -374,21 +508,46 @@ class TurkishConstructionSchemaEngine:
             )
 
         # --- SCHEMA FAMILY 2: Agentive Prefix Title + Person ("Kumpirci Mehmet Usta", "Dönerci Ahmet") ---
-        first_sel = active_tokens[0].selected_hypothesis
+        # Guards:
+        #   - Exclude plural -CI+-lAr family/place names ("Saççılar Yaylası")
+        #   - Exclude -CI+-lIk abstract activities ("Okçuluk Kulübü", "Binicilik Tesisi")
+        #   - Exclude toponyms ("Demirci Adliye Sarayı") and any span followed by a concrete/possessive head
+        first_tok = active_tokens[0]
+        first_sel = first_tok.selected_hypothesis
+        first_has_plural = bool(
+            first_sel is not None
+            and any(a.function == "PLURAL" for a in first_sel.applied_suffixes)
+        )
+        first_has_ness = bool(
+            first_sel is not None
+            and any(a.function == "NESS_ABSTRACTION" for a in first_sel.applied_suffixes)
+        )
         if (
             len(active_tokens) >= 2
             and first_sel is not None
             and first_sel.has_agentive
             and not first_sel.has_possessive_3sg
+            and not first_has_plural
+            and not first_has_ness
+            and not _is_toponym_token(first_tok.normalized_token, first_sel)
+            and not _has_following_concrete_or_possessive_head(active_tokens[1:])
         ):
             c_lemma = first_sel.root_entry.lemma
             person_span = " ".join(t.raw_token for t in active_tokens[1:])
-            _slot_type, dom_lbl = _infer_concept_domain_category(
-                c_lemma, None, self.resolver
+            dom_root, _slot_type, dom_lbl = _resolve_semantic_domain(
+                concept_lemma=c_lemma,
+                head_lemma=None,
+                head_tok=None,
+                mod_tok=first_tok,
+                resolver=self.resolver,
             )
-            has_usta = any(t.normalized_token in {"usta", "baba", "şef", "efendi"} for t in active_tokens[1:])
-            if has_usta and dom_lbl == "Uzmanlaşmış İşletme / Hizmet":
-                dom_lbl = "Yeme-İçme ve Konukseverlik"
+            has_usta = any(
+                t.normalized_token in {"usta", "baba", "şef", "efendi"}
+                for t in active_tokens[1:]
+            )
+            if has_usta and dom_root == "generic":
+                dom_root = "food"
+                dom_lbl = _DOMAIN_ROOT_META["food"][1]
             return _POIInstanceSchemaTrace(
                 poi_name=raw_name,
                 surface_tokens=surface_set,
@@ -409,26 +568,36 @@ class TurkishConstructionSchemaEngine:
                         "SLOT:PRODUCT_SPECIALTY",
                         "FRAME:OWNER_ESTABLISHMENT",
                         "FRAME:AGENTIVE_SPECIALIST",
-                        f"DOMAIN:{dom_lbl}",
+                        f"DOMAIN:{dom_root}",
                     }
                 ),
+                domain_root=dom_root,
                 domain_label=dom_lbl,
                 concept_slot=_title_tr(c_lemma),
                 entity_slot=_title_tr(person_span),
-                head_slot=_title_tr(active_tokens[0].raw_token),
+                head_slot=_title_tr(first_tok.raw_token),
             )
 
         # --- SCHEMA FAMILY 3: Proper Entity + Possessive Agentive Head ("Karadeniz Kumpircisi") ---
+        head_has_ness = bool(
+            head_sel is not None
+            and any(a.function == "NESS_ABSTRACTION" for a in head_sel.applied_suffixes)
+        )
         if (
             len(active_tokens) >= 2
             and head_sel is not None
             and head_sel.has_agentive
             and head_has_poss3
+            and not head_has_ness
         ):
             c_lemma = head_sel.root_entry.lemma
             entity_span = " ".join(t.raw_token for t in active_tokens[:-1])
-            _slot_type, dom_lbl = _infer_concept_domain_category(
-                c_lemma, None, self.resolver
+            dom_root, _slot_type, dom_lbl = _resolve_semantic_domain(
+                concept_lemma=c_lemma,
+                head_lemma=None,
+                head_tok=None,
+                mod_tok=head_tok,
+                resolver=self.resolver,
             )
             return _POIInstanceSchemaTrace(
                 poi_name=raw_name,
@@ -445,19 +614,21 @@ class TurkishConstructionSchemaEngine:
                         "AGENTIVE_DERIVATION",
                     }
                 ),
-                semantic_id="BRANDED_AGENTIVE_SPECIALIST_VENUE",
+                semantic_id=f"BRANDED_AGENTIVE_SPECIALIST_VENUE:{dom_root}",
                 semantic_template="[İşletme / Bölge Özel Adı] + [Ürün / Alan Uzmanlığı + -CI + -(s)I]",
                 semantic_meaning_tr=(
-                    "Özel bir işletme veya bölge adıyla tanımlanan uzmanlık (-cısı/-cisi) mekânı"
+                    f"Özel bir işletme veya bölge adıyla tanımlanan uzmanlık (-cısı/-cisi) mekânı "
+                    f"({dom_lbl})"
                 ),
                 semantic_features=frozenset(
                     {
                         "SLOT:ENTITY_BRAND",
                         "SLOT:PRODUCT_SPECIALTY",
                         "FRAME:AGENTIVE_SPECIALIST",
-                        f"DOMAIN:{dom_lbl}",
+                        f"DOMAIN:{dom_root}",
                     }
                 ),
+                domain_root=dom_root,
                 domain_label=dom_lbl,
                 concept_slot=_title_tr(c_lemma),
                 entity_slot=_title_tr(entity_span),
@@ -488,10 +659,16 @@ class TurkishConstructionSchemaEngine:
                 and not mod_sel.has_possessive_3sg
                 and mod_lemma not in _NON_CONCEPT_GENERIC_MODIFIERS
             ):
-                compound_concept = _title_tr(f"{mod_lemma} {head_tok.raw_token}")
-                _slot_t, dom_lbl = _infer_concept_domain_category(
-                    mod_lemma, head_lemma, self.resolver
+                dom_root, _slot_t, dom_lbl = _resolve_semantic_domain(
+                    concept_lemma=mod_lemma,
+                    head_lemma=head_lemma,
+                    head_tok=head_tok,
+                    mod_tok=mod_tok,
+                    resolver=self.resolver,
                 )
+                if dom_root == "address":
+                    return None
+                compound_concept = _title_tr(f"{mod_lemma} {head_tok.raw_token}")
                 plural_tag = "-(lAr)I" if head_has_plural else "-(s)I"
                 return _POIInstanceSchemaTrace(
                     poi_name=raw_name,
@@ -513,21 +690,22 @@ class TurkishConstructionSchemaEngine:
                             "POSSESSIVE_HEAD",
                         }
                     ),
-                    semantic_id=f"ENTITY_PLUS_COMPOUND_SECTOR_CONCEPT:{dom_lbl}",
+                    semantic_id=f"ENTITY_PLUS_COMPOUND_SECTOR_CONCEPT:{dom_root}",
                     semantic_template=(
-                        "[İşletme Özel Adı] + [Sektörel Ürün / Ekipman Tamlaması (X + Y-(lAr)I)]"
+                        f"[İşletme Özel Adı] + [Sektörel Bileşik Tamlama ({dom_lbl})]"
                     ),
                     semantic_meaning_tr=(
-                        f"Özel işletme adı altında kapalı bir belirtisiz isim tamlamasıyla "
-                        f"tanımlanan uzmanlaşmış ticari/sanayi kavramı ({dom_lbl})"
+                        f"Özel işletme/kurum adı altında kapalı belirtisiz isim tamlamasıyla "
+                        f"tanımlanan uzmanlaşmış kavram ({dom_lbl})"
                     ),
                     semantic_features=frozenset(
                         {
                             "SLOT:ENTITY_BRAND",
                             "SLOT:COMPOUND_SECTOR_CONCEPT",
-                            f"DOMAIN:{dom_lbl}",
+                            f"DOMAIN:{dom_root}",
                         }
                     ),
+                    domain_root=dom_root,
                     domain_label=dom_lbl,
                     concept_slot=compound_concept,
                     entity_slot=_title_tr(entity_span),
@@ -536,9 +714,15 @@ class TurkishConstructionSchemaEngine:
 
             # 4B: Entity + [Concept + VenueHead] ("Sahil Kumpir Evi", "Yıldız Seramik Atölyesi")
             if is_known_venue_head and mod_lemma not in _NON_CONCEPT_GENERIC_MODIFIERS:
-                slot_type, dom_lbl = _infer_concept_domain_category(
-                    mod_lemma, head_lemma, self.resolver
+                dom_root, slot_type, dom_lbl = _resolve_semantic_domain(
+                    concept_lemma=mod_lemma,
+                    head_lemma=head_lemma,
+                    head_tok=head_tok,
+                    mod_tok=mod_tok,
+                    resolver=self.resolver,
                 )
+                if dom_root == "address":
+                    return None
                 return _POIInstanceSchemaTrace(
                     poi_name=raw_name,
                     surface_tokens=surface_set,
@@ -558,7 +742,7 @@ class TurkishConstructionSchemaEngine:
                             "POSSESSIVE_HEAD" if head_has_poss3 else "BARE_MODIFICATION",
                         }
                     ),
-                    semantic_id=f"BRANDED_FOCUSED_VENUE:{dom_lbl}",
+                    semantic_id=f"BRANDED_FOCUSED_VENUE:{dom_root}",
                     semantic_template=(
                         f"[İşletme Özel Adı] + [{slot_type}] + [Mekân Başı]"
                     ),
@@ -571,11 +755,12 @@ class TurkishConstructionSchemaEngine:
                             "SLOT:ENTITY_BRAND",
                             "SLOT:PRODUCT_SPECIALTY",
                             "SLOT:HOSPITALITY_VENUE_HEAD"
-                            if dom_lbl == "Yeme-İçme ve Konukseverlik"
+                            if dom_root == "food"
                             else "SLOT:VENUE_HEAD",
-                            f"DOMAIN:{dom_lbl}",
+                            f"DOMAIN:{dom_root}",
                         }
                     ),
+                    domain_root=dom_root,
                     domain_label=dom_lbl,
                     concept_slot=_title_tr(mod_lemma),
                     entity_slot=_title_tr(entity_span),
@@ -604,9 +789,13 @@ class TurkishConstructionSchemaEngine:
             if tr is not None:
                 traces.append(tr)
 
-        # 1. Group traces by Semantic Schema ID
+        # 1. Group traces by Semantic Schema ID (skip ungrounded 'generic' mega-buckets)
         by_schema: dict[str, list[_POIInstanceSchemaTrace]] = defaultdict(list)
         for tr in traces:
+            if tr.domain_root == "generic" and tr.semantic_id.startswith(
+                ("ENTITY_PLUS_COMPOUND_SECTOR_CONCEPT:", "BRANDED_FOCUSED_VENUE:")
+            ):
+                continue
             by_schema[tr.semantic_id].append(tr)
 
         schemas: list[InducedConstructionSchema] = []
@@ -641,8 +830,17 @@ class TurkishConstructionSchemaEngine:
         schemas.sort(key=lambda s: (-s.support, s.schema_id))
 
         # 2. Compute Multi-Level Similarity Pairs (Surface << Grammatical < Semantic)
-        #    Bound pairwise comparison window so large corpora (1000+ POIs) stay O(N) fast.
-        pair_traces = traces[:180]
+        #    Enforce domain coherence: pairs from disjoint known sectors (e.g. education vs.
+        #    public/police) NEVER receive high semantic similarity even if syntactically identical!
+        pair_traces = [
+            t
+            for t in traces
+            if t.domain_root not in {"address", "generic"}
+            or t.semantic_id in {
+                "PERSON_OWNED_SPECIALTY_HOSPITALITY_VENUE",
+                "AGENTIVE_SPECIALIST_PERSON",
+            }
+        ][:180]
         pairs: list[MultiLevelSimilarityPair] = []
         seen_pairs: set[tuple[str, str]] = set()
         for i in range(len(pair_traces)):
@@ -658,6 +856,15 @@ class TurkishConstructionSchemaEngine:
                 if pair_key in seen_pairs:
                     continue
 
+                # Strict Domain Coherence Gate
+                disjoint_known_domains = (
+                    a.domain_root != b.domain_root
+                    and a.domain_root != "generic"
+                    and b.domain_root != "generic"
+                )
+                if disjoint_known_domains:
+                    continue
+
                 surf_sim = round(_jaccard(a.surface_tokens, b.surface_tokens), 2)
                 gram_sim = round(
                     0.35 * (1.0 if a.grammatical_id == b.grammatical_id else 0.0)
@@ -671,7 +878,7 @@ class TurkishConstructionSchemaEngine:
                 )
 
                 # Highlight pairs where surface word overlap is low (<= 0.50)
-                # but grammatical & semantic schema similarity converge strongly (>= 0.72)!
+                # but grammatical & semantic schema similarity converge strongly (>= 0.74)!
                 if surf_sim <= 0.50 and gram_sim >= 0.68 and sem_sim >= 0.74:
                     seen_pairs.add(pair_key)
                     if a.semantic_id == b.semantic_id:
@@ -689,7 +896,8 @@ class TurkishConstructionSchemaEngine:
                     expl = (
                         f"Kelime düzeyinde benzerlik yalnızca %{int(surf_sim * 100)} olsa da, "
                         f"dilbilgisi katmanında (%{int(gram_sim * 100)}) ve anlamsal şema "
-                        f"katmanında (%{int(sem_sim * 100)}) yakınlaşır: {meaning}."
+                        f"katmanında (%{int(sem_sim * 100)}) aynı sektör ({a.domain_label}) "
+                        f"içinde yakınlaşır: {meaning}."
                     )
                     pairs.append(
                         MultiLevelSimilarityPair(
@@ -716,7 +924,6 @@ class TurkishConstructionSchemaEngine:
         for tr in traces:
             if not tr.entity_slot:
                 continue
-            # Index both the full entity slot and its primary given-name token
             primary_first = tr.entity_slot.split()[0]
             norm_first = normalize_label(primary_first)
             if (
@@ -725,7 +932,7 @@ class TurkishConstructionSchemaEngine:
                 and norm_first not in _NON_CONCEPT_GENERIC_MODIFIERS
                 and not _is_toponym_token(norm_first, None)
             ):
-                entity_occurrences[ _title_tr(norm_first) ].append(tr)
+                entity_occurrences[_title_tr(norm_first)].append(tr)
 
         entity_diagnostics: list[EntitySlotDiagnostic] = []
         for ent_label, ent_traces in entity_occurrences.items():

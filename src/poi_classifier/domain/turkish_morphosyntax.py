@@ -2633,6 +2633,7 @@ class CompoundNPAndContextResolver:
         self.wrapper = wrapper
         self.ontology_root_by_id = dict(ontology_root_by_id or {})
         self.ontology_ancestors_by_id = dict(ontology_ancestors_by_id or {})
+        self._phrase_cache: dict[str, PhraseAnalysisResult] = {}
 
     def _detect_clause_spans(self, text: str, tokens: Sequence[str]) -> list[tuple[int, int]]:
         """Split coordinated multi-venue names ('Market & Cafe', 'İnşaat ve Emlak')."""
@@ -4140,6 +4141,10 @@ class CompoundNPAndContextResolver:
     def analyze_phrase(self, text: str) -> PhraseAnalysisResult:
         """Analyze a full POI name or short phrase across Layers 1 -> 4 -> 3."""
 
+        cached = self._phrase_cache.get(text)
+        if cached is not None:
+            return cached
+
         raw_tokens = TOKEN_PATTERN.findall(text)
         if not raw_tokens:
             return PhraseAnalysisResult(raw_text=text, tokens=(), effective_head_index=None)
@@ -4677,7 +4682,7 @@ class CompoundNPAndContextResolver:
             primary_constituents=constituents,
         )
 
-        return PhraseAnalysisResult(
+        result = PhraseAnalysisResult(
             raw_text=text,
             tokens=tuple(analyses),
             effective_head_index=global_effective_head,
@@ -4686,6 +4691,10 @@ class CompoundNPAndContextResolver:
             constituents=constituents,
             parse_branches=parse_branches,
         )
+        if len(self._phrase_cache) >= 4096:
+            self._phrase_cache.pop(next(iter(self._phrase_cache)))
+        self._phrase_cache[text] = result
+        return result
 
 
 # ---------------------------------------------------------------------------
