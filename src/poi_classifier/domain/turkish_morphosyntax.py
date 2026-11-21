@@ -1254,6 +1254,166 @@ def _is_phonologically_compatible(
     return True
 
 
+@dataclass(frozen=True)
+class PhonologyCheckDetail:
+    """Structured phonological diagnostics for Layer-1 DFS developer debugging."""
+
+    passed: bool
+    rule_code: str
+    explanation_tr: str
+    stem_last_char: str
+    stem_ends_with_vowel: bool
+    stem_voiceless_final: bool
+    stem_last_vowel: str | None
+    suffix_first_char: str
+    suffix_starts_with_vowel: bool
+    suffix_first_vowel: str | None
+    expected_harmony_vowels: tuple[str, ...]
+
+
+def diagnose_suffix_phonology(
+    stem: str,
+    sfx: SurfaceSuffix,
+    *,
+    prev_was_possessive_surface: bool,
+    prev_bound_kind: BoundKind,
+    allow_standard_harmony: bool = True,
+    allow_inverse_harmony: bool = False,
+) -> PhonologyCheckDetail:
+    """Return exact phonological pass/rejection details mirroring ``_is_phonologically_compatible``."""
+
+    suffix_first_char = sfx.surface[0] if sfx.surface else ""
+    suffix_starts_with_vowel = suffix_first_char in _VOWELS
+    suffix_first_vowel = _first_vowel(sfx.surface)
+
+    if not stem:
+        return PhonologyCheckDetail(
+            passed=False,
+            rule_code="empty_stem",
+            explanation_tr="Gövde boş olduğu için ek birleştirilemedi.",
+            stem_last_char="",
+            stem_ends_with_vowel=False,
+            stem_voiceless_final=False,
+            stem_last_vowel=None,
+            suffix_first_char=suffix_first_char,
+            suffix_starts_with_vowel=suffix_starts_with_vowel,
+            suffix_first_vowel=suffix_first_vowel,
+            expected_harmony_vowels=(),
+        )
+
+    stem_last_char = stem[-1]
+    ends_with_vowel = stem_last_char in _VOWELS
+    stem_voiceless = stem_last_char in _VOICELESS_CONSONANTS
+    lv = _last_vowel(stem)
+
+    expected_vowels: tuple[str, ...] = ()
+    if sfx.requires_vowel_harmony and sfx.harmony_type != "none" and lv is not None:
+        harmony_table = (
+            _TWO_WAY_HARMONY if sfx.harmony_type == "2way" else _FOUR_WAY_HARMONY
+        )
+        allowed_list: list[str] = []
+        if allow_standard_harmony:
+            exp = harmony_table.get(lv)
+            if exp is not None and exp not in allowed_list:
+                allowed_list.append(exp)
+        if allow_inverse_harmony:
+            front_lv = _INVERSE_HARMONY_FRONT_MAP.get(lv, lv)
+            exp_inv = harmony_table.get(front_lv)
+            if exp_inv is not None and exp_inv not in allowed_list:
+                allowed_list.append(exp_inv)
+        expected_vowels = tuple(allowed_list)
+
+    def _result(passed: bool, rule_code: str, explanation_tr: str) -> PhonologyCheckDetail:
+        return PhonologyCheckDetail(
+            passed=passed,
+            rule_code=rule_code,
+            explanation_tr=explanation_tr,
+            stem_last_char=stem_last_char,
+            stem_ends_with_vowel=ends_with_vowel,
+            stem_voiceless_final=stem_voiceless,
+            stem_last_vowel=lv,
+            suffix_first_char=suffix_first_char,
+            suffix_starts_with_vowel=suffix_starts_with_vowel,
+            suffix_first_vowel=suffix_first_vowel,
+            expected_harmony_vowels=expected_vowels,
+        )
+
+    if sfx.requires_preceding_possessive_surface and not prev_was_possessive_surface:
+        return _result(
+            False,
+            "requires_possessive_surface",
+            f"Adıl-n eki '-{sfx.surface}' ({sfx.canonical}) yalnızca 3. tekil iyelik yüzeyi sonrası gelebilir.",
+        )
+
+    if prev_bound_kind == "prevocalic" and not suffix_starts_with_vowel:
+        return _result(
+            False,
+            "bound_prevocalic_mismatch",
+            f"Bağlı yumuşamış/düşmüş gövde '{stem}-' yalnızca ünlüyle başlayan ek alabilir; '-{sfx.surface}' ünsüzle başlıyor.",
+        )
+
+    if (
+        prev_bound_kind == "pre_loc_abl"
+        and sfx.canonical not in _DIRECTIONAL_ELISION_SUFFIX_CANONICALS
+    ):
+        return _result(
+            False,
+            "bound_pre_loc_abl_mismatch",
+            f"Ünlü daralmalı yön gövdesi '{stem}-' yalnızca bulunma/ayrılma (-DA/-DAn) eki alabilir; '{sfx.canonical}' uyumsuz.",
+        )
+
+    if sfx.buffer_consonant is not None:
+        if not ends_with_vowel:
+            return _result(
+                False,
+                "buffer_consonant_requires_vowel",
+                f"Kaynaştırma ünsüzlü '-{sfx.surface}' (kaynaştırma '{sfx.buffer_consonant}') ünlüyle biten gövde ister; '{stem}' ünsüz ('{stem_last_char}') ile bitiyor.",
+            )
+    else:
+        if suffix_starts_with_vowel and ends_with_vowel:
+            return _result(
+                False,
+                "vowel_hiatus",
+                f"İki ünlü yan yana gelemez: '{stem}' ünlü ('{stem_last_char}') ile biterken '-{sfx.surface}' kaynaştırmasız ünlü ('{suffix_first_char}') ile başlıyor.",
+            )
+
+    if sfx.subject_to_consonant_assimilation:
+        if stem_voiceless and suffix_first_char in {"c", "d"}:
+            return _result(
+                False,
+                "consonant_assimilation_voiceless",
+                f"Ünsüz benzeşmesi (Fıstıkçı Şahap): '{stem}' sert ünsüz ('{stem_last_char}') ile bitiyor; '-{sfx.surface}' yumuşak '{suffix_first_char}' ile başlayamaz.",
+            )
+        if not stem_voiceless and suffix_first_char in {"ç", "t"}:
+            return _result(
+                False,
+                "consonant_assimilation_voiced",
+                f"Ünsüz benzeşmesi ihlali: '{stem}' sert ünsüzle bitmiyor ('{stem_last_char}'); '-{sfx.surface}' sert '{suffix_first_char}' ile başlayamaz.",
+            )
+
+    if (
+        sfx.requires_vowel_harmony
+        and sfx.harmony_type != "none"
+        and lv is not None
+        and suffix_first_vowel is not None
+        and expected_vowels
+        and suffix_first_vowel not in expected_vowels
+    ):
+        exp_str = "/".join(expected_vowels)
+        harmony_name = "2'li (a/e)" if sfx.harmony_type == "2way" else "4'lü (ı/i/u/ü)"
+        return _result(
+            False,
+            "vowel_harmony_mismatch",
+            f"Ünlü uyumu ({harmony_name}): '{stem}' son ünlüsü '{lv}' → beklenen '{exp_str}', ancak '-{sfx.surface}' ilk ünlüsü '{suffix_first_vowel}'.",
+        )
+
+    return _result(
+        True,
+        "ok",
+        f"'{stem}' + '-{sfx.surface}' tüm sesbilim kontrollerinden geçti.",
+    )
+
+
 def _resolve_bound_harmony_stem(
     root_entry: RootEntry,
     matched_prefix: str,
@@ -1850,6 +2010,48 @@ def _is_plausible_typo_match(a: str, b: str, *, root_len: int) -> bool:
         else:
             return False
     return True
+
+
+def classify_typo_match_kind(a: str, b: str, *, root_len: int) -> str | None:
+    """Return exact typo match category mirroring ``_is_plausible_typo_match`` (or ``None``)."""
+
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1 or a == b:
+        return None
+
+    if la == lb:
+        diffs = [i for i in range(la) if a[i] != b[i]]
+        if len(diffs) == 1:
+            pos = diffs[0]
+            if pos == 0:
+                return None
+            c1, c2 = a[pos], b[pos]
+            if c2 in _TR_QWERTY_NEIGHBORS.get(c1, frozenset()):
+                return "keyboard_neighbor"
+            if root_len > 5 and frozenset((c1, c2)) in _TR_PHONETIC_TYPO_PAIRS:
+                return "phonetic_pair"
+            return None
+        if len(diffs) == 2 and diffs[1] == diffs[0] + 1:
+            i, j = diffs
+            if a[i] == b[j] and a[j] == b[i]:
+                return "adjacent_transposition"
+        return None
+
+    if root_len < 6 or a[0] != b[0]:
+        return None
+    short, long_ = (a, b) if la < lb else (b, a)
+    i = j = 0
+    skipped = False
+    while i < len(short) and j < len(long_):
+        if short[i] == long_[j]:
+            i += 1
+            j += 1
+        elif not skipped:
+            skipped = True
+            j += 1
+        else:
+            return None
+    return "insertion_or_deletion"
 
 
 class TypoAndLoanwordWrapper:

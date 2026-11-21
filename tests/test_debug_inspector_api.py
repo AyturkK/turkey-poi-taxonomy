@@ -1,0 +1,191 @@
+"""Tests for Developer Debug Inspector API (/api/debug/*)."""
+
+from __future__ import annotations
+
+import math
+
+from fastapi.testclient import TestClient
+
+from poi_classifier.api.app import app
+from poi_classifier.api.phrase_analyzer import _get_inducer
+from poi_classifier.domain.turkish_morphosyntax import (
+    DEFAULT_SURFACE_SUFFIX_INVENTORY,
+    _is_phonologically_compatible,
+    _is_plausible_typo_match,
+    classify_typo_match_kind,
+    diagnose_suffix_phonology,
+)
+
+client = TestClient(app)
+
+
+def test_phonology_and_typo_diagnostics_match_production_predicates() -> None:
+    """Debug diagnostic helpers must have 100% pass/fail parity with hot-path helpers."""
+
+    test_stems = ["hastane", "klinik", "kliniğ", "mamul", "park", "şehir", "şehr", "ev", "ora"]
+    for stem in test_stems:
+        for sfx in DEFAULT_SURFACE_SUFFIX_INVENTORY[:25]:
+            for prev_poss in (False, True):
+                for bound_kind in ("free", "prevocalic", "pre_loc_abl"):
+                    prod = _is_phonologically_compatible(
+                        stem,
+                        sfx,
+                        prev_was_possessive_surface=prev_poss,
+                        prev_bound_kind=bound_kind,  # type: ignore[arg-type]
+                        allow_standard_harmony=True,
+                        allow_inverse_harmony=(stem == "mamul"),
+                    )
+                    dbg = diagnose_suffix_phonology(
+                        stem,
+                        sfx,
+                        prev_was_possessive_surface=prev_poss,
+                        prev_bound_kind=bound_kind,  # type: ignore[arg-type]
+                        allow_standard_harmony=True,
+                        allow_inverse_harmony=(stem == "mamul"),
+                    )
+                    assert dbg.passed == prod, (stem, sfx.surface, prev_poss, bound_kind)
+                    if prod:
+                        assert dbg.rule_code == "ok"
+                    else:
+                        assert dbg.rule_code != "ok"
+
+    typo_pairs = [
+        ("bsnka", "banka", 5, "keyboard_neighbor"),
+        ("bnaka", "banka", 5, "adjacent_transposition"),
+        ("kanlıca", "kaplıca", 7, None),
+        ("hastne", "hastane", 7, "insertion_or_deletion"),
+    ]
+    for a, b, root_len, expected_kind in typo_pairs:
+        prod_ok = _is_plausible_typo_match(a, b, root_len=root_len)
+        kind = classify_typo_match_kind(a, b, root_len=root_len)
+        assert (kind is not None) == prod_ok
+        assert kind == expected_kind
+
+
+def test_debug_morphology_multiword_phrase_and_exact_math_parity() -> None:
+    phrase = "Yatağan devlet hastanesi karşısında medikal market"
+    resp = client.post(
+        "/api/debug/morphology",
+        json={
+            "text": phrase,
+            "economy_lambda": 0.35,
+            "enable_typo_recovery": True,
+            "include_rejected_dfs": True,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert data["raw_text"] == phrase
+    assert len(data["tokens"]) == 6
+    assert len(data["clause_spans"]) == 1
+    assert data["lexicon_stats"]["total_unique_surfaces"] > 500
+    assert data["timings_ms"]["total_ms"] >= 0.0
+
+    # Verify character spans reconstruct raw tokens exactly
+    for tok in data["tokens"]:
+        assert phrase[tok["char_start"] : tok["char_end"]] == tok["raw_token"]
+
+    # Inspect "hastanesi": should resolve hastane + -si with exact math parity
+    hastanesi = data["tokens"][2]
+    assert hastanesi["normalized"] == "hastanesi"
+    assert hastanesi["status"] == "resolved_direct"
+    assert hastanesi["top_lemma"] == "hastane"
+    assert hastanesi["layer1"]["accepted_segmentations"]
+    assert hastanesi["layer2"]["raw_score_normalizer_sum"] > 0.0
+
+    # Check exact multiplicative score math on top hypothesis
+    top_h = hastanesi["layer2"]["hypotheses"][0]
+    expected_raw = (
+        top_h["morphotactic_prob"]
+        * top_h["economy_prior"]
+        * top_h["sense_prior"]
+        * top_h["func_prior_product"]
+        * top_h["head_role_prior"]
+    )
+    assert math.isclose(top_h["raw_score"], expected_raw, rel_tol=1e-3, abs_tol=1e-5)
+    norm_prob = round(
+        top_h["raw_score"] / hastanesi["layer2"]["raw_score_normalizer_sum"], 4
+    )
+    assert math.isclose(top_h["combined_word_prob"], norm_prob, abs_tol=2e-4)
+
+    # Cross-verify parity with production TypoAndLoanwordWrapper
+    inducer = _get_inducer()
+    assert inducer.morphosyntax is not None
+    wrapper = inducer.morphosyntax.wrapper
+    for tok in data["tokens"]:
+        prod_hyps = wrapper.process_word_with_fallback(tok["raw_token"])
+        if prod_hyps:
+            assert tok["top_lemma"] == prod_hyps[0].root_entry.lemma
+            assert math.isclose(
+                tok["top_prob"], prod_hyps[0].combined_word_prob, abs_tol=1e-3
+            )
+
+
+def test_debug_morphology_phonology_rejections_and_bound_lenition() -> None:
+    # "kliniği": k->ğ lenition bound allomorph + vowel-initial -i
+    resp = client.post(
+        "/api/debug/morphology",
+        json={"text": "kliniği", "include_rejected_dfs": True},
+    )
+    assert resp.status_code == 200
+    tok = resp.json()["tokens"][0]
+    assert tok["top_lemma"] == "klinik"
+    assert any(
+        h["lemma"] == "klinik" and h["used_bound_allomorph"] and h["bound_kind"] == "prevocalic"
+        for h in tok["layer0_hits"]
+    )
+
+    # "unlu mamulleri": inverse harmony on "mamul" + plural/possessive
+    resp_inv = client.post(
+        "/api/debug/morphology",
+        json={"text": "unlu mamulleri", "include_rejected_dfs": True},
+    )
+    assert resp_inv.status_code == 200
+    mamulleri = resp_inv.json()["tokens"][1]
+    assert mamulleri["top_lemma"] == "mamul"
+    assert any(
+        h["lemma"] == "mamul" and h["inverse_harmony"] is True
+        for h in mamulleri["layer0_hits"]
+    )
+
+    # "hastanesi" or "yapmamalı": verify DFS records real phonological rejections
+    resp_yap = client.post(
+        "/api/debug/morphology",
+        json={"text": "yapmamalı", "include_rejected_dfs": True},
+    )
+    assert resp_yap.status_code == 200
+    yap = resp_yap.json()["tokens"][0]
+    assert yap["top_lemma"] == "yap"
+    assert yap["layer2"]["total_hypotheses_generated"] >= 2
+    assert len(yap["layer2"]["hypotheses"][0]["transitions"]) >= 2
+
+
+def test_debug_morphology_layer4_typo_and_clause_split() -> None:
+    resp = client.post(
+        "/api/debug/morphology",
+        json={
+            "text": "Bsnkası & restorant",
+            "enable_typo_recovery": True,
+            "typo_penalty": 0.80,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert data["hard_separators_found"] == ["&"]
+    assert len(data["clause_spans"]) == 2
+    assert len(data["tokens"]) == 2
+
+    bsnkasi = data["tokens"][0]
+    assert bsnkasi["status"] == "resolved_typo"
+    assert bsnkasi["layer4"]["triggered"] is True
+    assert bsnkasi["layer4"]["decision_code"] == "recovered"
+    assert any(c["match_kind"] == "keyboard_neighbor" for c in bsnkasi["layer4"]["candidates"])
+    assert bsnkasi["top_lemma"] == "banka"
+
+    restorant = data["tokens"][1]
+    assert restorant["status"] == "resolved_typo"
+    assert restorant["layer4"]["loanword_hit"] == "restoran"
+    assert any(c["match_kind"] == "loanword_map" for c in restorant["layer4"]["candidates"])
+    assert restorant["top_lemma"] == "restoran"

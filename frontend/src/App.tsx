@@ -5,6 +5,7 @@ import {
   ComponentWorkbench,
   type WorkbenchModuleId,
 } from './components/ComponentWorkbench'
+import { DeveloperDebugPage } from './components/DeveloperDebugPage'
 import { PipelineLab } from './components/PipelineLab'
 import {
   SystemShowcase,
@@ -14,7 +15,13 @@ import { TurkishPhraseAnalyzer } from './components/TurkishPhraseAnalyzer'
 import './App.css'
 
 type ApiStatus = 'checking' | 'connected' | 'unavailable'
-type ActivePage = 'overview' | 'components' | 'lab' | 'analyzer' | 'calibration'
+type ActivePage =
+  | 'overview'
+  | 'components'
+  | 'lab'
+  | 'analyzer'
+  | 'calibration'
+  | 'debug'
 
 function App() {
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
@@ -130,6 +137,13 @@ function App() {
           >
             Uzman &amp; Kalibrasyon
           </button>
+          <button
+            type="button"
+            className={`nav-link ${activePage === 'debug' ? 'nav-link--active' : ''}`}
+            onClick={() => setActivePage('debug')}
+          >
+            Geliştirici Debug
+          </button>
         </nav>
 
         <span className="project-label">POI TAXONOMY LAB</span>
@@ -140,6 +154,8 @@ function App() {
           initialModule={workbenchSeed.module}
           moduleNonce={workbenchSeed.nonce}
         />
+      ) : activePage === 'debug' ? (
+        <DeveloperDebugPage />
       ) : activePage === 'lab' ? (
         <PipelineLab />
       ) : activePage === 'analyzer' ? (

@@ -31,6 +31,11 @@ from poi_classifier.api.component_workbench import (
     inspect_morphology_module,
     start_discovery_gates_job,
 )
+from poi_classifier.api.debug_inspector import (
+    MorphologyDebugRequest,
+    MorphologyDebugResponse,
+    inspect_morphology_debug,
+)
 from poi_classifier.api.experiment_lab import (
     LabCatalogResponse,
     LabRunRequest,
@@ -288,3 +293,14 @@ async def abort_discovery_gates_job(job_id: str) -> DiscoveryJobStatusDTO:
     """Cooperatively cancel an in-flight discovery job."""
 
     return cancel_discovery_gates_job(job_id)
+
+
+@app.post(
+    "/api/debug/morphology",
+    response_model=MorphologyDebugResponse,
+    tags=["developer-debug"],
+)
+def run_debug_morphology(payload: MorphologyDebugRequest) -> MorphologyDebugResponse:
+    """Developer-grade step-by-step morphology trace (Tokenization -> L0 -> L1 DFS -> L2 -> L4)."""
+
+    return inspect_morphology_debug(payload)
