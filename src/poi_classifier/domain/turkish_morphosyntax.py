@@ -1934,7 +1934,7 @@ class TypoAndLoanwordWrapper:
 # ---------------------------------------------------------------------------
 
 _COORDINATION_SPLIT_RE = re.compile(r"\s*(?:&|/|\+|\bve\b)\s*", re.IGNORECASE | re.UNICODE)
-_TRAILING_ADDR_MARKERS = frozenset({"no", "kat", "blok", "daire", "apt"})
+_TRAILING_ADDR_MARKERS = frozenset({"no", "kat", "blok", "daire"})
 
 _UNCONDITIONAL_SHORT_TITLES: frozenset[str] = frozenset(
     {

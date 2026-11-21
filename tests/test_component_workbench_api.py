@@ -587,5 +587,115 @@ def test_cyk_long_phrase_does_not_hang_and_job_poll_disables_http_cache() -> Non
     assert "no-store" in poll.headers.get("cache-control", "").lower()
 
 
+def test_dominant_agentive_naming_address_guard_brand_protection_and_function_prefix() -> None:
+    """Verify general Turkish linguistic laws preventing Sporcular/Eğitimciler/Yapıcılar/A Car."""
+    resp = client.post(
+        "/api/components/discovery-gates",
+        json={
+            "source": "manual",
+            "min_support": 2,
+            "include_known": True,
+            "pois": [
+                # 1. Spor: dominant Salon/Kulüp/Tesis + outlier Sporcu Sağlığı Merkezi -> NOT "Sporcular"
+                "Altınyurt Spor Kulübü",
+                "Olympia Spor Salonu",
+                "Merkez Spor Tesisleri",
+                "Gençlik Spor Merkezi",
+                "İstanbul Sporcu Sağlığı Merkezi",
+                # 2. Eğitim: dominant Eğitim Merkezi + Eğitimci Federasyonu + 1× Hastane -> NOT "Eğitimciler" or "Hastaneleri"
+                "Başakşehir Halk Eğitim Merkezi",
+                "Bozüyük Çıraklık Meslek Eğitim Merkezi",
+                "Badim Dalış Eğitim Merkezi",
+                "Uluslararası Eğitimci Profesyonel Şefler Federasyonu",
+                "Ankara Eğitim ve Araştırma Hastanesi",
+                # 3. Yapı: Niyazi yapıcı apt (ADDRESS_HEAD) + Yapı Kredi (depth-4 brand) -> NOT "Yapıcılar"
+                "Niyazi yapıcı apt",
+                "Yapı Kredi",
+                "Yapı Kredi Bankası",
+                "Sur Yapı",
+                "Erguvan Yapı",
+                # 4. Sigorta: Acenteliği + Aracılık (incl. coordinated "Sigorta ve Aracılık") + 1× Sigortacı
+                "Çağdaş Ozan Sigorta Acenteliği",
+                "Vuslat Sigorta Acenteliği",
+                "Nükte Sigorta Aracılık Hizmetleri Ltd Şti",
+                "Baron Sigorta Aracılık Hizmetleri Ltd Şti",
+                "Simpaş Sigorta Aracılık Hizmetleri",
+                "Şengül Kara Sigorta ve Aracılık Hizmetleri",
+                "Sigortacı Kedi Şubesi",
+                # 5. Diş: dominant Diş Hekimi / Kliniği + 1× Dişçi -> "Diş Hekimleri" (not "Dişçiler")
+                #    plus "Dış Ticaret" must NEVER merge into "Diş" via ASCII folding!
+                "Diş Hekimi Mustafa Özden",
+                "Diş Hekimi Nida Demir",
+                "Diş Hekimi Sezer Eğritaş",
+                "Demirkapı Diş Kliniği",
+                "Dişçi Hasan Yılmaz",
+                "SWEN Dış Ticaret",
+                # 6. Genuine -CI esnaf concepts STILL keep -CI + -lAr: Kebapçılar & Kahveciler
+                "Adana Kebapçısı",
+                "Kebapçı Mehmet Usta",
+                "Yıldız Kebap Salonu",
+                "Nihat Efendi Kahvecisi",
+                "Kahveci Ali Usta",
+                "Sahil Kahve Evi",
+                # 7. Rent A Car: NEVER emit broken article fragment "A Car"
+                "Gökgöz Rent A Car",
+                "Kaya Rent A Car",
+                "Best A Car",
+                "Acar Rent a Car - Oto Kiralama",
+                "Prestij Rent a Car - Oto Kiralama",
+                # 8. Titled person surname + possessive base + genitive surname + honorific guards
+                "Prof Dr Fulya Akın Kliniği",
+                "Akıncı Hava Üssü",
+                "Taşçının Korusu",
+                "Naz Doğal Taş",
+                # 9. Verbal noun (-mA) preservation: "Dinlenme Tesisleri" (NOT "Dinlen Tesisleri")
+                "Üsküdar Hendekliler Dinlenme Tesisleri",
+                "Özgür Dinlenme Tesisleri",
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    by_lemma = {p["concept_lemma"]: p for p in data["accepted_paradigms"]}
+    all_labels = {p["proposed_category_label"] for p in data["accepted_paradigms"]}
+
+    # No absurd minority/surname -CI labels!
+    for bad in ("Sporcular", "Eğitimciler", "Yapıcılar", "Sigortacılar", "Akıncılar", "Taşçılar"):
+        assert bad not in all_labels, f"Unexpected label '{bad}' in {all_labels}"
+
+    # No broken "Araları" stem mutilation from aracılık, and Sigorta Aracılık left-expands cleanly
+    assert all("Araları" not in lbl for lbl in all_labels)
+    assert "sigorta aracılık" in by_lemma
+    assert by_lemma["sigorta aracılık"]["proposed_category_label"] == "Sigorta Aracılık Hizmetleri"
+
+    # Spor reinforces existing category cleanly
+    assert "spor" in by_lemma
+    assert by_lemma["spor"]["taxonomy_action"] == "reinforce_existing_category"
+
+    # Eğitim stays under Education, NEVER under Hastaneler
+    assert "eğitim" in by_lemma
+    assert by_lemma["eğitim"]["suggested_parent_id"] is not None
+    assert by_lemma["eğitim"]["suggested_parent_id"].startswith("education")
+
+    # Diş uses professional dominant head "Diş Hekimleri" and never absorbs "SWEN Dış Ticaret"
+    assert "diş" in by_lemma
+    assert by_lemma["diş"]["proposed_category_label"] == "Diş Hekimleri"
+    assert "SWEN Dış Ticaret" not in by_lemma["diş"]["sample_pois"]
+
+    # Verbal noun (-mA) stays intact: "Dinlenme Tesisleri" (NOT "Dinlen Tesisleri")
+    assert "dinlenme" in by_lemma
+    assert by_lemma["dinlenme"]["proposed_category_label"] == "Dinlenme Tesisleri"
+
+    # Genuine -CI esnaf paradigms stay Kebapçılar & Kahveciler
+    assert "kebap" in by_lemma and by_lemma["kebap"]["proposed_category_label"] == "Kebapçılar"
+    assert "kahve" in by_lemma and by_lemma["kahve"]["proposed_category_label"] == "Kahveciler"
+
+    # Rent A Car never leaks "A Car" fragment or "Car Oto Kiralamaları"
+    pat_labels = {p["canonical_label"].lower() for p in data["accepted_patterns"]}
+    assert "a car" not in pat_labels
+    assert "rent a car" in pat_labels
+    assert "car oto" not in by_lemma
+
+
 
 

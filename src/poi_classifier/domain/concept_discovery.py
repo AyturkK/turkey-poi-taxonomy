@@ -830,9 +830,20 @@ class TurkishConceptDiscoveryEngine:
                         ]
                         canon_label = _turkish_title_phrase(" ".join(canon_parts))
                         norm_pat = normalize_label(canon_label)
+                        r_words = norm_pat.split()
+                        # A valid right-anchored venue concept CANNOT begin with a closed-class
+                        # function word or 1-letter alphabetic article (e.g. "A Car" sliced out of
+                        # "Rent A Car", "Of Coffee", "Ve Kebap", "The Hotel") — numeric measure
+                        # prefixes like "5 Boyutlu Sinema" remain allowed!
+                        starts_with_valid_word = bool(
+                            r_words
+                            and r_words[0] not in CLOSED_CLASS_FUNCTION_WORDS
+                            and (len(r_words[0]) >= 2 or r_words[0].isdigit())
+                        )
                         if (
                             norm_pat
                             and len(norm_pat) >= 3
+                            and starts_with_valid_word
                             and is_latin_turkish_text(canon_label)
                             and norm_pat not in CLOSED_CLASS_FUNCTION_WORDS
                         ):
@@ -955,6 +966,13 @@ class TurkishConceptDiscoveryEngine:
                 if all(
                     _is_toponym_token(t.normalized_token, t.selected_hypothesis)
                     for t in l_tokens
+                ):
+                    continue
+                # Single-word known ontology domain concepts/modifiers ("Spor", "Eğitim", "Sağlık")
+                # are domain terms, NOT proper_entity_candidate brands!
+                if len(l_words) == 1 and (
+                    (l_words[0],) in self._known_phrases
+                    or l_words[0] in _MODIFIER_SEMANTIC_ROLES
                 ):
                     continue
 
