@@ -4691,7 +4691,7 @@ class CompoundNPAndContextResolver:
             constituents=constituents,
             parse_branches=parse_branches,
         )
-        if len(self._phrase_cache) >= 4096:
+        if len(self._phrase_cache) >= 16384:
             self._phrase_cache.pop(next(iter(self._phrase_cache)))
         self._phrase_cache[text] = result
         return result

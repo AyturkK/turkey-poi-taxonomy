@@ -1,16 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   type CYKSyntaxLabResponse,
   type ContextRolesLabResponse,
   type DiscoveryGatesLabResponse,
+  type DiscoveryJobStatus,
   type EvidenceDescentLabResponse,
   type MorphologyLabResponse,
   type SyntaxTreeNode,
+  cancelDiscoveryGatesJob,
+  pollDiscoveryGatesJob,
   runCYKSyntaxLab,
   runContextRolesLab,
-  runDiscoveryGatesLab,
   runEvidenceDescentLab,
   runMorphologyLab,
+  startDiscoveryGatesJob,
 } from '../api/components'
 import './ComponentWorkbench.css'
 
@@ -210,6 +213,16 @@ function pct(val: number): string {
   return `${Math.round(val * 100)}%`
 }
 
+function formatDurationMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return 'hesaplanıyor…'
+  if (ms < 1000) return `${Math.max(1, Math.round(ms))} ms`
+  const totalSec = ms / 1000
+  if (totalSec < 60) return `${totalSec.toFixed(1)} sn`
+  const mins = Math.floor(totalSec / 60)
+  const remSec = Math.round(totalSec % 60)
+  return `${mins} dk ${remSec} sn`
+}
+
 function SyntaxTreeView({ node }: { node: SyntaxTreeNode }) {
   const isLeaf = !node.left && !node.right
   return (
@@ -316,7 +329,11 @@ export function ComponentWorkbench({
   >('all')
   const [discData, setDiscData] = useState<DiscoveryGatesLabResponse | null>(null)
   const [discLoading, setDiscLoading] = useState(false)
+  const [discJob, setDiscJob] = useState<DiscoveryJobStatus | null>(null)
+  const [discCancelNotice, setDiscCancelNotice] = useState<string | null>(null)
   const [discError, setDiscError] = useState<string | null>(null)
+  const activeJobIdRef = useRef<string | null>(null)
+  const pollTimerRef = useRef<number | null>(null)
 
   // Live auto-fetch for Module 1
   useEffect(() => {
@@ -457,6 +474,34 @@ export function ComponentWorkbench({
     descOffset,
   ])
 
+  const clearDiscoveryPolling = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      clearDiscoveryPolling()
+      if (activeJobIdRef.current) {
+        void cancelDiscoveryGatesJob(activeJobIdRef.current).catch(() => undefined)
+        activeJobIdRef.current = null
+      }
+    }
+  }, [])
+
+  const handleCancelDiscovery = async () => {
+    const jid = activeJobIdRef.current
+    if (!jid) return
+    try {
+      const updated = await cancelDiscoveryGatesJob(jid)
+      setDiscJob(updated)
+    } catch {
+      // ignore transient cancel error; polling will observe final state
+    }
+  }
+
   const executeDiscoveryGates = async (override?: {
     source?: 'manual' | 'anythingpoi'
     pois?: string[]
@@ -464,8 +509,16 @@ export function ComponentWorkbench({
     seed?: number
     useEditedSample?: boolean
   }) => {
+    clearDiscoveryPolling()
+    if (activeJobIdRef.current) {
+      const prevId = activeJobIdRef.current
+      activeJobIdRef.current = null
+      void cancelDiscoveryGatesJob(prevId).catch(() => undefined)
+    }
+
     setDiscLoading(true)
     setDiscError(null)
+    setDiscCancelNotice(null)
     const effectiveSource = override?.useEditedSample
       ? 'manual'
       : (override?.source ?? discSource)
@@ -479,7 +532,7 @@ export function ComponentWorkbench({
     const maxPoisVal = Math.max(2, override?.maxPois ?? discMaxPois)
     const seedVal = Math.max(0, override?.seed ?? discSeed)
     try {
-      const res = await runDiscoveryGatesLab({
+      const started = await startDiscoveryGatesJob({
         source: effectiveSource,
         pois: effectiveSource === 'manual' ? poiList : [],
         max_pois: maxPoisVal,
@@ -487,14 +540,55 @@ export function ComponentWorkbench({
         min_support: discMinSupport,
         include_known: discIncludeKnown,
       })
-      setDiscData(res)
-      if (effectiveSource === 'anythingpoi') {
-        setDiscSampleText(res.sample_poi_names.join('\n'))
-        setDiscSampleDirty(false)
+      activeJobIdRef.current = started.job_id
+      setDiscJob(started)
+
+      const poll = async (jobId: string) => {
+        if (activeJobIdRef.current !== jobId) return
+        try {
+          const status = await pollDiscoveryGatesJob(jobId)
+          if (activeJobIdRef.current !== jobId) return
+          setDiscJob(status)
+
+          if (status.status === 'completed' && status.result) {
+            activeJobIdRef.current = null
+            setDiscData(status.result)
+            if (effectiveSource === 'anythingpoi') {
+              setDiscSampleText(status.result.sample_poi_names.join('\n'))
+              setDiscSampleDirty(false)
+            }
+            setDiscLoading(false)
+            return
+          }
+          if (status.status === 'cancelled') {
+            activeJobIdRef.current = null
+            setDiscCancelNotice(status.stage_label_tr)
+            setDiscLoading(false)
+            return
+          }
+          if (status.status === 'failed') {
+            activeJobIdRef.current = null
+            setDiscError(status.error || 'Keşif sırasında beklenmeyen hata oluştu.')
+            setDiscLoading(false)
+            return
+          }
+          pollTimerRef.current = window.setTimeout(() => {
+            void poll(jobId)
+          }, 220)
+        } catch (err) {
+          if (activeJobIdRef.current !== jobId) return
+          activeJobIdRef.current = null
+          setDiscError(err instanceof Error ? err.message : 'Keşif durumu alınamadı')
+          setDiscLoading(false)
+        }
       }
+
+      pollTimerRef.current = window.setTimeout(() => {
+        void poll(started.job_id)
+      }, 150)
     } catch (err) {
+      activeJobIdRef.current = null
       setDiscError(err instanceof Error ? err.message : 'Keşif isteği başarısız')
-    } finally {
       setDiscLoading(false)
     }
   }
@@ -1809,7 +1903,56 @@ export function ComponentWorkbench({
                       : 'Mevcut Örneklemle Tekrar Çalıştır'}
                   </button>
                 )}
+                {discLoading && (
+                  <button
+                    type="button"
+                    className="cw-cancel-btn"
+                    disabled={Boolean(discJob?.cancel_requested)}
+                    onClick={() => void handleCancelDiscovery()}
+                  >
+                    {discJob?.cancel_requested ? 'İptal Ediliyor…' : 'İptal Et'}
+                  </button>
+                )}
               </div>
+
+              {discLoading && discJob && (
+                <div className="cw-progress-panel" role="status" aria-live="polite">
+                  <div className="cw-progress-head">
+                    <strong>{discJob.stage_label_tr}</strong>
+                    <span className="cw-progress-pct">%{Math.round(discJob.progress_pct)}</span>
+                  </div>
+                  <div className="cw-bar cw-bar--progress">
+                    <div
+                      className="cw-bar-fill cw-bar-fill--animated"
+                      style={{ width: `${Math.min(100, Math.max(2, discJob.progress_pct))}%` }}
+                    />
+                  </div>
+                  <div className="cw-progress-meta">
+                    <span>
+                      Geçen süre: <strong>{formatDurationMs(discJob.elapsed_ms)}</strong>
+                    </span>
+                    <span>
+                      Tahmini kalan:{' '}
+                      <strong>
+                        {discJob.estimated_remaining_ms !== null
+                          ? `~${formatDurationMs(discJob.estimated_remaining_ms)}`
+                          : 'hesaplanıyor…'}
+                      </strong>
+                    </span>
+                    {discJob.total_pois > 0 && (
+                      <span>
+                        İlerleme: <strong>{discJob.processed_pois} / {discJob.total_pois} POI</strong>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {!discLoading && discCancelNotice && (
+                <div className="cw-banner cw-banner--warn">
+                  <strong>İptal Edildi:</strong> {discCancelNotice}
+                </div>
+              )}
             </div>
           </div>
 

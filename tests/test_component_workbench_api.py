@@ -368,4 +368,70 @@ def test_real_world_domain_coherence_ness_guard_and_productive_frame_support() -
     )
 
 
+def test_discovery_gates_async_job_progress_eta_and_cancellation() -> None:
+    import time
+
+    # 1. Start async job, poll until completed, verify progress + result
+    start_resp = client.post(
+        "/api/components/discovery-gates/jobs",
+        json={
+            "source": "manual",
+            "min_support": 2,
+            "pois": [
+                "Karadeniz Kumpircisi",
+                "Sahil Kumpir Evi",
+                "Kumpirci Mehmet Usta",
+                "Akıncı Market",
+            ],
+        },
+    )
+    assert start_resp.status_code == 200
+    job = start_resp.json()
+    job_id = job["job_id"]
+    assert job["status"] in {"queued", "running", "completed"}
+
+    final_job = job
+    for _ in range(60):
+        poll_resp = client.get(f"/api/components/discovery-gates/jobs/{job_id}")
+        assert poll_resp.status_code == 200
+        final_job = poll_resp.json()
+        if final_job["status"] in {"completed", "failed", "cancelled"}:
+            break
+        time.sleep(0.05)
+
+    assert final_job["status"] == "completed"
+    assert final_job["progress_pct"] == 100.0
+    assert final_job["result"] is not None
+    assert any(
+        cp["concept_lemma"] == "kumpir"
+        for cp in final_job["result"]["accepted_paradigms"]
+    )
+
+    # 2. Cooperative cancellation endpoint stops a larger job cleanly
+    big_pois = [f"Örnek İşletme {i} Kumpir Evi" for i in range(400)]
+    start_big = client.post(
+        "/api/components/discovery-gates/jobs",
+        json={"source": "manual", "min_support": 2, "pois": big_pois},
+    )
+    assert start_big.status_code == 200
+    big_id = start_big.json()["job_id"]
+
+    cancel_resp = client.post(f"/api/components/discovery-gates/jobs/{big_id}/cancel")
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["cancel_requested"] is True
+
+    cancelled_job = cancel_resp.json()
+    for _ in range(60):
+        p_resp = client.get(f"/api/components/discovery-gates/jobs/{big_id}")
+        assert p_resp.status_code == 200
+        cancelled_job = p_resp.json()
+        if cancelled_job["status"] in {"cancelled", "completed", "failed"}:
+            break
+        time.sleep(0.05)
+
+    assert cancelled_job["status"] in {"cancelled", "completed"}
+    assert cancelled_job["cancel_requested"] is True
+
+
+
 

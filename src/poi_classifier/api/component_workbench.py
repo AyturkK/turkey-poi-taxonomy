@@ -13,10 +13,15 @@ and ablate every layer independently:
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
+import threading
 from time import perf_counter
 from typing import Literal
+from uuid import uuid4
 
+from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from poi_classifier.api.experiment_lab import SignalTraceItemDTO
@@ -1533,16 +1538,109 @@ class DiscoveryGatesLabResponse(BaseModel):
     gate_summary_counts: dict[str, int] = Field(default_factory=dict)
 
 
+class DiscoveryJobStatusDTO(BaseModel):
+    """Live progress, ETA, and cancellation state for an async discovery job."""
+
+    job_id: str
+    status: Literal["queued", "running", "completed", "cancelled", "failed"]
+    stage: str
+    stage_label_tr: str
+    processed_pois: int = 0
+    total_pois: int = 0
+    progress_pct: float = 0.0
+    elapsed_ms: float = 0.0
+    estimated_remaining_ms: float | None = None
+    cancel_requested: bool = False
+    result: DiscoveryGatesLabResponse | None = None
+    error: str | None = None
+
+
+class _DiscoveryJobCancelled(Exception):
+    """Internal sentinel raised when a running discovery job is cooperatively cancelled."""
+
+
+@dataclass
+class _DiscoveryJobRecord:
+    job_id: str
+    started_at: float
+    status: Literal["queued", "running", "completed", "cancelled", "failed"] = "queued"
+    stage: str = "loading"
+    stage_label_tr: str = "Sıraya alındı..."
+    processed_pois: int = 0
+    total_pois: int = 0
+    progress_pct: float = 0.0
+    elapsed_ms: float = 0.0
+    estimated_remaining_ms: float | None = None
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    result: DiscoveryGatesLabResponse | None = None
+    error: str | None = None
+
+
+_DISCOVERY_JOBS_LOCK = threading.Lock()
+_DISCOVERY_JOBS: dict[str, _DiscoveryJobRecord] = {}
+_MAX_DISCOVERY_JOBS = 32
+
+
+def _job_to_dto(rec: _DiscoveryJobRecord) -> DiscoveryJobStatusDTO:
+    live_elapsed = (
+        round((perf_counter() - rec.started_at) * 1000.0, 1)
+        if rec.status in {"queued", "running"}
+        else rec.elapsed_ms
+    )
+    return DiscoveryJobStatusDTO(
+        job_id=rec.job_id,
+        status=rec.status,
+        stage=rec.stage,
+        stage_label_tr=rec.stage_label_tr,
+        processed_pois=rec.processed_pois,
+        total_pois=rec.total_pois,
+        progress_pct=rec.progress_pct,
+        elapsed_ms=live_elapsed,
+        estimated_remaining_ms=(
+            rec.estimated_remaining_ms if rec.status in {"queued", "running"} else 0.0
+        ),
+        cancel_requested=rec.cancel_event.is_set(),
+        result=rec.result,
+        error=rec.error,
+    )
+
+
 def inspect_discovery_gates_module(
     payload: DiscoveryGatesLabRequest,
     *,
     archive: Path = DEFAULT_ARCHIVE,
+    cancel_event: threading.Event | None = None,
+    progress_cb: Callable[[str, str, int, int, float, float | None], None] | None = None,
 ) -> DiscoveryGatesLabResponse:
     """Run real concept induction & distributional discovery + trace every fired safety gate."""
 
+    def _check_cancel() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise _DiscoveryJobCancelled()
+
+    def _report(
+        stage: str,
+        label: str,
+        processed: int,
+        total: int,
+        pct: float,
+        eta_ms: float | None,
+    ) -> None:
+        if progress_cb is not None:
+            progress_cb(stage, label, processed, total, round(pct, 1), eta_ms)
+
     t0 = perf_counter()
+    _check_cancel()
     selected_partitions: list[str] = []
     if payload.source == "anythingpoi":
+        _report(
+            "loading",
+            f"AnythingPOI Turkey arşivinden {payload.max_pois} POI örneklemi yükleniyor...",
+            0,
+            payload.max_pois,
+            3.0,
+            None,
+        )
         cleaned, selected_partitions = _load_anythingpoi_discovery_names(
             partitions=payload.partitions,
             per_partition=payload.per_partition,
@@ -1553,11 +1651,14 @@ def inspect_discovery_gates_module(
     else:
         cleaned = [line.strip() for line in payload.pois if line and line.strip()]
 
-    if len(cleaned) < payload.min_support:
+    _check_cancel()
+    total_count = len(cleaned)
+    if total_count < payload.min_support:
+        _report("done", "Tamamlandı", total_count, total_count, 100.0, 0.0)
         return DiscoveryGatesLabResponse(
             source=payload.source,
             selected_partitions=selected_partitions,
-            poi_count=len(cleaned),
+            poi_count=total_count,
             sample_poi_names=cleaned,
             elapsed_ms=round((perf_counter() - t0) * 1000.0, 2),
         )
@@ -1567,14 +1668,76 @@ def inspect_discovery_gates_module(
     ind_engine = engine.induction_engine
     resolver = engine.resolver
 
+    # Pre-analyze every POI once with cooperative cancellation + live throughput ETA.
+    # Because resolver.analyze_phrase caches immutable results, all downstream stages
+    # (distributional patterns, paradigms, gate diagnostics, construction schemas)
+    # run in milliseconds from cache!
+    t_parse_start = perf_counter()
+    smoothed_ms_per_poi: float | None = None
+    _report(
+        "analyzing",
+        f"Türkçe morfo-sözdizim çözümlemesi başlatıldı (0 / {total_count} POI)...",
+        0,
+        total_count,
+        5.0,
+        None,
+    )
+    for idx, raw_name in enumerate(cleaned):
+        _check_cancel()
+        resolver.analyze_phrase(raw_name)
+        done = idx + 1
+        if done == 1 or done == total_count or done % 5 == 0:
+            parse_elapsed_ms = (perf_counter() - t_parse_start) * 1000.0
+            inst_rate = parse_elapsed_ms / done
+            smoothed_ms_per_poi = (
+                inst_rate
+                if smoothed_ms_per_poi is None
+                else (0.7 * smoothed_ms_per_poi + 0.3 * inst_rate)
+            )
+            remaining = total_count - done
+            tail_ms = max(35.0, total_count * 0.20)
+            eta_ms = (
+                round(remaining * smoothed_ms_per_poi + tail_ms, 0)
+                if (done >= 3 or total_count <= 10)
+                else None
+            )
+            pct = 5.0 + 80.0 * (done / total_count)
+            _report(
+                "analyzing",
+                f"Türkçe morfo-sözdizim çözümlemesi ({done} / {total_count} POI)",
+                done,
+                total_count,
+                pct,
+                eta_ms,
+            )
+
+    _check_cancel()
+    _report(
+        "discovering",
+        "CYK dağılımsal örüntüler ve kavram paradigmaları birleştiriliyor...",
+        total_count,
+        total_count,
+        88.0,
+        max(30.0, round(total_count * 0.15, 0)),
+    )
     raw_props = engine.discover_distributional_patterns(
         poi_objs,
         min_support=payload.min_support,
         include_known=payload.include_known,
     )
+    _check_cancel()
     raw_paradigms = engine.discover_concept_paradigms(
         poi_objs,
         min_support=payload.min_support,
+    )
+    _check_cancel()
+    _report(
+        "schemas",
+        "Güvenlik kapıları ve 3-düzeyli anlamsal şemalar hesaplanıyor...",
+        total_count,
+        total_count,
+        94.0,
+        max(15.0, round(total_count * 0.08, 0)),
     )
 
     diagnostics: list[GateDiagnosticItemDTO] = []
@@ -1924,7 +2087,8 @@ def inspect_discovery_gates_module(
         for p in raw_pairs
     ]
 
-    return DiscoveryGatesLabResponse(
+    _check_cancel()
+    response = DiscoveryGatesLabResponse(
         source=payload.source,
         selected_partitions=selected_partitions,
         poi_count=len(cleaned),
@@ -1937,3 +2101,130 @@ def inspect_discovery_gates_module(
         gate_diagnostics=diagnostics,
         gate_summary_counts=dict(gate_counts),
     )
+    _report("done", "Keşif tamamlandı", len(cleaned), len(cleaned), 100.0, 0.0)
+    return response
+
+
+def start_discovery_gates_job(
+    payload: DiscoveryGatesLabRequest,
+    *,
+    archive: Path = DEFAULT_ARCHIVE,
+) -> DiscoveryJobStatusDTO:
+    """Spawn a background discovery job with live progress, ETA, and cooperative cancellation."""
+
+    job_id = uuid4().hex[:12]
+    rec = _DiscoveryJobRecord(
+        job_id=job_id,
+        started_at=perf_counter(),
+        status="running",
+        stage="loading",
+        stage_label_tr="Keşif işi başlatılıyor...",
+        total_pois=(
+            payload.max_pois
+            if payload.source == "anythingpoi"
+            else sum(1 for x in payload.pois if x and x.strip())
+        ),
+        progress_pct=1.0,
+    )
+
+    with _DISCOVERY_JOBS_LOCK:
+        if len(_DISCOVERY_JOBS) >= _MAX_DISCOVERY_JOBS:
+            oldest_key = next(iter(_DISCOVERY_JOBS))
+            _DISCOVERY_JOBS.pop(oldest_key, None)
+        _DISCOVERY_JOBS[job_id] = rec
+
+    def _on_progress(
+        stage: str,
+        label: str,
+        processed: int,
+        total: int,
+        pct: float,
+        eta_ms: float | None,
+    ) -> None:
+        with _DISCOVERY_JOBS_LOCK:
+            if rec.status in {"cancelled", "failed", "completed"}:
+                return
+            rec.stage = stage
+            rec.stage_label_tr = label
+            rec.processed_pois = processed
+            rec.total_pois = total
+            rec.progress_pct = pct
+            rec.estimated_remaining_ms = eta_ms
+            rec.elapsed_ms = round((perf_counter() - rec.started_at) * 1000.0, 1)
+
+    def _worker() -> None:
+        try:
+            res = inspect_discovery_gates_module(
+                payload,
+                archive=archive,
+                cancel_event=rec.cancel_event,
+                progress_cb=_on_progress,
+            )
+            with _DISCOVERY_JOBS_LOCK:
+                if rec.cancel_event.is_set():
+                    rec.status = "cancelled"
+                    rec.stage = "cancelled"
+                    rec.stage_label_tr = (
+                        f"İptal edildi ({rec.processed_pois} / {rec.total_pois} POI işlenmişti)."
+                    )
+                    rec.estimated_remaining_ms = 0.0
+                else:
+                    rec.status = "completed"
+                    rec.stage = "done"
+                    rec.stage_label_tr = "Keşif tamamlandı."
+                    rec.processed_pois = res.poi_count
+                    rec.total_pois = res.poi_count
+                    rec.progress_pct = 100.0
+                    rec.estimated_remaining_ms = 0.0
+                    rec.result = res
+                rec.elapsed_ms = round((perf_counter() - rec.started_at) * 1000.0, 1)
+        except _DiscoveryJobCancelled:
+            with _DISCOVERY_JOBS_LOCK:
+                rec.status = "cancelled"
+                rec.stage = "cancelled"
+                rec.stage_label_tr = (
+                    f"Kullanıcı tarafından iptal edildi "
+                    f"({rec.processed_pois} / {rec.total_pois} POI işlenmişti)."
+                )
+                rec.estimated_remaining_ms = 0.0
+                rec.elapsed_ms = round((perf_counter() - rec.started_at) * 1000.0, 1)
+        except Exception as exc:  # pragma: no cover - defensive runtime guard
+            with _DISCOVERY_JOBS_LOCK:
+                rec.status = "failed"
+                rec.stage = "failed"
+                rec.stage_label_tr = "Keşif sırasında hata oluştu."
+                rec.error = str(exc)
+                rec.estimated_remaining_ms = 0.0
+                rec.elapsed_ms = round((perf_counter() - rec.started_at) * 1000.0, 1)
+
+    thread = threading.Thread(
+        target=_worker,
+        name=f"discovery-job-{job_id}",
+        daemon=True,
+    )
+    thread.start()
+    with _DISCOVERY_JOBS_LOCK:
+        return _job_to_dto(rec)
+
+
+def get_discovery_gates_job(job_id: str) -> DiscoveryJobStatusDTO:
+    """Return current progress, ETA, and result (if finished) for ``job_id``."""
+
+    with _DISCOVERY_JOBS_LOCK:
+        rec = _DISCOVERY_JOBS.get(job_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Keşif işi bulunamadı: {job_id}")
+        return _job_to_dto(rec)
+
+
+def cancel_discovery_gates_job(job_id: str) -> DiscoveryJobStatusDTO:
+    """Signal cooperative cancellation for ``job_id``."""
+
+    with _DISCOVERY_JOBS_LOCK:
+        rec = _DISCOVERY_JOBS.get(job_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Keşif işi bulunamadı: {job_id}")
+        rec.cancel_event.set()
+        if rec.status in {"queued", "running"}:
+            rec.stage_label_tr = "İptal ediliyor..."
+        return _job_to_dto(rec)

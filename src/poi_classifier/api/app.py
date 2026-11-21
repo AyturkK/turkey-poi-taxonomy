@@ -17,15 +17,19 @@ from poi_classifier.api.component_workbench import (
     ContextRolesLabResponse,
     DiscoveryGatesLabRequest,
     DiscoveryGatesLabResponse,
+    DiscoveryJobStatusDTO,
     EvidenceDescentLabRequest,
     EvidenceDescentLabResponse,
     MorphologyLabRequest,
     MorphologyLabResponse,
+    cancel_discovery_gates_job,
+    get_discovery_gates_job,
     inspect_context_roles_module,
     inspect_cyk_syntax_module,
     inspect_discovery_gates_module,
     inspect_evidence_descent_module,
     inspect_morphology_module,
+    start_discovery_gates_job,
 )
 from poi_classifier.api.experiment_lab import (
     LabCatalogResponse,
@@ -245,3 +249,38 @@ def run_discovery_gates_workbench(
     """Inspect concept discovery, paradigm unification, and safety-gate rejections."""
 
     return inspect_discovery_gates_module(payload)
+
+
+@app.post(
+    "/api/components/discovery-gates/jobs",
+    response_model=DiscoveryJobStatusDTO,
+    tags=["component-workbench"],
+)
+def create_discovery_gates_job(
+    payload: DiscoveryGatesLabRequest,
+) -> DiscoveryJobStatusDTO:
+    """Start a cancellable background discovery job with live progress & ETA."""
+
+    return start_discovery_gates_job(payload)
+
+
+@app.get(
+    "/api/components/discovery-gates/jobs/{job_id}",
+    response_model=DiscoveryJobStatusDTO,
+    tags=["component-workbench"],
+)
+def read_discovery_gates_job(job_id: str) -> DiscoveryJobStatusDTO:
+    """Poll live progress, ETA, and final result of a discovery job."""
+
+    return get_discovery_gates_job(job_id)
+
+
+@app.post(
+    "/api/components/discovery-gates/jobs/{job_id}/cancel",
+    response_model=DiscoveryJobStatusDTO,
+    tags=["component-workbench"],
+)
+def abort_discovery_gates_job(job_id: str) -> DiscoveryJobStatusDTO:
+    """Cooperatively cancel an in-flight discovery job."""
+
+    return cancel_discovery_gates_job(job_id)

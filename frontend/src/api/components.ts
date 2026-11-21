@@ -369,6 +369,21 @@ export interface DiscoveryGatesLabResponse {
   gate_summary_counts: Record<string, number>
 }
 
+export interface DiscoveryJobStatus {
+  job_id: string
+  status: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed'
+  stage: string
+  stage_label_tr: string
+  processed_pois: number
+  total_pois: number
+  progress_pct: number
+  elapsed_ms: number
+  estimated_remaining_ms: number | null
+  cancel_requested: boolean
+  result: DiscoveryGatesLabResponse | null
+  error: string | null
+}
+
 // ---------------------------------------------------------------------------
 // Fetch Wrappers
 // ---------------------------------------------------------------------------
@@ -416,4 +431,42 @@ export function runDiscoveryGatesLab(
   payload: DiscoveryGatesLabRequest,
 ): Promise<DiscoveryGatesLabResponse> {
   return postJson('/api/components/discovery-gates', payload)
+}
+
+export function startDiscoveryGatesJob(
+  payload: DiscoveryGatesLabRequest,
+): Promise<DiscoveryJobStatus> {
+  return postJson('/api/components/discovery-gates/jobs', payload)
+}
+
+export async function pollDiscoveryGatesJob(
+  jobId: string,
+): Promise<DiscoveryJobStatus> {
+  const response = await fetch(
+    `/api/components/discovery-gates/jobs/${encodeURIComponent(jobId)}`,
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    },
+  )
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`)
+  }
+  return (await response.json()) as DiscoveryJobStatus
+}
+
+export async function cancelDiscoveryGatesJob(
+  jobId: string,
+): Promise<DiscoveryJobStatus> {
+  const response = await fetch(
+    `/api/components/discovery-gates/jobs/${encodeURIComponent(jobId)}/cancel`,
+    {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+    },
+  )
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`)
+  }
+  return (await response.json()) as DiscoveryJobStatus
 }
