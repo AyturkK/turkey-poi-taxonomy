@@ -18,9 +18,12 @@ from poi_classifier.api.experiment_lab import (
     run_lab_experiment,
 )
 from poi_classifier.api.phrase_analyzer import (
+    CorpusDiscoveryRequest,
+    CorpusDiscoveryResponse,
     PhraseAnalyzeRequest,
     PhraseAnalyzeResponse,
     analyze_turkish_phrase,
+    discover_corpus_patterns,
 )
 
 
@@ -99,3 +102,16 @@ def parse_turkish_phrase(payload: PhraseAnalyzeRequest) -> PhraseAnalyzeResponse
     """Run live 4-layer Turkish morpho-syntactic and compositional meaning analysis."""
 
     return analyze_turkish_phrase(payload)
+
+
+@app.post(
+    "/api/analyzer/discover",
+    response_model=CorpusDiscoveryResponse,
+    tags=["phrase-analyzer"],
+)
+def discover_turkish_patterns(
+    payload: CorpusDiscoveryRequest,
+) -> CorpusDiscoveryResponse:
+    """Discover recurring venue concepts, activity modifiers, and brand candidates across POIs."""
+
+    return discover_corpus_patterns(payload)

@@ -101,6 +101,7 @@ class AtomicNPUnit:
     categories: tuple[NPCategory, ...]
     is_adjective_only: bool = False
     is_atomic_entity: bool = False
+    is_numeral: bool = False
 
 
 @dataclass(frozen=True)
@@ -287,6 +288,10 @@ class TurkishNPChartParser:
                 raw_hyps=raw_hyps_per_token[cursor],
                 cond_hyps=hyps_per_token[cursor],
             )
+            tok_norm = normalize_label(raw_tokens[cursor])
+            is_numeral = tok_norm.isdigit() or bool(
+                re.fullmatch(r"\d+[a-zçğıöşü]?", tok_norm)
+            )
             units.append(
                 AtomicNPUnit(
                     start_token=cursor,
@@ -294,6 +299,7 @@ class TurkishNPChartParser:
                     raw_text=raw_tokens[cursor],
                     categories=cats,
                     is_adjective_only=is_adj_only,
+                    is_numeral=is_numeral,
                 )
             )
             cursor += 1
@@ -393,13 +399,25 @@ class TurkishNPChartParser:
                             res_cat, rule_name, rule_prior = prod
 
                             # Pure Turkish grammatical guard: a pure adjective leaf cannot serve
-                            # as the rightmost nominal head of a bare NP modification.
+                            # as the rightmost nominal head of a bare NP modification, EXCEPT when
+                            # preceded by a numeral forming a Turkish measure-adjective modifier
+                            # phrase (e.g. "5 boyutlu", "3 yıldızlı", "2 katlı") before a head.
+                            is_num_adj_modifier = (
+                                rule_name == "BARE_MODIFICATION"
+                                and j - split == 1
+                                and units[split].is_adjective_only
+                                and split - i == 1
+                                and units[i].is_numeral
+                                and j < n
+                            )
                             if (
                                 rule_name == "BARE_MODIFICATION"
                                 and j - split == 1
                                 and units[split].is_adjective_only
+                                and not is_num_adj_modifier
                             ):
                                 continue
+                            eff_rule_prior = 0.95 if is_num_adj_modifier else rule_prior
 
                             cat_seen = seen_brackets.setdefault(res_cat, set())
                             cat_list = cell.setdefault(res_cat, [])
@@ -408,7 +426,7 @@ class TurkishNPChartParser:
                                     node_prior = round(
                                         lt.structural_prior
                                         * rt.structural_prior
-                                        * rule_prior,
+                                        * eff_rule_prior,
                                         4,
                                     )
                                     node = SyntaxTreeNode(

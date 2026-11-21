@@ -3,6 +3,7 @@ import {
   type PhraseAnalyzeResponse,
   analyzeTurkishPhrase,
 } from '../api/analyzer'
+import { CorpusPatternDiscoveryPanel } from './CorpusPatternDiscoveryPanel'
 import './TurkishPhraseAnalyzer.css'
 
 interface ExamplePreset {
@@ -116,6 +117,7 @@ const STATUS_BADGE_MAP: Record<
 }
 
 export function TurkishPhraseAnalyzer() {
+  const [mode, setMode] = useState<'single' | 'corpus'>('single')
   const [text, setText] = useState('Osman Halı Saha')
   const [menu, setMenu] = useState('')
   const [reviews, setReviews] = useState('')
@@ -223,15 +225,52 @@ export function TurkishPhraseAnalyzer() {
           </p>
         </div>
         <div className="ana-live-meta">
-          <span className={`ana-status-pill ${statusMeta.className}`}>
-            {isAnalyzing ? 'Çözümleniyor…' : statusMeta.label}
-          </span>
-          {result && (
-            <span className="ana-latency">{result.elapsed_ms.toFixed(1)} ms</span>
+          {mode === 'single' && (
+            <>
+              <span className={`ana-status-pill ${statusMeta.className}`}>
+                {isAnalyzing ? 'Çözümleniyor…' : statusMeta.label}
+              </span>
+              {result && (
+                <span className="ana-latency">{result.elapsed_ms.toFixed(1)} ms</span>
+              )}
+            </>
           )}
         </div>
       </header>
 
+      <div className="ana-mode-tabs" role="tablist" aria-label="Çözümleyici modu">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'single'}
+          className={`ana-mode-tab ${mode === 'single' ? 'ana-mode-tab--active' : ''}`}
+          onClick={() => setMode('single')}
+        >
+          Tekli İfade Çözümleyici (CYK + 4 Katman)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'corpus'}
+          className={`ana-mode-tab ${mode === 'corpus' ? 'ana-mode-tab--active' : ''}`}
+          onClick={() => setMode('corpus')}
+        >
+          Veriden Örüntü &amp; Kavram Keşfi (Uzman Önerisi)
+        </button>
+      </div>
+
+      {mode === 'corpus' ? (
+        <CorpusPatternDiscoveryPanel
+          onInspectPhrase={(phrase) => {
+            setText(phrase)
+            setMenu('')
+            setReviews('')
+            setWebsite('')
+            setMode('single')
+          }}
+        />
+      ) : (
+        <>
       {/* Live Input Box */}
       <section className="ana-card ana-input-card" aria-label="Metin girişi">
         <div className="ana-input-row">
@@ -794,6 +833,8 @@ export function TurkishPhraseAnalyzer() {
             </section>
           </div>
         )
+      )}
+        </>
       )}
     </section>
   )

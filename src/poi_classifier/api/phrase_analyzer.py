@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from pathlib import Path
 from time import perf_counter
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from poi_classifier.api.experiment_lab import SignalTraceItemDTO
+from poi_classifier.api.experiment_lab import (
+    SignalTraceItemDTO,
+    list_archive_partitions,
+)
+from poi_classifier.benchmark import DEFAULT_ARCHIVE
+from poi_classifier.data.anythingpoi_turkey import AnythingPOITurkeyAdapter
+from poi_classifier.data.mock_poi_adapter import MockPOIAdapter
+from poi_classifier.domain.concept_discovery import (
+    ConceptFrameType,
+    PatternDiscoveryRole,
+    TaxonomyAction,
+    TurkishConceptDiscoveryEngine,
+)
 from poi_classifier.domain.turkish_morphosyntax import (
     CompoundNPAndContextResolver,
     DEFAULT_TURKISH_MORPHOSYNTAX,
@@ -698,4 +711,268 @@ def analyze_turkish_phrase(
         alternatives=alternatives,
         token_layers=token_layers,
         signals=[_to_signal_dto(s) for s in signals],
+    )
+
+
+class CorpusDiscoveryRequest(BaseModel):
+    """Input payload for corpus-level CYK distributional pattern & concept discovery."""
+
+    source: Literal["manual", "anythingpoi"] = "manual"
+    pois: list[str] = Field(default_factory=list, max_length=1000)
+    partitions: list[str] = Field(default_factory=list)
+    per_partition: int = Field(default=60, ge=5, le=400)
+    max_pois: int = Field(default=360, ge=10, le=1000)
+    seed: int = Field(default=42, ge=0, le=999999)
+    min_support: int = Field(default=2, ge=2, le=50)
+    include_known: bool = True
+
+
+class DistributionalPatternDTO(BaseModel):
+    """One discovered venue concept, domain modifier pattern, or proper-entity candidate."""
+
+    pattern_key: str
+    canonical_label: str
+    normalized_pattern: str
+    role: PatternDiscoveryRole
+    role_label_tr: str
+    support: int
+    left_accessor_variety: int
+    right_accessor_variety: int
+    left_contexts: list[str] = Field(default_factory=list)
+    right_contexts: list[str] = Field(default_factory=list)
+    sample_pois: list[str] = Field(default_factory=list)
+    is_known_in_ontology: bool
+    is_common_dictionary_word: bool
+    requires_expert_review: bool
+    suggested_concept_id: str | None = None
+    suggested_category_label: str | None = None
+    possible_category_labels: list[str] = Field(default_factory=list)
+    confidence: float
+    rationale: str
+    expert_review_note: str
+
+
+class InducedConceptCategoryDTO(BaseModel):
+    """One unified basic-level concept & induced taxonomy category proposal."""
+
+    concept_lemma: str
+    canonical_concept_label: str
+    support: int
+    paradigm_richness: int
+    observed_frames: list[ConceptFrameType] = Field(default_factory=list)
+    observed_frame_labels_tr: list[str] = Field(default_factory=list)
+    has_agentive_specialization: bool
+    agentive_surfaces: list[str] = Field(default_factory=list)
+    focused_venue_heads: list[str] = Field(default_factory=list)
+    compound_surfaces: list[str] = Field(default_factory=list)
+    coordinated_siblings: list[str] = Field(default_factory=list)
+    distinct_instance_count: int
+    instance_contexts: list[str] = Field(default_factory=list)
+    sample_pois: list[str] = Field(default_factory=list)
+    taxonomy_action: TaxonomyAction
+    taxonomy_action_label_tr: str
+    proposed_concept_id: str
+    proposed_category_label: str
+    suggested_parent_id: str | None = None
+    suggested_parent_label: str | None = None
+    alternative_parent_labels: list[str] = Field(default_factory=list)
+    existing_concept_id: str | None = None
+    existing_category_label: str | None = None
+    suggested_keywords: list[str] = Field(default_factory=list)
+    suggested_agentive_stems: list[str] = Field(default_factory=list)
+    confidence: float
+    knowledge_summary: str
+    granularity_rationale: str
+    parent_induction_evidence: list[str] = Field(default_factory=list)
+    expert_review_note: str
+
+
+class CorpusDiscoveryResponse(BaseModel):
+    """Corpus-level distributional discovery & concept induction proposals for expert review."""
+
+    source: Literal["manual", "anythingpoi"] = "manual"
+    selected_partitions: list[str] = Field(default_factory=list)
+    sample_poi_names: list[str] = Field(default_factory=list)
+    poi_count: int
+    elapsed_ms: float
+    proposals: list[DistributionalPatternDTO] = Field(default_factory=list)
+    concept_paradigms: list[InducedConceptCategoryDTO] = Field(default_factory=list)
+
+
+_SINGLETON_DISCOVERY_ENGINE: TurkishConceptDiscoveryEngine | None = None
+_DISCOVERY_SAMPLE_CACHE: dict[
+    tuple[str, tuple[str, ...], int, int], list[str]
+] = {}
+_MAX_DISCOVERY_CACHE = 16
+
+
+def _get_discovery_engine() -> TurkishConceptDiscoveryEngine:
+    global _SINGLETON_DISCOVERY_ENGINE
+    if _SINGLETON_DISCOVERY_ENGINE is None:
+        _SINGLETON_DISCOVERY_ENGINE = TurkishConceptDiscoveryEngine()
+    return _SINGLETON_DISCOVERY_ENGINE
+
+
+def _load_anythingpoi_discovery_names(
+    *,
+    partitions: list[str],
+    per_partition: int,
+    max_pois: int,
+    seed: int,
+    archive: Path = DEFAULT_ARCHIVE,
+) -> tuple[list[str], list[str]]:
+    """Sample POI names from AnythingPOI Turkey (cached; MockPOI fallback if archive absent)."""
+
+    available = list_archive_partitions(archive)
+    if not available:
+        mock_names = [
+            p.name.strip()
+            for p in MockPOIAdapter().load()
+            if p.name and p.name.strip()
+        ]
+        return mock_names[:max_pois], []
+
+    selected = [p for p in partitions if p in available] if partitions else available
+    if not selected:
+        selected = available
+
+    cache_key = (str(archive.resolve()), tuple(sorted(selected)), per_partition, seed)
+    cached = _DISCOVERY_SAMPLE_CACHE.get(cache_key)
+    if cached is None:
+        adapter = AnythingPOITurkeyAdapter(archive)
+        sampled = adapter.sample_per_partition(
+            per_partition,
+            seed=seed,
+            partitions=selected,
+            columns=(),
+        )
+        # Interleave partitions round-robin so max_pois keeps balanced multi-partition coverage
+        buckets = [
+            [p.name.strip() for p in sampled.get(part, ()) if p.name and p.name.strip()]
+            for part in selected
+        ]
+        interleaved: list[str] = []
+        max_len = max((len(b) for b in buckets), default=0)
+        for i in range(max_len):
+            for bucket in buckets:
+                if i < len(bucket):
+                    interleaved.append(bucket[i])
+        if len(_DISCOVERY_SAMPLE_CACHE) >= _MAX_DISCOVERY_CACHE:
+            _DISCOVERY_SAMPLE_CACHE.pop(next(iter(_DISCOVERY_SAMPLE_CACHE)))
+        _DISCOVERY_SAMPLE_CACHE[cache_key] = interleaved
+        cached = interleaved
+
+    return cached[:max_pois], selected
+
+
+def discover_corpus_patterns(
+    payload: CorpusDiscoveryRequest,
+    *,
+    archive: Path = DEFAULT_ARCHIVE,
+) -> CorpusDiscoveryResponse:
+    """Mine recurring venue concepts, activity modifiers, proper-name candidates & unified concept paradigms."""
+
+    t0 = perf_counter()
+    selected_partitions: list[str] = []
+    if payload.source == "anythingpoi":
+        cleaned, selected_partitions = _load_anythingpoi_discovery_names(
+            partitions=payload.partitions,
+            per_partition=payload.per_partition,
+            max_pois=payload.max_pois,
+            seed=payload.seed,
+            archive=archive,
+        )
+    else:
+        cleaned = [line.strip() for line in payload.pois if line and line.strip()]
+
+    if len(cleaned) < payload.min_support:
+        return CorpusDiscoveryResponse(
+            source=payload.source,
+            selected_partitions=selected_partitions,
+            sample_poi_names=cleaned[:40],
+            poi_count=len(cleaned),
+            elapsed_ms=round((perf_counter() - t0) * 1000.0, 2),
+            proposals=[],
+            concept_paradigms=[],
+        )
+
+    poi_objs = [POI(id=f"c-{idx}", name=txt) for idx, txt in enumerate(cleaned)]
+    engine = _get_discovery_engine()
+    raw_props = engine.discover_distributional_patterns(
+        poi_objs,
+        min_support=payload.min_support,
+        include_known=payload.include_known,
+    )
+    raw_paradigms = engine.discover_concept_paradigms(
+        poi_objs,
+        min_support=payload.min_support,
+    )
+    dto_props = [
+        DistributionalPatternDTO(
+            pattern_key=p.pattern_key,
+            canonical_label=p.canonical_label,
+            normalized_pattern=p.normalized_pattern,
+            role=p.role,
+            role_label_tr=p.role_label_tr,
+            support=p.support,
+            left_accessor_variety=p.left_accessor_variety,
+            right_accessor_variety=p.right_accessor_variety,
+            left_contexts=list(p.left_contexts),
+            right_contexts=list(p.right_contexts),
+            sample_pois=list(p.sample_pois),
+            is_known_in_ontology=p.is_known_in_ontology,
+            is_common_dictionary_word=p.is_common_dictionary_word,
+            requires_expert_review=p.requires_expert_review,
+            suggested_concept_id=p.suggested_concept_id,
+            suggested_category_label=p.suggested_category_label,
+            possible_category_labels=list(p.possible_category_labels),
+            confidence=p.confidence,
+            rationale=p.rationale,
+            expert_review_note=p.expert_review_note,
+        )
+        for p in raw_props
+    ]
+    dto_paradigms = [
+        InducedConceptCategoryDTO(
+            concept_lemma=cp.concept_lemma,
+            canonical_concept_label=cp.canonical_concept_label,
+            support=cp.support,
+            paradigm_richness=cp.paradigm_richness,
+            observed_frames=list(cp.observed_frames),
+            observed_frame_labels_tr=list(cp.observed_frame_labels_tr),
+            has_agentive_specialization=cp.has_agentive_specialization,
+            agentive_surfaces=list(cp.agentive_surfaces),
+            focused_venue_heads=list(cp.focused_venue_heads),
+            compound_surfaces=list(cp.compound_surfaces),
+            coordinated_siblings=list(cp.coordinated_siblings),
+            distinct_instance_count=cp.distinct_instance_count,
+            instance_contexts=list(cp.instance_contexts),
+            sample_pois=list(cp.sample_pois),
+            taxonomy_action=cp.taxonomy_action,
+            taxonomy_action_label_tr=cp.taxonomy_action_label_tr,
+            proposed_concept_id=cp.proposed_concept_id,
+            proposed_category_label=cp.proposed_category_label,
+            suggested_parent_id=cp.suggested_parent_id,
+            suggested_parent_label=cp.suggested_parent_label,
+            alternative_parent_labels=list(cp.alternative_parent_labels),
+            existing_concept_id=cp.existing_concept_id,
+            existing_category_label=cp.existing_category_label,
+            suggested_keywords=list(cp.suggested_keywords),
+            suggested_agentive_stems=list(cp.suggested_agentive_stems),
+            confidence=cp.confidence,
+            knowledge_summary=cp.knowledge_summary,
+            granularity_rationale=cp.granularity_rationale,
+            parent_induction_evidence=list(cp.parent_induction_evidence),
+            expert_review_note=cp.expert_review_note,
+        )
+        for cp in raw_paradigms
+    ]
+    return CorpusDiscoveryResponse(
+        source=payload.source,
+        selected_partitions=selected_partitions,
+        sample_poi_names=cleaned[:40],
+        poi_count=len(cleaned),
+        elapsed_ms=round((perf_counter() - t0) * 1000.0, 2),
+        proposals=dto_props,
+        concept_paradigms=dto_paradigms,
     )

@@ -8,6 +8,12 @@ from dataclasses import dataclass
 from typing import Literal
 
 from poi_classifier.concept_extraction.phrase import TOKEN_PATTERN
+from poi_classifier.domain.concept_induction import (
+    ConceptFrameType,
+    InducedConceptCategoryProposal,
+    TaxonomyAction,
+    TurkishConceptInductionEngine,
+)
 from poi_classifier.domain.turkish_morphosyntax import (
     _HEAD_SEMANTIC_ROLES,
     _MODIFIER_SEMANTIC_ROLES,
@@ -16,6 +22,7 @@ from poi_classifier.domain.turkish_morphosyntax import (
     PhraseConstituent,
     PhraseTokenAnalysis,
     ScoredWordHypothesis,
+    _is_toponym_token,
     _strip_inflectional_for_bootstrap,
     build_default_morphosyntax_resolver,
     canonical_token_surface,
@@ -34,6 +41,44 @@ ConstructionType = Literal[
     "agentive_specialist",
     "single_head",
 ]
+
+PatternDiscoveryRole = Literal[
+    "venue_concept",
+    "domain_modifier_pattern",
+    "proper_entity_candidate",
+]
+
+PATTERN_ROLE_LABELS_TR: dict[PatternDiscoveryRole, str] = {
+    "venue_concept": "Mekân / Kavram Örüntüsü (Tamlanan)",
+    "domain_modifier_pattern": "Faaliyet / Alan Tamlayan Kalıbı",
+    "proper_entity_candidate": "Özel Ad / Marka Adayı (Sol Tamlayan)",
+}
+
+
+@dataclass(frozen=True)
+class DistributionalPatternProposal:
+    """One recurring CYK subtree pattern proposed for expert review."""
+
+    pattern_key: str
+    canonical_label: str
+    normalized_pattern: str
+    role: PatternDiscoveryRole
+    role_label_tr: str
+    support: int
+    left_accessor_variety: int
+    right_accessor_variety: int
+    left_contexts: tuple[str, ...]
+    right_contexts: tuple[str, ...]
+    sample_pois: tuple[str, ...]
+    is_known_in_ontology: bool
+    is_common_dictionary_word: bool
+    requires_expert_review: bool
+    suggested_concept_id: str | None
+    suggested_category_label: str | None
+    possible_category_labels: tuple[str, ...]
+    confidence: float
+    rationale: str
+    expert_review_note: str
 
 
 @dataclass(frozen=True)
@@ -156,6 +201,35 @@ class TurkishConceptDiscoveryEngine:
         else:
             self.resolver = build_default_morphosyntax_resolver(self.specs)
         self._known_phrases, self._known_agentives = _build_known_term_keys(self.specs)
+        self.induction_engine = TurkishConceptInductionEngine(
+            specs=self.specs,
+            resolver=self.resolver,
+        )
+
+    def discover_concept_paradigms(
+        self,
+        pois: Sequence[POI],
+        *,
+        min_support: int = 2,
+    ) -> list[InducedConceptCategoryProposal]:
+        """Unify morphological/syntactic frames into basic-level concepts and taxonomy proposals."""
+        return self.induction_engine.discover_concept_paradigms(
+            pois,
+            min_support=min_support,
+        )
+
+    @staticmethod
+    def proposal_to_seed_concept(
+        proposal: InducedConceptCategoryProposal,
+    ) -> SeedConceptDefinition:
+        """Convert an expert-approved induced concept proposal into a SeedConceptDefinition."""
+        return SeedConceptDefinition(
+            concept_id=proposal.proposed_concept_id,
+            label=proposal.proposed_category_label,
+            keywords=proposal.suggested_keywords,
+            agentive_stems=proposal.suggested_agentive_stems,
+            parent_id=proposal.suggested_parent_id,
+        )
 
     def _infer_concept_suggestion(
         self,
@@ -215,6 +289,8 @@ class TurkishConceptDiscoveryEngine:
             cid = "food.cafe.tea_gardens"
         elif head_lemma == "bahçe" and mod_last in {"botanik", "millet", "piknik"}:
             cid = "sports_outdoors.parks.parks"
+        elif head_lemma == "ocak" and mod_last in {"çay", "kahve"}:
+            cid = "food.cafe.tea_gardens"
         elif head_lemma in {"lokanta", "restoran", "sofra", "mutfak", "ocak"}:
             cid = "food.restaurants"
         elif head_lemma in {"fabrika", "imalathane", "atölye"}:
@@ -624,6 +700,425 @@ class TurkishConceptDiscoveryEngine:
             key=lambda p: (
                 -p.support,
                 0 if p.construction_type != "single_head" else 1,
+                p.canonical_label.casefold(),
+            )
+        )
+        return proposals
+
+    def _is_common_dictionary_token(self, token_norm: str) -> bool:
+        """Return True if a token is a common non-proper Turkish dictionary word."""
+        if not token_norm or token_norm.isdigit():
+            return False
+        entries = self.resolver.lexicon.get_entries(token_norm)
+        if entries:
+            return any(
+                e.head_role != "PROPER_OR_AMBIGUOUS"
+                and not (
+                    e.senses
+                    and all(s.sense_id.startswith("PROPER") for s in e.senses)
+                )
+                for e in entries
+            )
+        # Also check inflected common words (e.g. "boyutlu", "ticari", "dondurma")
+        hyps = self.resolver.wrapper.process_word_with_fallback(token_norm)
+        if hyps:
+            top = hyps[0]
+            return (
+                not top.segmentation.is_typo_corrected
+                and top.morphotactic_prob >= 0.45
+                and top.root_entry.head_role != "PROPER_OR_AMBIGUOUS"
+                and not (
+                    top.sense is not None and top.sense.sense_id.startswith("PROPER")
+                )
+            )
+        return False
+
+    def discover_distributional_patterns(
+        self,
+        pois: Sequence[POI],
+        *,
+        min_support: int = 2,
+        include_known: bool = True,
+    ) -> list[DistributionalPatternProposal]:
+        """Discover recurring venue concepts, activity/domain modifiers, and brand/proper candidates.
+
+        Combines formal Turkish CYK parse forests with Left/Right Accessor Variety
+        (branching diversity) and a Lexical Common-Word Guard so that:
+        - Right-anchored subtrees with diverse left tamlayans (e.g. "Çay Ocağı",
+          "5 Boyutlu Sinema", "Dondurma Tesisi") are proposed as ``venue_concept``.
+        - Multi-word common-dictionary left tamlayans followed by diverse heads
+          (e.g. "Soğuk Hava Dondurma" before "Tesisi" and "Hizmetleri") are
+          proposed as ``domain_modifier_pattern``.
+        - Left prefixes followed by genuinely different right continuations
+          (e.g. "Çaykur" or "Soğuk" before "Hava Dondurma Tesisi" and "Ticari
+          Hizmetler") are proposed as ``proper_entity_candidate``, with an
+          explicit common-word caution when the word is a standard Turkish
+          dictionary adjective/noun.
+        """
+
+        if min_support < 2:
+            raise ValueError("min_support must be at least 2 for distributional discovery.")
+
+        right_pois: dict[str, set[str]] = defaultdict(set)
+        right_left_accessors: dict[str, set[str]] = defaultdict(set)
+        right_left_displays: dict[str, Counter[str]] = defaultdict(Counter)
+        right_samples: dict[str, list[str]] = defaultdict(list)
+        right_concept_votes: dict[str, dict[str, set[str]]] = defaultdict(
+            lambda: defaultdict(set)
+        )
+        right_meta: dict[str, tuple[str, tuple[str, ...], str, ConstructionType]] = {}
+
+        left_pois: dict[str, set[str]] = defaultdict(set)
+        left_right_accessors: dict[str, set[str]] = defaultdict(set)
+        left_right_displays: dict[str, Counter[str]] = defaultdict(Counter)
+        left_samples: dict[str, list[str]] = defaultdict(list)
+        left_concept_votes: dict[str, dict[str, set[str]]] = defaultdict(
+            lambda: defaultdict(set)
+        )
+        left_label_map: dict[str, str] = {}
+
+        for poi in pois:
+            if not poi.name or not poi.name.strip():
+                continue
+            raw_name = poi.name.strip()
+            analysis = self.resolver.analyze_phrase(raw_name)
+            if not analysis.parse_branches or not analysis.tokens:
+                continue
+
+            tokens = analysis.tokens
+            seen_right_in_poi: set[str] = set()
+            seen_left_in_poi: set[str] = set()
+
+            for branch in analysis.parse_branches:
+                branch_cids = branch.candidate_concept_ids or (
+                    (branch.target_concept_id,)
+                    if branch.target_concept_id is not None
+                    else ()
+                )
+
+                # --- A. Right-anchored Tamlanan subtree (venue_concept candidates) ---
+                head_const = next(
+                    (
+                        c
+                        for c in reversed(branch.constituents)
+                        if c.constituent_role
+                        in {
+                            "COMPOUND_CONCEPT_HEAD",
+                            "CONCEPT_HEAD",
+                            "TRANSPARENT_CONTAINER_HEAD",
+                        }
+                    ),
+                    None,
+                )
+                if head_const is not None:
+                    r_start = head_const.start_token_index
+                    r_end = head_const.end_token_index
+                    r_tokens = tokens[r_start:r_end]
+                    head_tok = r_tokens[-1]
+                    head_sel = head_tok.selected_hypothesis
+                    has_agentive = bool(head_sel is not None and head_sel.has_agentive)
+                    if len(r_tokens) >= 2 or has_agentive:
+                        canon_parts = [
+                            _canonical_token_surface(t.raw_token, t.selected_hypothesis)[0]
+                            for t in r_tokens
+                        ]
+                        canon_label = _turkish_title_phrase(" ".join(canon_parts))
+                        norm_pat = normalize_label(canon_label)
+                        if norm_pat and len(norm_pat) >= 3:
+                            if r_start == 0:
+                                l_acc = "<START>"
+                                l_disp = "(Tek başına)"
+                            else:
+                                l_acc = normalize_label(tokens[r_start - 1].raw_token)
+                                l_disp = (
+                                    branch.tamlayan_text or tokens[r_start - 1].raw_token
+                                )
+                            right_left_accessors[norm_pat].add(l_acc)
+                            right_left_displays[norm_pat][l_disp] += 1
+                            for cid in branch_cids:
+                                if cid in self.specs_by_id:
+                                    right_concept_votes[norm_pat][cid].add(poi.id)
+                            if norm_pat not in right_meta:
+                                mod_lemmas = tuple(
+                                    t.selected_hypothesis.root_entry.lemma
+                                    if t.selected_hypothesis is not None
+                                    else t.normalized_token
+                                    for t in r_tokens[:-1]
+                                )
+                                head_lemma = (
+                                    head_sel.root_entry.lemma
+                                    if head_sel is not None
+                                    else head_tok.normalized_token
+                                )
+                                ctype: ConstructionType = (
+                                    "agentive_specialist"
+                                    if (has_agentive and not mod_lemmas)
+                                    else (
+                                        "possessive_compound"
+                                        if (head_sel is not None and head_sel.has_possessive_3sg)
+                                        else "bare_compound"
+                                    )
+                                )
+                                right_meta[norm_pat] = (
+                                    canon_label,
+                                    mod_lemmas,
+                                    head_lemma,
+                                    ctype,
+                                )
+                            if norm_pat not in seen_right_in_poi:
+                                seen_right_in_poi.add(norm_pat)
+                                right_pois[norm_pat].add(poi.id)
+                                if len(right_samples[norm_pat]) < 5:
+                                    right_samples[norm_pat].append(raw_name)
+
+                # --- B. Left-anchored Tamlayan subtree (modifier & proper-entity candidates) ---
+                if not branch.tamlayan_text:
+                    continue
+                if branch.branch_kind == "full_compound" and branch.constituents:
+                    full_c = branch.constituents[0]
+                    l_start = full_c.start_token_index
+                    l_end = full_c.end_token_index - 1
+                else:
+                    left_c = next(
+                        (
+                            c
+                            for c in branch.constituents
+                            if c.constituent_role
+                            in {
+                                "PROPER_ENTITY",
+                                "LOCATION_QUALIFIER",
+                                "SUPPRESSED_POSSESSOR_MODIFIER",
+                                "TITLED_PERSON",
+                                "PROPER_ACRONYM",
+                            }
+                        ),
+                        None,
+                    )
+                    if left_c is None:
+                        continue
+                    l_start = left_c.start_token_index
+                    l_end = left_c.end_token_index
+
+                if l_end <= l_start or l_end >= len(tokens):
+                    continue
+                l_tokens = tokens[l_start:l_end]
+                l_canon_parts = [
+                    _canonical_token_surface(t.raw_token, t.selected_hypothesis)[0]
+                    for t in l_tokens
+                ]
+                l_canon_label = _turkish_title_phrase(" ".join(l_canon_parts))
+                l_norm = normalize_label(l_canon_label)
+                if not l_norm or len(l_norm) < 2 or l_norm.isdigit():
+                    continue
+                if all(
+                    _is_toponym_token(t.normalized_token, t.selected_hypothesis)
+                    for t in l_tokens
+                ):
+                    continue
+
+                r_acc = normalize_label(tokens[l_end].raw_token)
+                r_disp = branch.tamlanan_text or tokens[l_end].raw_token
+                left_right_accessors[l_norm].add(r_acc)
+                left_right_displays[l_norm][r_disp] += 1
+                left_label_map.setdefault(l_norm, l_canon_label)
+                for cid in branch_cids:
+                    if cid in self.specs_by_id:
+                        left_concept_votes[l_norm][cid].add(poi.id)
+                if l_norm not in seen_left_in_poi:
+                    seen_left_in_poi.add(l_norm)
+                    left_pois[l_norm].add(poi.id)
+                    if len(left_samples[l_norm]) < 5:
+                        left_samples[l_norm].append(raw_name)
+
+        proposals: list[DistributionalPatternProposal] = []
+
+        # 1. Materialize right-anchored venue_concept proposals (filtered by Left Accessor Variety >= 2)
+        for norm_pat, poi_ids in right_pois.items():
+            l_variety = len(right_left_accessors[norm_pat])
+            if len(poi_ids) < min_support or l_variety < 2:
+                continue
+            canon_label, mod_lemmas, head_lemma, ctype = right_meta[norm_pat]
+            canon_stripped = tuple(
+                _strip_inflectional_for_bootstrap(tok)
+                for tok in TOKEN_PATTERN.findall(canon_label)
+            )
+            is_known = (
+                (head_lemma in self._known_agentives)
+                if ctype == "agentive_specialist"
+                else (
+                    (*mod_lemmas, head_lemma) in self._known_phrases
+                    or canon_stripped in self._known_phrases
+                )
+            )
+            if not include_known and is_known:
+                continue
+
+            votes = sorted(
+                right_concept_votes[norm_pat].items(),
+                key=lambda kv: (-len(kv[1]), kv[0]),
+            )
+            top_cid = votes[0][0] if votes else None
+            sug_cid, sug_label, base_conf = self._infer_concept_suggestion(
+                mod_lemmas=mod_lemmas,
+                head_lemma=head_lemma,
+                construction_type=ctype,
+                observed_concept_id=top_cid,
+            )
+            possible_labels: list[str] = []
+            for cid_k, _ in votes:
+                lbl = self.specs_by_id[cid_k].label
+                if lbl not in possible_labels:
+                    possible_labels.append(lbl)
+            if sug_label is not None and sug_label not in possible_labels:
+                possible_labels.insert(0, sug_label)
+
+            l_ctxs = tuple(
+                k
+                for k, _ in sorted(
+                    right_left_displays[norm_pat].items(),
+                    key=lambda kv: (-kv[1], kv[0].casefold()),
+                )[:6]
+            )
+            conf = round(min(0.96, base_conf + 0.03 * min(3, l_variety - 1)), 3)
+            proposals.append(
+                DistributionalPatternProposal(
+                    pattern_key=f"venue_concept:{norm_pat}",
+                    canonical_label=canon_label,
+                    normalized_pattern=norm_pat,
+                    role="venue_concept",
+                    role_label_tr=PATTERN_ROLE_LABELS_TR["venue_concept"],
+                    support=len(poi_ids),
+                    left_accessor_variety=l_variety,
+                    right_accessor_variety=0,
+                    left_contexts=l_ctxs,
+                    right_contexts=(),
+                    sample_pois=tuple(right_samples[norm_pat]),
+                    is_known_in_ontology=is_known,
+                    is_common_dictionary_word=all(
+                        self._is_common_dictionary_token(w) for w in norm_pat.split()
+                    ),
+                    requires_expert_review=not is_known,
+                    suggested_concept_id=sug_cid,
+                    suggested_category_label=sug_label,
+                    possible_category_labels=tuple(possible_labels),
+                    confidence=conf,
+                    rationale=(
+                        f"{len(poi_ids)} farklı POI'de {l_variety} ayrı sol bağlamın "
+                        f"({', '.join(l_ctxs[:4])}) sağında ortak tamlanan öbeği olarak keşfedildi."
+                    ),
+                    expert_review_note=(
+                        "Ontolojide kayıtlı bilinen mekân kavramı."
+                        if is_known
+                        else "Yeni keşfedilen mekân/kavram örüntüsü; uzman onayıyla kavram sözlüğüne eklenebilir."
+                    ),
+                )
+            )
+
+        # 2. Materialize left-anchored domain_modifier_pattern & proper_entity_candidate proposals
+        #    (filtered strictly by Right Accessor Variety >= 2!)
+        for l_norm, poi_ids in left_pois.items():
+            r_variety = len(left_right_accessors[l_norm])
+            if len(poi_ids) < min_support or r_variety < 2:
+                continue
+            # Do not duplicate an already discovered venue_concept with the exact same text
+            if l_norm in right_pois and len(right_left_accessors[l_norm]) >= 2:
+                continue
+
+            canon_label = left_label_map[l_norm]
+            words = l_norm.split()
+            all_common = all(self._is_common_dictionary_token(w) for w in words)
+            r_ctxs = tuple(
+                k
+                for k, _ in sorted(
+                    left_right_displays[l_norm].items(),
+                    key=lambda kv: (-kv[1], kv[0].casefold()),
+                )[:6]
+            )
+            votes = sorted(
+                left_concept_votes[l_norm].items(),
+                key=lambda kv: (-len(kv[1]), kv[0]),
+            )
+            possible_labels = []
+            for cid_k, _ in votes:
+                lbl = self.specs_by_id[cid_k].label
+                if lbl not in possible_labels:
+                    possible_labels.append(lbl)
+            sug_cid = votes[0][0] if votes else None
+            sug_label = self.specs_by_id[sug_cid].label if sug_cid else None
+
+            if len(words) >= 2 and all_common:
+                role: PatternDiscoveryRole = "domain_modifier_pattern"
+                conf = round(min(0.90, 0.74 + 0.05 * min(3, r_variety - 1)), 3)
+                rationale = (
+                    f"Sözlükte geçen {len(words)} ortak sözcükten oluşan '{canon_label}' "
+                    f"öbeği, {len(poi_ids)} POI'de {r_variety} farklı sağ başın "
+                    f"({', '.join(r_ctxs[:4])}) solunda tutarlı alan/faaliyet kalıbı olarak geçti."
+                )
+                review_note = (
+                    "Yeni faaliyet/alan tamlayan kalıbı adayı; uzman onayıyla tamlama "
+                    "tamlayan sözlüğüne eklenebilir."
+                )
+            else:
+                role = "proper_entity_candidate"
+                if all_common:
+                    # Lexical Common-Word Guard: never blindly promote common adjectives/nouns like "Soğuk"
+                    conf = round(min(0.56, 0.36 + 0.06 * min(3, r_variety)), 3)
+                    rationale = (
+                        f"'{canon_label}' {len(poi_ids)} POI'de {r_variety} farklı sağ devamın "
+                        f"({', '.join(r_ctxs[:4])}) solunda tekrarladı."
+                    )
+                    review_note = (
+                        "DİKKAT (Sözlük Kelimesi Freni): Türkçede yaygın sözlük kelimesi "
+                        "olduğu için körlemesine özel ad kabul edilmedi; veri setine özgü "
+                        "bir marka/özel ad olup olmadığı uzman onayına sunuldu."
+                    )
+                else:
+                    conf = round(min(0.94, 0.78 + 0.05 * min(3, r_variety)), 3)
+                    rationale = (
+                        f"Sözlük dışı '{canon_label}' ifadesi {len(poi_ids)} POI'de "
+                        f"{r_variety} farklı sağ tamlananın ({', '.join(r_ctxs[:4])}) "
+                        f"solunda özel ad/marka konumunda tekrarladı."
+                    )
+                    review_note = (
+                        "Yüksek güvenli özel ad / marka adayı; onaylanırsa kurum/marka "
+                        "listesine eklenerek sol-tamlayan ayrışımını güçlendirir."
+                    )
+
+            proposals.append(
+                DistributionalPatternProposal(
+                    pattern_key=f"{role}:{l_norm}",
+                    canonical_label=canon_label,
+                    normalized_pattern=l_norm,
+                    role=role,
+                    role_label_tr=PATTERN_ROLE_LABELS_TR[role],
+                    support=len(poi_ids),
+                    left_accessor_variety=0,
+                    right_accessor_variety=r_variety,
+                    left_contexts=(),
+                    right_contexts=r_ctxs,
+                    sample_pois=tuple(left_samples[l_norm]),
+                    is_known_in_ontology=False,
+                    is_common_dictionary_word=all_common,
+                    requires_expert_review=True,
+                    suggested_concept_id=sug_cid if role == "domain_modifier_pattern" else None,
+                    suggested_category_label=sug_label if role == "domain_modifier_pattern" else None,
+                    possible_category_labels=tuple(possible_labels),
+                    confidence=conf,
+                    rationale=rationale,
+                    expert_review_note=review_note,
+                )
+            )
+
+        role_priority: dict[PatternDiscoveryRole, int] = {
+            "venue_concept": 0,
+            "domain_modifier_pattern": 1,
+            "proper_entity_candidate": 2,
+        }
+        proposals.sort(
+            key=lambda p: (
+                role_priority[p.role],
+                -p.support,
+                -p.confidence,
                 p.canonical_label.casefold(),
             )
         )

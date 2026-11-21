@@ -1,0 +1,1259 @@
+"""Morphosyntactic Paradigm Aggregation & Taxonomy Category Induction for Turkish POIs.
+
+Unifies scattered morphological and syntactic realizations of the same underlying
+domain concept across a POI corpus — e.g.:
+  - Agentive possessive head: ``Antik Yalıkatı Dönercisi`` (``döner + -ci + -si``)
+  - Agentive prefix title:    ``Dönerci Ahmet`` (``döner + -ci`` + Person)
+  - Agentive bare head:       ``Meşhur Dönerci`` (Entity + ``döner + -ci``)
+  - Venue-head compound:      ``Çarşı Döner Restoran`` (``döner`` + ``restoran``)
+  - Shared-head coordination: ``Gündoğdu Döner ve İskender Salonu`` (``[döner ve iskender]`` + ``salon``)
+  - Bare reinforcing head:    ``Gündoğdu Döner`` (only when backed by productive frames)
+
+Instead of emitting over-specific instance names (``Dönerci Ahmet``, ``Antik Yalıkatı Dönercisi``)
+or over-broad container/venue heads (``Restoran``, ``Salonu``, ``Evi``), the engine selects
+the basic-level canonical concept (``Döner``, ``Kumpir``, ``Söğüş``, ``Seramik``, ``Perde``, ...)
+and synthesizes a ready-for-expert-review taxonomy proposal (e.g. ``Restoranlar > Kumpirciler``,
+``Kebap ve Et Restoranları > Söğüşçüler``, ``Mağazalar > Perdeciler``) using:
+  1. Multi-frame morphosyntactic paradigm richness,
+  2. Proper-entity instance diversity (proving category generality),
+  3. Ontology-derived head-to-parent and agentive-to-parent distributions,
+  4. Coordinated sibling parent transfer (``X ve Y + Head``),
+  5. Pure Turkish morphophonological category-name generation (``-CI + -lAr`` or ``X + Head + -lAr + -(s)I``).
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from poi_classifier.concept_extraction.phrase import TOKEN_PATTERN
+from poi_classifier.domain.turkish_morphosyntax import (
+    _MODIFIER_SEMANTIC_ROLES,
+    CompoundNPAndContextResolver,
+    PhraseAnalysisResult,
+    PhraseTokenAnalysis,
+    ScoredWordHypothesis,
+    _ascii_fold,
+    _is_toponym_token,
+    _strip_inflectional_for_bootstrap,
+)
+from poi_classifier.domain.turkiye_ontology import OntologyConceptSpec
+from poi_classifier.models import POI
+from poi_classifier.text import normalize_label
+
+ConceptFrameType = Literal[
+    "AGENTIVE_POSSESSIVE_HEAD",
+    "AGENTIVE_PREFIX_TITLE",
+    "AGENTIVE_BARE_HEAD",
+    "COMPOUND_MODIFIER_HEAD",
+    "COORDINATED_MODIFIER_HEAD",
+    "BARE_SPECIALTY_HEAD",
+]
+
+FRAME_LABELS_TR: dict[ConceptFrameType, str] = {
+    "AGENTIVE_POSSESSIVE_HEAD": "Uzmanlık + İyelik Başı (X + -CI + -(s)I)",
+    "AGENTIVE_PREFIX_TITLE": "Uzmanlık Ön-Ünvanı (X + -CI + Kişi/Ad)",
+    "AGENTIVE_BARE_HEAD": "Yalın Uzmanlık Başı (Özel Ad + X + -CI)",
+    "COMPOUND_MODIFIER_HEAD": "Odaklı Mekân Tamlaması (X + Mekân Başı)",
+    "COORDINATED_MODIFIER_HEAD": "Eşgüdümlü Tamlama (X ve Y + Mekân Başı)",
+    "BARE_SPECIALTY_HEAD": "Yalın Kavram Başı (Özel Ad + X)",
+}
+
+TaxonomyAction = Literal[
+    "create_new_subcategory",
+    "reinforce_existing_category",
+    "review_domain_concept",
+]
+
+TAXONOMY_ACTION_LABELS_TR: dict[TaxonomyAction, str] = {
+    "create_new_subcategory": "Yeni Alt Kategori Oluştur",
+    "reinforce_existing_category": "Mevcut Kategoriyi Zenginleştir",
+    "review_domain_concept": "Alan Kavramı Olarak İncele",
+}
+
+_BACK_VOWELS = frozenset("aıou")
+_FRONT_VOWELS = frozenset("eiöü")
+_ALL_VOWELS = _BACK_VOWELS | _FRONT_VOWELS
+_VOICELESS_CONSONANTS = frozenset("fstkçşhp")
+
+# Generic evaluative/positional adjectives & non-domain modifiers that should never
+# become standalone POI subcategories on their own.
+_NON_CONCEPT_GENERIC_MODIFIERS: frozenset[str] = frozenset(
+    {
+        "meşhur",
+        "tarihi",
+        "antik",
+        "yeni",
+        "eski",
+        "büyük",
+        "küçük",
+        "özel",
+        "genel",
+        "merkez",
+        "merkezi",
+        "ana",
+        "ilk",
+        "son",
+        "modern",
+        "klasik",
+        "lüks",
+        "has",
+        "öz",
+        "gerçek",
+        "doğal",
+        "taze",
+        "sıcak",
+        "soğuk",
+        "lezzet",
+        "lezzetli",
+        "ucuz",
+        "ekonomik",
+        "aile",
+        "halk",
+        "şehir",
+        "çarşı",
+        "sahil",
+        "cadde",
+        "köşe",
+        "meydan",
+        "mahalle",
+        "köy",
+        "ilçe",
+        "il",
+        "belediye",
+        "devlet",
+        "milli",
+        "ulusal",
+        "yerel",
+        "bölge",
+        "bölgesel",
+        "kardeş",
+        "kardeşler",
+        "usta",
+        "efendi",
+        "hanım",
+        "bey",
+        "baba",
+        "anne",
+        "dede",
+        "dayı",
+        "amca",
+        "abla",
+        "abi",
+        "oğlu",
+        "oğulları",
+        "ticari",
+        "ticaret",
+        "sanayi",
+        "hizmet",
+        "işletme",
+        "grup",
+        "şube",
+        "numara",
+    }
+)
+
+# Venue/container head lemmas whose presence on the right edge signals a POI venue
+# even when not explicitly marked CONCRETE_HEAD in the seed ontology.
+_PRODUCTIVE_VENUE_HEAD_FALLBACKS: dict[str, str] = {
+    "restoran": "food.restaurants",
+    "lokanta": "food.restaurants",
+    "sofra": "food.restaurants",
+    "mutfak": "food.restaurants",
+    "kafe": "food.cafe",
+    "kahvehane": "food.cafe",
+    "kıraathane": "food.cafe",
+    "pastane": "food.bakery_dessert",
+    "fırın": "food.bakery_dessert",
+    "atölye": "services.business",
+    "fabrika": "services.business",
+    "imalathane": "services.business",
+    "tesis": "services.business",
+    "mağaza": "retail.stores",
+    "dükkan": "retail.stores",
+    "dükkân": "retail.stores",
+    "market": "retail.grocery",
+    "pazar": "retail.grocery",
+    "servis": "services.automotive",
+    "tamirhane": "services.automotive",
+    "stüdyo": "sports_outdoors.facilities",
+    "saha": "sports_outdoors.facilities",
+    "kort": "sports_outdoors.facilities",
+    "klinik": "health.clinics",
+    "poliklinik": "health.clinics",
+    "hastane": "health.hospitals",
+    "galeri": "culture.arts",
+    "müze": "culture.heritage",
+    "okul": "education.schools",
+    "kurs": "education.courses",
+    "otel": "lodging.hotels",
+    "pansiyon": "lodging.pensions",
+}
+
+# Broad container heads that signal a venue frame ("X Evi", "X Salonu", "X Merkezi")
+# while remaining domain-ambiguous on their own (lower parent-vote weight than specific heads).
+_AMBIGUOUS_CONTAINER_HEADS: frozenset[str] = frozenset(
+    {
+        "ev",
+        "salon",
+        "yer",
+        "merkez",
+        "dünya",
+        "bahçe",
+        "ocak",
+        "saray",
+        "konak",
+        "köşk",
+        "han",
+        "galeri",
+    }
+)
+
+_AGENTIVE_SURFACE_ENDINGS = ("ci", "cı", "cu", "cü", "çi", "çı", "çu", "çü")
+
+
+def _turkish_capitalize(word: str) -> str:
+    if not word:
+        return word
+    first = "İ" if word[0] == "i" else ("I" if word[0] == "ı" else word[0].upper())
+    return first + word[1:]
+
+
+def _turkish_title(phrase: str) -> str:
+    return " ".join(_turkish_capitalize(w) for w in phrase.split() if w)
+
+
+def _last_vowel(word: str) -> str:
+    for ch in reversed(word):
+        if ch in _ALL_VOWELS:
+            return ch
+    return "e"
+
+
+def _inflect_turkish_agentive_singular(lemma: str) -> str:
+    """Generate regular Turkish agentive noun ``lemma + -CI`` (e.g. döner->dönerci, söğüş->söğüşçü)."""
+    norm = normalize_label(lemma)
+    if not norm:
+        return lemma
+    if any(norm.endswith(end) for end in _AGENTIVE_SURFACE_ENDINGS) and len(norm) >= 5:
+        return norm
+    lv = _last_vowel(norm)
+    vowel_map = {
+        "a": "ı",
+        "ı": "ı",
+        "e": "i",
+        "i": "i",
+        "o": "u",
+        "u": "u",
+        "ö": "ü",
+        "ü": "ü",
+    }
+    init_c = "ç" if norm[-1] in _VOICELESS_CONSONANTS else "c"
+    return f"{norm}{init_c}{vowel_map.get(lv, 'i')}"
+
+
+def _inflect_turkish_agentive_plural(lemma: str) -> str:
+    """Generate plural specialist category label ``lemma + -CI + -lAr`` (e.g. Dönerciler, Söğüşçüler)."""
+    sing = _inflect_turkish_agentive_singular(lemma)
+    lv = _last_vowel(sing)
+    plural = "lar" if lv in _BACK_VOWELS else "ler"
+    return _turkish_capitalize(f"{sing}{plural}")
+
+
+def _inflect_turkish_head_plural_possessive(head_lemma: str) -> str:
+    """Generate ``head + -lAr + -(s)I`` (e.g. restoran->Restoranları, atölye->Atölyeleri)."""
+    norm = normalize_label(head_lemma)
+    if not norm:
+        return head_lemma
+    lv = _last_vowel(norm)
+    if lv in _BACK_VOWELS:
+        return _turkish_capitalize(f"{norm}ları")
+    return _turkish_capitalize(f"{norm}leri")
+
+
+def _slugify_concept_id_segment(lemma: str) -> str:
+    folded = _ascii_fold(normalize_label(lemma))
+    cleaned = "".join(ch if ch.isalnum() else "_" for ch in folded).strip("_")
+    return cleaned or "concept"
+
+
+@dataclass(frozen=True)
+class ConceptFrameOccurrence:
+    """One morphosyntactic realization of a concept lemma inside a single POI."""
+
+    poi_id: str
+    poi_name: str
+    concept_lemma: str
+    frame_type: ConceptFrameType
+    surface_form: str
+    venue_head_lemma: str | None = None
+    coordinated_sibling: str | None = None
+    instance_context: str | None = None
+
+
+@dataclass(frozen=True)
+class InducedConceptCategoryProposal:
+    """Unified semantic concept & taxonomy-category proposal induced from a POI corpus."""
+
+    concept_lemma: str
+    canonical_concept_label: str
+    support: int
+    paradigm_richness: int
+    observed_frames: tuple[ConceptFrameType, ...]
+    observed_frame_labels_tr: tuple[str, ...]
+    has_agentive_specialization: bool
+    agentive_surfaces: tuple[str, ...]
+    focused_venue_heads: tuple[str, ...]
+    compound_surfaces: tuple[str, ...]
+    coordinated_siblings: tuple[str, ...]
+    distinct_instance_count: int
+    instance_contexts: tuple[str, ...]
+    sample_pois: tuple[str, ...]
+    taxonomy_action: TaxonomyAction
+    taxonomy_action_label_tr: str
+    proposed_concept_id: str
+    proposed_category_label: str
+    suggested_parent_id: str | None
+    suggested_parent_label: str | None
+    alternative_parent_labels: tuple[str, ...]
+    existing_concept_id: str | None
+    existing_category_label: str | None
+    suggested_keywords: tuple[str, ...]
+    suggested_agentive_stems: tuple[str, ...]
+    confidence: float
+    knowledge_summary: str
+    granularity_rationale: str
+    parent_induction_evidence: tuple[str, ...]
+    expert_review_note: str
+
+
+class TurkishConceptInductionEngine:
+    """Mine unified basic-level Turkish concepts across morphosyntactic frames and induce categories."""
+
+    def __init__(
+        self,
+        *,
+        specs: Sequence[OntologyConceptSpec],
+        resolver: CompoundNPAndContextResolver,
+    ) -> None:
+        self.specs = tuple(specs)
+        self.specs_by_id: dict[str, OntologyConceptSpec] = {s.id: s for s in self.specs}
+        self.resolver = resolver
+        self._build_ontology_priors()
+
+    def _level2_parent(self, cid: str) -> str:
+        parts = cid.split(".")
+        if len(parts) >= 2 and ".".join(parts[:2]) in self.specs_by_id:
+            return ".".join(parts[:2])
+        return cid
+
+    def _build_ontology_priors(self) -> None:
+        """Derive head->parent, agentive->parent, and lemma->spec indices directly from specs."""
+        self._head_parent_counts: dict[str, Counter[str]] = defaultdict(Counter)
+        self._agentive_parent_counts: Counter[str] = Counter()
+        self._lemma_to_specs: dict[str, list[OntologyConceptSpec]] = defaultdict(list)
+        self._attr_lemma_to_specs: dict[str, list[OntologyConceptSpec]] = defaultdict(list)
+        self._agentive_stem_to_specs: dict[str, list[OntologyConceptSpec]] = defaultdict(list)
+
+        for spec in self.specs:
+            p2 = self._level2_parent(spec.id)
+            for stem in spec.agentive_stems:
+                norm_s = normalize_label(stem)
+                if norm_s:
+                    self._agentive_stem_to_specs[norm_s].append(spec)
+                    self._agentive_parent_counts[p2] += 1
+            for attr_kw in spec.attribute_keywords:
+                toks = TOKEN_PATTERN.findall(attr_kw)
+                if len(toks) == 1:
+                    norm_a = normalize_label(toks[0])
+                    if norm_a:
+                        self._attr_lemma_to_specs[norm_a].append(spec)
+            for kw in spec.keywords:
+                toks = TOKEN_PATTERN.findall(kw)
+                if not toks:
+                    continue
+                if len(toks) == 1:
+                    single = _strip_inflectional_for_bootstrap(toks[0])
+                    if single:
+                        self._lemma_to_specs[single].append(spec)
+                    norm_kw = normalize_label(toks[0])
+                    if norm_kw and norm_kw != single:
+                        self._lemma_to_specs[norm_kw].append(spec)
+                else:
+                    head_h = _strip_inflectional_for_bootstrap(toks[-1])
+                    if head_h:
+                        self._head_parent_counts[head_h][p2] += 1
+
+        # Also incorporate lexicon senses for single-word venue heads (e.g. "atölye", "stüdyo")
+        for head_h, fallback_parent in _PRODUCTIVE_VENUE_HEAD_FALLBACKS.items():
+            if not self._head_parent_counts[head_h] and fallback_parent in self.specs_by_id:
+                self._head_parent_counts[head_h][fallback_parent] += 1
+
+    # ------------------------------------------------------------------
+    # Step 1: Morphosyntactic Frame Extraction per POI
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _extract_agentive_hypothesis(
+        token: PhraseTokenAnalysis,
+    ) -> ScoredWordHypothesis | None:
+        """Return an agentive hypothesis even when a lexicalized ``-CI`` entry ranked #1."""
+        sel = token.selected_hypothesis
+        if sel is not None and sel.has_agentive and sel.morphotactic_prob >= 0.60:
+            return sel
+        # Handle lexicalized entries like "künefeci" / "tatlıcı" whose 2nd hypothesis is "künefe + -ci"
+        if sel is not None and any(
+            sel.root_entry.lemma.endswith(end) for end in _AGENTIVE_SURFACE_ENDINGS
+        ):
+            for h in token.hypotheses:
+                if (
+                    h.has_agentive
+                    and h.morphotactic_prob >= 0.75
+                    and len(h.root_entry.lemma) >= 3
+                    and h.root_entry.pos in {"NOUN", "ADJ"}
+                    and not h.segmentation.is_typo_corrected
+                ):
+                    return h
+        return None
+
+    def _is_venue_head_token(self, token: PhraseTokenAnalysis) -> tuple[bool, str | None]:
+        """Return (is_venue_head, head_lemma) for a right-edge clause head token."""
+        sel = token.selected_hypothesis
+        # Prefer an explicit venue-head hypothesis among high-probability morphosyntactic
+        # candidates (e.g. "Servisi" -> "servis + -i" over tree homograph "servi + -si").
+        for h in token.hypotheses:
+            if h.morphotactic_prob < 0.70 or h.combined_word_prob < 0.10:
+                continue
+            if h.effective_head_role in {"ADDRESS_HEAD", "LEGAL_SHELL"}:
+                continue
+            h_lem = h.root_entry.lemma
+            if _is_toponym_token(token.normalized_token, h):
+                continue
+            if (
+                h.effective_head_role in {"CONCRETE_HEAD", "CONTAINER_HEAD"}
+                or h_lem in _PRODUCTIVE_VENUE_HEAD_FALLBACKS
+                or h_lem in _AMBIGUOUS_CONTAINER_HEADS
+            ):
+                return True, h_lem
+
+        if sel is not None:
+            if sel.effective_head_role in {"ADDRESS_HEAD", "LEGAL_SHELL"}:
+                return False, None
+            lemma = sel.root_entry.lemma
+            if _is_toponym_token(token.normalized_token, sel):
+                return False, None
+            if sel.has_possessive_3sg and sel.root_entry.pos == "NOUN":
+                if (
+                    lemma in self._head_parent_counts
+                    or (
+                        sel.sense is not None
+                        and sel.sense.concept_id is not None
+                        and not sel.sense.sense_id.startswith("PROPER")
+                    )
+                ):
+                    return True, lemma
+        norm = token.normalized_token
+        if norm in _PRODUCTIVE_VENUE_HEAD_FALLBACKS:
+            return True, norm
+        return False, None
+
+    def _is_valid_concept_candidate_token(
+        self,
+        token: PhraseTokenAnalysis,
+        *,
+        allow_oov_modifier: bool = True,
+    ) -> tuple[bool, str]:
+        """Filter out toponyms, titles, numerals, pure evaluative adjectives, and container heads."""
+        norm = token.normalized_token
+        if not norm or len(norm) < 3 or norm.isdigit() or norm == "ve":
+            return False, ""
+        sel = token.selected_hypothesis
+        if token.phrase_role in {"HONORIFIC_TITLE", "LOCATION_QUALIFIER", "PEELED_LEGAL_SHELL", "ADDRESS_HEAD"}:
+            return False, ""
+        if _is_toponym_token(norm, sel):
+            return False, ""
+
+        if sel is not None:
+            lemma = sel.root_entry.lemma
+            if len(lemma) < 3:
+                return False, ""
+            if lemma in _NON_CONCEPT_GENERIC_MODIFIERS or norm in _NON_CONCEPT_GENERIC_MODIFIERS:
+                return False, ""
+            if sel.effective_head_role in {"CONTAINER_HEAD", "ADDRESS_HEAD", "LEGAL_SHELL"}:
+                return False, ""
+            if lemma in _AMBIGUOUS_CONTAINER_HEADS or lemma in _PRODUCTIVE_VENUE_HEAD_FALLBACKS:
+                # Venue heads define parent categories, not specialized modifiers
+                return False, ""
+            # Reject pure adjectives that do NOT have a noun entry in the lexicon
+            if sel.effective_pos == "ADJ":
+                entries = self.resolver.lexicon.get_entries(lemma)
+                if not any(e.pos == "NOUN" for e in entries):
+                    return False, ""
+            if sel.sense is not None and sel.sense.sense_id.startswith("PROPER"):
+                return False, ""
+            return True, lemma
+
+        if not allow_oov_modifier:
+            return False, ""
+        if norm in _NON_CONCEPT_GENERIC_MODIFIERS:
+            return False, ""
+        return True, norm
+
+    @staticmethod
+    def _format_instance_span(tokens: Sequence[PhraseTokenAnalysis], start: int, end: int) -> str | None:
+        if end <= start:
+            return None
+        parts = [
+            tokens[k].raw_token
+            for k in range(start, end)
+            if tokens[k].normalized_token not in {"ve", "&"}
+            and tokens[k].phrase_role != "PEELED_LEGAL_SHELL"
+        ]
+        return " ".join(parts) if parts else None
+
+    def _extract_poi_frames(
+        self,
+        poi: POI,
+        analysis: PhraseAnalysisResult,
+    ) -> list[ConceptFrameOccurrence]:
+        """Extract all morphosyntactic concept frames present in a single analyzed POI."""
+        tokens = analysis.tokens
+        if not tokens:
+            return []
+
+        raw_name = poi.name.strip()
+        clauses = analysis.clause_boundaries or ((0, len(tokens)),)
+        occurrences: list[ConceptFrameOccurrence] = []
+
+        # Helper to find effective non-legal end index inside a clause
+        def _clause_eff_end(cs: int, ce: int) -> int:
+            idx = ce - 1
+            while idx >= cs and tokens[idx].phrase_role == "PEELED_LEGAL_SHELL":
+                idx -= 1
+            return idx
+
+        # --- Pass 1: Per-clause Agentive (-CI) & Compound Modifier (X + VenueHead) frames ---
+        clause_heads: dict[int, tuple[int, str | None]] = {}
+        for c_idx, (cs, ce) in enumerate(clauses):
+            eff_end = _clause_eff_end(cs, ce)
+            if eff_end < cs:
+                clause_heads[c_idx] = (eff_end, None)
+                continue
+
+            # 1A. Scan for agentive (-CI) tokens anywhere in the clause
+            found_agentive_at: set[int] = set()
+            for pos in range(cs, eff_end + 1):
+                tok = tokens[pos]
+                ag_hyp = self._extract_agentive_hypothesis(tok)
+                if ag_hyp is None:
+                    continue
+                lemma = ag_hyp.root_entry.lemma
+                if (
+                    len(lemma) < 3
+                    or lemma in _NON_CONCEPT_GENERIC_MODIFIERS
+                    or _is_toponym_token(lemma, None)
+                    or lemma in _AMBIGUOUS_CONTAINER_HEADS
+                    or lemma in _PRODUCTIVE_VENUE_HEAD_FALLBACKS
+                ):
+                    continue
+                found_agentive_at.add(pos)
+
+                if ag_hyp.has_possessive_3sg:
+                    frame: ConceptFrameType = "AGENTIVE_POSSESSIVE_HEAD"
+                    inst = self._format_instance_span(tokens, cs, pos)
+                elif pos < eff_end:
+                    frame = "AGENTIVE_PREFIX_TITLE"
+                    inst = self._format_instance_span(tokens, pos + 1, eff_end + 1) or self._format_instance_span(tokens, cs, pos)
+                else:
+                    frame = "AGENTIVE_BARE_HEAD"
+                    inst = self._format_instance_span(tokens, cs, pos)
+
+                occurrences.append(
+                    ConceptFrameOccurrence(
+                        poi_id=poi.id,
+                        poi_name=raw_name,
+                        concept_lemma=lemma,
+                        frame_type=frame,
+                        surface_form=tok.raw_token,
+                        venue_head_lemma=None,
+                        coordinated_sibling=None,
+                        instance_context=inst or "<STANDALONE>",
+                    )
+                )
+
+            # 1B. Check right-edge venue head for Compound Modifier (X + VenueHead)
+            # Walk left past trailing location/proper branch tags (e.g. "Çarşı Döner Restoran Ankara")
+            head_pos = eff_end
+            is_vhead, head_lemma = self._is_venue_head_token(tokens[head_pos])
+            if not is_vhead:
+                for back in range(eff_end - 1, cs - 1, -1):
+                    if back in found_agentive_at:
+                        break
+                    ok_h, h_lem = self._is_venue_head_token(tokens[back])
+                    if ok_h:
+                        head_pos = back
+                        is_vhead = True
+                        head_lemma = h_lem
+                        break
+
+            clause_heads[c_idx] = (head_pos, head_lemma if is_vhead else None)
+
+            if is_vhead and head_lemma is not None and head_pos > cs:
+                mod_pos = head_pos - 1
+                if mod_pos not in found_agentive_at:
+                    ok_mod, mod_lemma = self._is_valid_concept_candidate_token(
+                        tokens[mod_pos],
+                        allow_oov_modifier=True,
+                    )
+                    if ok_mod and mod_lemma != head_lemma:
+                        # Avoid treating a clause-initial 2-word proper name + concrete head
+                        # (e.g. "Radisson Hotel") as a domain concept when the modifier is OOV
+                        # and there is NO left proper-name prefix before it: still record it
+                        # so distributional support + paradigm checks decide cleanly!
+                        inst = self._format_instance_span(tokens, cs, mod_pos)
+                        trailing_inst = self._format_instance_span(tokens, head_pos + 1, eff_end + 1)
+                        full_inst = inst or trailing_inst or "<STANDALONE>"
+                        occurrences.append(
+                            ConceptFrameOccurrence(
+                                poi_id=poi.id,
+                                poi_name=raw_name,
+                                concept_lemma=mod_lemma,
+                                frame_type="COMPOUND_MODIFIER_HEAD",
+                                surface_form=f"{tokens[mod_pos].raw_token} {tokens[head_pos].raw_token}",
+                                venue_head_lemma=head_lemma,
+                                coordinated_sibling=None,
+                                instance_context=full_inst,
+                            )
+                        )
+            elif not is_vhead and eff_end not in found_agentive_at and eff_end > cs:
+                # 1C. Potential Bare Specialty Head ("Gündoğdu Döner", "Tarihi Kumpir")
+                # Kept as low-weight reinforcing frame only if concept also has productive frames.
+                ok_bare, bare_lemma = self._is_valid_concept_candidate_token(
+                    tokens[eff_end],
+                    allow_oov_modifier=False,
+                )
+                if ok_bare:
+                    inst = self._format_instance_span(tokens, cs, eff_end)
+                    occurrences.append(
+                        ConceptFrameOccurrence(
+                            poi_id=poi.id,
+                            poi_name=raw_name,
+                            concept_lemma=bare_lemma,
+                            frame_type="BARE_SPECIALTY_HEAD",
+                            surface_form=tokens[eff_end].raw_token,
+                            venue_head_lemma=None,
+                            coordinated_sibling=None,
+                            instance_context=inst or "<STANDALONE>",
+                        )
+                    )
+
+        # --- Pass 2: Shared-Head Coordination ("Gündoğdu Döner ve İskender Salonu", "Otoyol Lastik ve Jant Servisi") ---
+        if len(clauses) >= 2:
+            for c_idx in range(len(clauses) - 1):
+                c0_start, c0_end = clauses[c_idx]
+                c1_start, _c1_end = clauses[c_idx + 1]
+                _c0_head_pos, c0_head_lemma = clause_heads.get(c_idx, (c0_end - 1, None))
+                c1_head_pos, c1_head_lemma = clause_heads.get(c_idx + 1, (c1_start, None))
+
+                if c1_head_lemma is None or c1_head_pos <= c1_start:
+                    continue
+
+                left_mod_pos = _clause_eff_end(c0_start, c0_end)
+                right_mod_pos = c1_head_pos - 1
+                if left_mod_pos < c0_start or right_mod_pos < c1_start:
+                    continue
+
+                # Shared-head coordination holds when:
+                # (a) left clause has NO venue head of its own ("Gündoğdu Döner ve İskender Salonu"), OR
+                # (b) right head carries 3sg possessive '-(s)I' ("Otoyol Lastik ve Jant Servisi") while
+                #     left clause's final token is a bare non-possessive, non-container modifier!
+                c1_head_sel = tokens[c1_head_pos].selected_hypothesis
+                c0_last_sel = tokens[left_mod_pos].selected_hypothesis
+                c1_has_poss3 = bool(c1_head_sel is not None and c1_head_sel.has_possessive_3sg)
+                c0_is_bare_modifier = (
+                    c0_last_sel is None
+                    or (
+                        not c0_last_sel.has_possessive_3sg
+                        and not c0_last_sel.has_agentive
+                        and c0_last_sel.root_entry.lemma not in _PRODUCTIVE_VENUE_HEAD_FALLBACKS
+                        and c0_last_sel.root_entry.lemma not in _AMBIGUOUS_CONTAINER_HEADS
+                    )
+                )
+                if c0_head_lemma is not None and not (c1_has_poss3 and c0_is_bare_modifier):
+                    continue
+
+                ok_l, l_lemma = self._is_valid_concept_candidate_token(
+                    tokens[left_mod_pos], allow_oov_modifier=True
+                )
+                ok_r, r_lemma = self._is_valid_concept_candidate_token(
+                    tokens[right_mod_pos], allow_oov_modifier=True
+                )
+                if not (ok_l and ok_r) or l_lemma == r_lemma:
+                    continue
+                if l_lemma == c1_head_lemma or r_lemma == c1_head_lemma:
+                    continue
+
+                shared_inst = (
+                    self._format_instance_span(tokens, c0_start, left_mod_pos)
+                    or "<STANDALONE>"
+                )
+                coord_surface = (
+                    f"{tokens[left_mod_pos].raw_token} ve "
+                    f"{tokens[right_mod_pos].raw_token} {tokens[c1_head_pos].raw_token}"
+                )
+
+                occurrences.append(
+                    ConceptFrameOccurrence(
+                        poi_id=poi.id,
+                        poi_name=raw_name,
+                        concept_lemma=l_lemma,
+                        frame_type="COORDINATED_MODIFIER_HEAD",
+                        surface_form=coord_surface,
+                        venue_head_lemma=c1_head_lemma,
+                        coordinated_sibling=r_lemma,
+                        instance_context=shared_inst,
+                    )
+                )
+                occurrences.append(
+                    ConceptFrameOccurrence(
+                        poi_id=poi.id,
+                        poi_name=raw_name,
+                        concept_lemma=r_lemma,
+                        frame_type="COORDINATED_MODIFIER_HEAD",
+                        surface_form=coord_surface,
+                        venue_head_lemma=c1_head_lemma,
+                        coordinated_sibling=l_lemma,
+                        instance_context=shared_inst,
+                    )
+                )
+
+        return occurrences
+
+    # ------------------------------------------------------------------
+    # Step 2: Parent Taxonomy Induction (4 Independent Evidence Channels)
+    # ------------------------------------------------------------------
+
+    def _find_direct_existing_spec(
+        self,
+        lemma: str,
+        *,
+        include_attributes: bool = False,
+    ) -> tuple[OntologyConceptSpec | None, bool]:
+        """Return ``(spec, is_dedicated_leaf)`` for ``lemma`` in the ontology."""
+        norm = normalize_label(lemma)
+        agentive_sing = _inflect_turkish_agentive_singular(norm)
+
+        def _is_dedicated(spec: OntologyConceptSpec) -> bool:
+            if norm in {normalize_label(s) for s in spec.agentive_stems}:
+                return True
+            lbl_norm = normalize_label(spec.label)
+            return norm in lbl_norm or agentive_sing in lbl_norm
+
+        agentive_specs = self._agentive_stem_to_specs.get(norm, [])
+        if agentive_specs:
+            best = max(agentive_specs, key=lambda s: (s.id.count("."), -len(s.id)))
+            return best, True
+        direct_specs = self._lemma_to_specs.get(norm, [])
+        if direct_specs:
+            best = max(
+                direct_specs,
+                key=lambda s: (1 if _is_dedicated(s) else 0, s.id.count("."), -len(s.id)),
+            )
+            return best, _is_dedicated(best)
+        if include_attributes:
+            attr_specs = self._attr_lemma_to_specs.get(norm, [])
+            if attr_specs:
+                best = max(attr_specs, key=lambda s: (s.id.count("."), -len(s.id)))
+                return best, False
+        return None, False
+
+    def _infer_parent_and_action(
+        self,
+        *,
+        lemma: str,
+        has_agentive: bool,
+        venue_heads: Counter[str],
+        siblings: Counter[str],
+    ) -> tuple[
+        TaxonomyAction,
+        str | None,  # existing_cid
+        str | None,  # existing_label
+        str | None,  # suggested_parent_id
+        str | None,  # suggested_parent_label
+        tuple[str, ...],  # alternative_parent_labels
+        tuple[str, ...],  # parent_evidence
+        float,  # parent_confidence_factor
+    ]:
+        parent_scores: dict[str, float] = defaultdict(float)
+        evidence: list[str] = []
+
+        # Channel 1: Direct ontology membership check for the concept itself
+        existing_spec, is_dedicated_leaf = self._find_direct_existing_spec(lemma)
+        existing_cid: str | None = None
+        existing_label: str | None = None
+        if existing_spec is not None and is_dedicated_leaf:
+            existing_cid = existing_spec.id
+            existing_label = existing_spec.label
+            if existing_spec.parent_id and existing_spec.parent_id in self.specs_by_id:
+                p_spec = self.specs_by_id[existing_spec.parent_id]
+                parent_scores[p_spec.id] += 1.40
+                evidence.append(
+                    f"Ontoloji eşleşmesi: '{lemma}' mevcut '{existing_spec.label}' alt kategorisinin kökü "
+                    f"(üst kategori: {p_spec.label})"
+                )
+        elif existing_spec is not None:
+            # Broader parent category already lists this word among its keywords (e.g. "perde" under "Mobilya ve Halı")
+            parent_scores[existing_spec.id] += 1.15
+            evidence.append(
+                f"Geniş kategori kapsama kanıtı: '{lemma}' şu an daha genel '{existing_spec.label}' "
+                f"kategorisinde geçiyor; ayrı alt kategori olarak özelleştirilebilir"
+            )
+
+        # Channel 2: Coordinated Sibling Transfer (X ve Y + Head -> Y's parent votes for X!)
+        for sib_lemma, sib_count in siblings.most_common(4):
+            sib_spec, sib_is_dedicated = self._find_direct_existing_spec(
+                sib_lemma, include_attributes=True
+            )
+            if sib_spec is None:
+                # Fallback to lexicon sense of sibling
+                for entry in self.resolver.lexicon.get_entries(sib_lemma):
+                    for sense in entry.senses:
+                        if (
+                            sense.concept_id
+                            and sense.concept_id in self.specs_by_id
+                            and not sense.sense_id.startswith("PROPER")
+                        ):
+                            sib_spec = self.specs_by_id[sense.concept_id]
+                            sib_is_dedicated = False
+                            break
+                    if sib_spec is not None:
+                        break
+            if sib_spec is None:
+                continue
+            if sib_is_dedicated and sib_spec.parent_id and sib_spec.parent_id in self.specs_by_id:
+                target_parent_id = sib_spec.parent_id
+            elif sib_spec.id.count(".") >= 2:
+                target_parent_id = sib_spec.id
+            else:
+                target_parent_id = self._level2_parent(sib_spec.id)
+            if target_parent_id in self.specs_by_id:
+                weight = 0.95 + 0.15 * min(2, sib_count - 1)
+                parent_scores[target_parent_id] += weight
+                evidence.append(
+                    f"Eşgüdümlü kardeş aktarımı: '{_turkish_capitalize(sib_lemma)}' ile birlikte kullanıldı "
+                    f"→ üst dal '{self.specs_by_id[target_parent_id].label}' (+{weight:.2f})"
+                )
+
+        # Channel 3: Observed Venue-Head Type Induction (derived empirically from self.specs!)
+        for head_lemma, h_count in venue_heads.most_common(6):
+            is_ambig = head_lemma in _AMBIGUOUS_CONTAINER_HEADS
+            dist = self._head_parent_counts.get(head_lemma)
+            if dist:
+                total_h = sum(dist.values())
+                base_w = 0.45 if is_ambig else 1.10
+                for p_id, cnt in dist.most_common(3):
+                    if p_id not in self.specs_by_id:
+                        continue
+                    share = cnt / total_h
+                    w = base_w * share * (1.0 + 0.12 * min(3, h_count - 1))
+                    parent_scores[p_id] += w
+                top_p = dist.most_common(1)[0][0]
+                if top_p in self.specs_by_id:
+                    head_kind = "saydam/genel baş" if is_ambig else "belirleyici mekân başı"
+                    evidence.append(
+                        f"Mekân başı çıkarımı ({head_kind}): '{_turkish_capitalize(head_lemma)}' ×{h_count} "
+                        f"→ '{self.specs_by_id[top_p].label}'"
+                    )
+            else:
+                # Try lexicon sense for the head lemma
+                for entry in self.resolver.lexicon.get_entries(head_lemma):
+                    for sense in entry.senses:
+                        if sense.concept_id and sense.concept_id in self.specs_by_id:
+                            p2 = self._level2_parent(sense.concept_id)
+                            w = 0.40 if is_ambig else 0.90
+                            parent_scores[p2] += w
+                            evidence.append(
+                                f"Sözlük başı çıkarımı: '{_turkish_capitalize(head_lemma)}' "
+                                f"→ '{self.specs_by_id[p2].label}'"
+                            )
+                            break
+
+        # Channel 4: Agentive -CI Prior + Modifier Semantic Role (tie-breaker for ambiguous heads)
+        if has_agentive and self._agentive_parent_counts:
+            total_ag = sum(self._agentive_parent_counts.values())
+            for p_id, cnt in self._agentive_parent_counts.most_common(4):
+                if p_id in self.specs_by_id:
+                    # Gentle prior (max ~0.35) so specific heads (mağaza, servis, atölye) always win!
+                    parent_scores[p_id] += 0.35 * (cnt / total_ag)
+            evidence.append(
+                "Uzmanlık eki (-CI) dağılımı: Türkçede '-ci/-cı' eki bağımsız uzmanlaşmış mekân/esnaf "
+                "alt kategorisi üretir"
+            )
+
+        mod_role_hint = _MODIFIER_SEMANTIC_ROLES.get(lemma, "")
+        if mod_role_hint:
+            if any(k in mod_role_hint for k in ("yiyecek", "yemek", "mutfak", "ürün")):
+                if "food.restaurants" in self.specs_by_id:
+                    parent_scores["food.restaurants"] += 0.50
+            elif any(k in mod_role_hint for k in ("tatlı", "pasta")):
+                if "food.bakery_dessert" in self.specs_by_id:
+                    parent_scores["food.bakery_dessert"] += 0.55
+            elif any(k in mod_role_hint for k in ("içecek", "çay", "kahve")):
+                if "food.cafe" in self.specs_by_id:
+                    parent_scores["food.cafe"] += 0.50
+
+        # Ancestor reinforcement: if a specific level-3 parent (e.g. food.restaurants.kebab)
+        # AND its level-2 parent (food.restaurants) both received votes, add a share of level-2
+        # support to level-3 so specific sibling-backed placement beats overly generic level-2.
+        for cid in list(parent_scores):
+            if cid.count(".") >= 2:
+                anc = self._level2_parent(cid)
+                if anc != cid and anc in parent_scores:
+                    parent_scores[cid] += 0.45 * parent_scores[anc]
+
+        ordered_parents = sorted(
+            parent_scores.items(),
+            key=lambda kv: (-kv[1], -kv[0].count("."), kv[0]),
+        )
+
+        sug_parent_id: str | None = ordered_parents[0][0] if ordered_parents else None
+        sug_parent_label: str | None = (
+            self.specs_by_id[sug_parent_id].label
+            if sug_parent_id and sug_parent_id in self.specs_by_id
+            else None
+        )
+        alt_labels: list[str] = []
+        for p_id, score in ordered_parents[1:4]:
+            if p_id in self.specs_by_id and score >= 0.25:
+                lbl = self.specs_by_id[p_id].label
+                if lbl != sug_parent_label and lbl not in alt_labels:
+                    alt_labels.append(lbl)
+
+        if existing_spec is not None and is_dedicated_leaf and existing_spec.id.count(".") >= 2:
+            action: TaxonomyAction = "reinforce_existing_category"
+        elif sug_parent_id is not None:
+            action = "create_new_subcategory"
+        else:
+            action = "review_domain_concept"
+
+        top_score = ordered_parents[0][1] if ordered_parents else 0.0
+        parent_conf = min(1.0, top_score / 1.5)
+        return (
+            action,
+            existing_cid,
+            existing_label,
+            sug_parent_id,
+            sug_parent_label,
+            tuple(alt_labels),
+            tuple(evidence),
+            parent_conf,
+        )
+
+    # ------------------------------------------------------------------
+    # Step 3: Corpus-Level Paradigm Aggregation & Granularity Selection
+    # ------------------------------------------------------------------
+
+    def discover_concept_paradigms(
+        self,
+        pois: Sequence[POI],
+        *,
+        min_support: int = 2,
+    ) -> list[InducedConceptCategoryProposal]:
+        """Aggregate morphosyntactic frames across POIs and induce optimal-granularity concepts."""
+        if min_support < 2:
+            raise ValueError("min_support must be at least 2 for concept induction.")
+
+        occ_by_lemma: dict[str, list[ConceptFrameOccurrence]] = defaultdict(list)
+        head_role_pois: dict[str, set[str]] = defaultdict(set)
+
+        for poi in pois:
+            if not poi.name or not poi.name.strip():
+                continue
+            analysis = self.resolver.analyze_phrase(poi.name.strip())
+            if not analysis.tokens:
+                continue
+            for occ in self._extract_poi_frames(poi, analysis):
+                occ_by_lemma[occ.concept_lemma].append(occ)
+                if occ.venue_head_lemma:
+                    head_role_pois[occ.venue_head_lemma].add(poi.id)
+
+        proposals: list[InducedConceptCategoryProposal] = []
+        productive_frame_set: frozenset[ConceptFrameType] = frozenset(
+            {
+                "AGENTIVE_POSSESSIVE_HEAD",
+                "AGENTIVE_PREFIX_TITLE",
+                "AGENTIVE_BARE_HEAD",
+                "COMPOUND_MODIFIER_HEAD",
+                "COORDINATED_MODIFIER_HEAD",
+            }
+        )
+
+        for lemma, occs in occ_by_lemma.items():
+            # Gate 1: Must have at least 1 genuinely productive morphosyntactic frame
+            # (never promote a concept from bare 2-word proper names alone)
+            productive_occs = [o for o in occs if o.frame_type in productive_frame_set]
+            if not productive_occs:
+                continue
+
+            # Gate 2: Reject superordinate venue heads that act predominantly as right-hand
+            # heads of OTHER concepts in this corpus (unless taking -CI specialization)
+            has_agentive = any(
+                o.frame_type in {"AGENTIVE_POSSESSIVE_HEAD", "AGENTIVE_PREFIX_TITLE", "AGENTIVE_BARE_HEAD"}
+                for o in productive_occs
+            )
+            if len(head_role_pois.get(lemma, ())) >= 2 and not has_agentive:
+                continue
+
+            all_poi_ids = {o.poi_id for o in occs}
+            if len(all_poi_ids) < min_support:
+                continue
+
+            # Collect distinct evidence facets
+            frame_types: list[ConceptFrameType] = []
+            agentive_surfaces: Counter[str] = Counter()
+            venue_heads: Counter[str] = Counter()
+            compound_surfaces: Counter[str] = Counter()
+            siblings: Counter[str] = Counter()
+            instances: Counter[str] = Counter()
+            sample_pois: list[str] = []
+            seen_sample_ids: set[str] = set()
+            seen_sample_frames: set[ConceptFrameType] = set()
+
+            # Prefer selecting samples covering distinct morphosyntactic frames first
+            for occ in occs:
+                if occ.frame_type not in frame_types:
+                    frame_types.append(occ.frame_type)
+                if occ.frame_type in {
+                    "AGENTIVE_POSSESSIVE_HEAD",
+                    "AGENTIVE_PREFIX_TITLE",
+                    "AGENTIVE_BARE_HEAD",
+                }:
+                    agentive_surfaces[occ.surface_form] += 1
+                elif occ.frame_type in {"COMPOUND_MODIFIER_HEAD", "COORDINATED_MODIFIER_HEAD"}:
+                    compound_surfaces[occ.surface_form] += 1
+                if occ.venue_head_lemma:
+                    venue_heads[occ.venue_head_lemma] += 1
+                if occ.coordinated_sibling:
+                    siblings[occ.coordinated_sibling] += 1
+                if occ.instance_context and occ.instance_context != "<STANDALONE>":
+                    instances[occ.instance_context] += 1
+
+                if (
+                    occ.poi_id not in seen_sample_ids
+                    and occ.frame_type not in seen_sample_frames
+                    and len(sample_pois) < 6
+                ):
+                    seen_sample_ids.add(occ.poi_id)
+                    seen_sample_frames.add(occ.frame_type)
+                    sample_pois.append(occ.poi_name)
+
+            # Fill remaining sample slots up to 6
+            for occ in occs:
+                if occ.poi_id not in seen_sample_ids and len(sample_pois) < 6:
+                    seen_sample_ids.add(occ.poi_id)
+                    sample_pois.append(occ.poi_name)
+
+            # Compute Paradigm Richness (3 orthogonal linguistic axes):
+            #   Axis 1: Derivational agentive specialization (-CI)
+            #   Axis 2: Syntactic venue-head modification (X + VenueHead)
+            #   Axis 3: Coordinated sibling usage (X ve Y + VenueHead)
+            has_compound_head = any(
+                o.frame_type == "COMPOUND_MODIFIER_HEAD" for o in occs
+            )
+            has_coord_head = any(
+                o.frame_type == "COORDINATED_MODIFIER_HEAD" for o in occs
+            )
+            paradigm_richness = (
+                int(has_agentive)
+                + int(has_compound_head or (has_coord_head and bool(venue_heads)))
+                + int(has_coord_head)
+            )
+            distinct_instances = len(instances)
+
+            # Gate 3 (Granularity Quality Filter):
+            # Avoid promoting a single brand name before a concrete head ("Radisson Hotel", "Radisson Plaza")
+            # when it has NO -CI agentive evidence, NO lexicon noun entry, and NO distinct left instances!
+            is_known_dict_word = bool(self.resolver.lexicon.get_entries(lemma))
+            if (
+                not has_agentive
+                and not has_coord_head
+                and distinct_instances < 2
+                and not is_known_dict_word
+            ):
+                continue
+            # Also require either paradigm_richness >= 2, OR distinct_instances >= 2, OR len(venue_heads) >= 2
+            if paradigm_richness < 2 and distinct_instances < 2 and len(venue_heads) < 2:
+                continue
+
+            (
+                action,
+                existing_cid,
+                existing_label,
+                sug_parent_id,
+                sug_parent_label,
+                alt_parent_labels,
+                parent_evidence,
+                parent_conf,
+            ) = self._infer_parent_and_action(
+                lemma=lemma,
+                has_agentive=has_agentive,
+                venue_heads=venue_heads,
+                siblings=siblings,
+            )
+
+            # Synthesize canonical Turkish subcategory label & ID
+            canon_concept = _turkish_capitalize(lemma)
+            dominant_head = venue_heads.most_common(1)[0][0] if venue_heads else None
+            if has_agentive:
+                proposed_cat_label = _inflect_turkish_agentive_plural(lemma)
+                proposed_slug = _slugify_concept_id_segment(
+                    _inflect_turkish_agentive_singular(lemma)
+                )
+            elif dominant_head is not None:
+                proposed_cat_label = (
+                    f"{canon_concept} {_inflect_turkish_head_plural_possessive(dominant_head)}"
+                )
+                proposed_slug = (
+                    f"{_slugify_concept_id_segment(lemma)}_"
+                    f"{_slugify_concept_id_segment(dominant_head)}"
+                )
+            else:
+                proposed_cat_label = f"{canon_concept} Mekanları"
+                proposed_slug = _slugify_concept_id_segment(lemma)
+
+            if existing_cid is not None and action == "reinforce_existing_category":
+                proposed_cid = existing_cid
+            elif sug_parent_id is not None:
+                proposed_cid = f"{sug_parent_id}.{proposed_slug}"
+            else:
+                proposed_cid = f"discovered.{proposed_slug}"
+
+            # Build ready-to-use ontology keywords & agentive stems
+            kw_candidates: list[str] = []
+            if has_agentive:
+                kw_candidates.append(_inflect_turkish_agentive_singular(lemma))
+            for h_lem, _ in venue_heads.most_common(3):
+                kw_candidates.append(f"{lemma} {h_lem}")
+            kw_candidates.append(lemma)
+            suggested_keywords = tuple(dict.fromkeys(kw_candidates))
+            suggested_agentive_stems = (lemma,) if has_agentive else ()
+
+            # Confidence calibration combining support, paradigm richness, instance diversity & parent evidence
+            raw_conf = (
+                0.48
+                + 0.12 * min(3, paradigm_richness)
+                + 0.05 * min(3, max(0, len(all_poi_ids) - 1))
+                + 0.04 * min(3, distinct_instances)
+                + 0.08 * parent_conf
+            )
+            confidence = round(min(0.97, raw_conf), 3)
+
+            # Compose rich, human-readable Turkish Knowledge Summary & Granularity Rationale
+            summary_parts: list[str] = [
+                f"'{canon_concept}' kavramı {len(all_poi_ids)} farklı POI'de "
+                f"{len(frame_types)} ayrı dilbilgisel kalıpta tespit edildi."
+            ]
+            if agentive_surfaces:
+                ag_list = ", ".join(k for k, _ in agentive_surfaces.most_common(3))
+                summary_parts.append(f"Uzmanlık eki (-CI) kanıtı: {ag_list}.")
+            if venue_heads:
+                vh_list = ", ".join(_turkish_capitalize(k) for k, _ in venue_heads.most_common(4))
+                summary_parts.append(f"Odaklı mekân başları: {vh_list}.")
+            if siblings:
+                sib_list = ", ".join(_turkish_capitalize(k) for k, _ in siblings.most_common(3))
+                summary_parts.append(f"Eşgüdümlü kardeş kavram(lar): {sib_list}.")
+
+            inst_preview = ", ".join(k for k, _ in instances.most_common(3))
+            head_preview = ", ".join(_turkish_capitalize(k) for k, _ in venue_heads.most_common(2))
+            granularity_parts: list[str] = []
+            if inst_preview:
+                granularity_parts.append(
+                    f"İşletme-özel adlar ({inst_preview}) aşırı spesifik olduğu için genellendi"
+                )
+            if head_preview:
+                granularity_parts.append(
+                    f"üst mekân başları ({head_preview}) aşırı genel olduğu için üst kategori belirleyicisi olarak ayrıldı"
+                )
+            granularity_parts.append(
+                f"temel düzeyde (basic-level) '{canon_concept}' kavramı seçildi."
+            )
+            raw_gran = "; ".join(granularity_parts)
+            granularity_rationale = (
+                _turkish_capitalize(raw_gran[0]) + raw_gran[1:] if raw_gran else ""
+            )
+
+            if action == "reinforce_existing_category" and existing_label and sug_parent_label:
+                review_note = (
+                    f"Ontolojideki '{sug_parent_label} > {existing_label}' kategorisi veriyle "
+                    f"doğrulandı; yeni gözlenen yüzey kalıpları ({', '.join(suggested_keywords[:4])}) "
+                    f"anahtar kelime listesini zenginleştirmek için öneriliyor."
+                )
+            elif action == "create_new_subcategory" and sug_parent_label:
+                if alt_parent_labels and not siblings and all(
+                    h in _AMBIGUOUS_CONTAINER_HEADS for h in venue_heads
+                ):
+                    review_note = (
+                        f"YENİ KATEGORİ ÖNERİSİ: '{sug_parent_label}' altına '{proposed_cat_label}' "
+                        f"alt kategorisi eklenmesi önerilir (alternatif üst dallar: "
+                        f"{', '.join(alt_parent_labels[:2])}; uzman onayı gerektirir)."
+                    )
+                else:
+                    review_note = (
+                        f"YENİ KATEGORİ ÖNERİSİ: '{sug_parent_label}' altına '{proposed_cat_label}' "
+                        f"alt kategorisi eklenmesi önerilir (uzman onayıyla tek tıkla ontolojiye aktarılabilir)."
+                    )
+            else:
+                review_note = (
+                    f"Yeni alan kavramı '{canon_concept}'; üst kategori ataması uzman incelemesine sunuldu."
+                )
+
+            proposals.append(
+                InducedConceptCategoryProposal(
+                    concept_lemma=lemma,
+                    canonical_concept_label=canon_concept,
+                    support=len(all_poi_ids),
+                    paradigm_richness=paradigm_richness,
+                    observed_frames=tuple(frame_types),
+                    observed_frame_labels_tr=tuple(FRAME_LABELS_TR[f] for f in frame_types),
+                    has_agentive_specialization=has_agentive,
+                    agentive_surfaces=tuple(k for k, _ in agentive_surfaces.most_common(5)),
+                    focused_venue_heads=tuple(
+                        _turkish_capitalize(k) for k, _ in venue_heads.most_common(5)
+                    ),
+                    compound_surfaces=tuple(k for k, _ in compound_surfaces.most_common(5)),
+                    coordinated_siblings=tuple(
+                        _turkish_capitalize(k) for k, _ in siblings.most_common(5)
+                    ),
+                    distinct_instance_count=distinct_instances,
+                    instance_contexts=tuple(k for k, _ in instances.most_common(6)),
+                    sample_pois=tuple(sample_pois),
+                    taxonomy_action=action,
+                    taxonomy_action_label_tr=TAXONOMY_ACTION_LABELS_TR[action],
+                    proposed_concept_id=proposed_cid,
+                    proposed_category_label=proposed_cat_label,
+                    suggested_parent_id=sug_parent_id,
+                    suggested_parent_label=sug_parent_label,
+                    alternative_parent_labels=alt_parent_labels,
+                    existing_concept_id=existing_cid,
+                    existing_category_label=existing_label,
+                    suggested_keywords=suggested_keywords,
+                    suggested_agentive_stems=suggested_agentive_stems,
+                    confidence=confidence,
+                    knowledge_summary=" ".join(summary_parts),
+                    granularity_rationale=granularity_rationale,
+                    parent_induction_evidence=parent_evidence,
+                    expert_review_note=review_note,
+                )
+            )
+
+        proposals.sort(
+            key=lambda p: (
+                -p.paradigm_richness,
+                -p.support,
+                -p.confidence,
+                p.canonical_concept_label.casefold(),
+            )
+        )
+        return proposals

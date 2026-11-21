@@ -202,3 +202,92 @@ def test_akkoy_park_cay_bahcesi_api_returns_complete_cyk_trees_with_akkoy_park_t
         "Akköy Park",
         "Çay Bahçesi",
     ]
+
+
+def test_corpus_discover_endpoint_returns_concepts_modifiers_and_guarded_entities() -> None:
+    resp = client.post(
+        "/api/analyzer/discover",
+        json={
+            "pois": [
+                "Soğuk Hava Dondurma Tesisi",
+                "Soğuk Hava Dondurma Hizmetleri",
+                "Soğuk Ticari Hizmetler",
+                "Güzelyalı Çay Ocağı",
+                "Esnaf Çay Ocağı",
+                "Forum 5 Boyutlu Sinema",
+                "Optimum 5 Boyutlu Sinema",
+                "Çaykur Çiftlik Fabrikası",
+                "Çaykur Çay Fabrikası",
+            ],
+            "min_support": 2,
+            "include_known": True,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["poi_count"] == 9
+    by_key = {p["pattern_key"]: p for p in data["proposals"]}
+    assert "venue_concept:çay ocağı" in by_key
+    assert "venue_concept:5 boyutlu sinema" in by_key
+    assert "domain_modifier_pattern:soğuk hava dondurma" in by_key
+    assert "proper_entity_candidate:çaykur" in by_key
+    assert "proper_entity_candidate:soğuk" in by_key
+    assert by_key["proper_entity_candidate:soğuk"]["is_common_dictionary_word"] is True
+    assert by_key["proper_entity_candidate:çaykur"]["is_common_dictionary_word"] is False
+
+
+def test_corpus_discover_endpoint_returns_induced_concept_paradigms_and_subcategories() -> None:
+    resp = client.post(
+        "/api/analyzer/discover",
+        json={
+            "pois": [
+                "Antik Yalıkatı Dönercisi",
+                "Çarşı Döner Restoran",
+                "Gündoğdu Döner ve İskender Salonu",
+                "Dönerci Ahmet",
+                "Karadeniz Kumpircisi",
+                "Sahil Kumpir Evi",
+                "Kumpirci Mehmet Usta",
+                "İzmir Söğüşçüsü",
+                "Kemeraltı Söğüş Salonu",
+                "Söğüş ve Kokoreç Evi",
+            ],
+            "min_support": 2,
+            "include_known": True,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    by_lemma = {c["concept_lemma"]: c for c in data["concept_paradigms"]}
+    assert "döner" in by_lemma
+    assert "kumpir" in by_lemma
+    assert "söğüş" in by_lemma
+    assert by_lemma["kumpir"]["taxonomy_action"] == "create_new_subcategory"
+    assert by_lemma["kumpir"]["proposed_category_label"] == "Kumpirciler"
+    assert by_lemma["kumpir"]["suggested_parent_id"] == "food.restaurants"
+    assert by_lemma["söğüş"]["proposed_category_label"] == "Söğüşçüler"
+    assert by_lemma["söğüş"]["suggested_parent_id"] == "food.restaurants.kebab"
+    assert "Kokoreç" in by_lemma["söğüş"]["coordinated_siblings"]
+
+
+def test_corpus_discover_endpoint_supports_anythingpoi_turkey_source() -> None:
+    resp = client.post(
+        "/api/analyzer/discover",
+        json={
+            "source": "anythingpoi",
+            "partitions": ["Food_and_Beverage"],
+            "per_partition": 80,
+            "max_pois": 80,
+            "seed": 42,
+            "min_support": 2,
+            "include_known": True,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["source"] == "anythingpoi"
+    assert data["poi_count"] >= 20
+    assert len(data["sample_poi_names"]) > 0
+    assert isinstance(data["proposals"], list)
+    assert isinstance(data["concept_paradigms"], list)
+    assert (len(data["proposals"]) + len(data["concept_paradigms"])) >= 1

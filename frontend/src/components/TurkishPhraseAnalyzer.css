@@ -990,6 +990,499 @@
   color: #295243;
 }
 
+.ana-mode-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ana-mode-tab {
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 1px solid #cdd8cb;
+  background: #ffffff;
+  color: #27483f;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.ana-mode-tab:hover {
+  background: #eff5ee;
+}
+
+.ana-mode-tab--active {
+  background: #173b35;
+  border-color: #173b35;
+  color: #ffffff;
+}
+
+.ana-corpus-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #cbd7c9;
+  background: #ffffff;
+  color: #173b35;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.ana-inline-control,
+.ana-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #36564b;
+}
+
+.ana-inline-control select {
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid #cbd7c9;
+  background: #ffffff;
+  color: #173b35;
+  font-size: 12.5px;
+}
+
+.ana-review-summary {
+  margin-left: auto;
+  font-size: 12.5px;
+  color: #285143;
+}
+
+.ana-disc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ana-disc-card {
+  padding: 13px 15px;
+  border-radius: 10px;
+  border: 1px solid #d7e0d4;
+  background: #fbfcf9;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ana-disc-card--caution {
+  border-left: 4px solid #c78b2a;
+  background: #fdfaf1;
+}
+
+.ana-disc-card--approved {
+  border-color: #2a7b54;
+  background: #f1faf3;
+}
+
+.ana-disc-card--rejected {
+  opacity: 0.68;
+  border-color: #d6b6ad;
+  background: #faf5f4;
+}
+
+.ana-disc-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ana-disc-label {
+  font-size: 15.5px;
+  color: #173b35;
+}
+
+.ana-disc-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.ana-disc-badge--venue {
+  background: #d8efdc;
+  color: #165136;
+}
+
+.ana-disc-badge--modifier {
+  background: #dcecf7;
+  color: #1e4d6c;
+}
+
+.ana-disc-badge--entity {
+  background: #f6edd4;
+  color: #785415;
+}
+
+.ana-tag-novel {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #173b35;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.ana-tag-muted {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #e8efe7;
+  color: #51665b;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.ana-tag-warn {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f4dec4;
+  color: #844517;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.ana-disc-contexts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ana-disc-note {
+  margin: 0;
+  font-size: 12px;
+  color: #4f6359;
+}
+
+.ana-disc-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid #e7ede5;
+}
+
+.ana-sample-link {
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 1px solid #cfdacc;
+  background: #ffffff;
+  color: #1d5743;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ana-sample-link:hover {
+  background: #e8f3ea;
+}
+
+.ana-review-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ana-review-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid #cbd7c9;
+  background: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ana-review-btn--approve {
+  color: #195e3d;
+}
+
+.ana-review-btn--approve.is-selected {
+  background: #1f6f4a;
+  border-color: #1f6f4a;
+  color: #ffffff;
+}
+
+.ana-review-btn--reject {
+  color: #8d3025;
+}
+
+.ana-review-btn--reject.is-selected {
+  background: #9f392c;
+  border-color: #9f392c;
+  color: #ffffff;
+}
+
+.ana-concept-card--new {
+  border-left: 4px solid #1d5d8c;
+  background: #f5f9fd;
+}
+
+.ana-disc-badge--newcat {
+  background: #dbeeff;
+  color: #144d78;
+}
+
+.ana-concept-path {
+  font-size: 12.5px;
+  color: #26483e;
+  background: #edf4ee;
+  padding: 2px 9px;
+  border-radius: 7px;
+  border: 1px solid #d5e2d7;
+}
+
+.ana-concept-granularity {
+  margin: 0;
+  font-size: 12px;
+  color: #3a5248;
+  background: #f6faf6;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border-left: 3px solid #6b9a84;
+}
+
+.ana-disc-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ana-disc-ctx {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.ana-disc-ctx-label {
+  font-weight: 600;
+  color: #4a6056;
+}
+
+.ana-disc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ana-disc-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: #eef3ee;
+  color: #27443a;
+  border: 1px solid #d6e1d7;
+}
+
+.ana-disc-chip--accent {
+  background: #dff2e4;
+  color: #175438;
+  border-color: #b7dfc2;
+}
+
+.ana-disc-chip--sibling {
+  background: #ece7fb;
+  color: #462c85;
+  border-color: #d3c5f7;
+}
+
+.ana-concept-ev-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11.5px;
+  color: #4c6257;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ana-disc-samples {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.ana-disc-review-note {
+  margin: 0;
+  font-size: 12px;
+  color: #3c5349;
+  flex: 1 1 280px;
+}
+
+.ana-source-toggle {
+  display: inline-flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #edf3ec;
+  border: 1px solid #d5e1d5;
+  align-self: flex-start;
+}
+
+.ana-source-btn {
+  padding: 6px 14px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #3b554a;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.ana-source-btn:hover {
+  color: #173b35;
+}
+
+.ana-source-btn.is-active {
+  background: #173b35;
+  color: #ffffff;
+  border-color: #173b35;
+}
+
+.ana-ap-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 10px;
+  background: #f6faf6;
+  border: 1px solid #d4e2d6;
+}
+
+.ana-ap-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ana-ap-status {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1c503e;
+}
+
+.ana-ap-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ana-mini-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid #c6d7c9;
+  background: #ffffff;
+  color: #214e3f;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ana-mini-btn:hover {
+  background: #e8f3ea;
+}
+
+.ana-ap-partitions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ana-partition-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ana-partition-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #cbd8cc;
+  background: #ffffff;
+  color: #334e43;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.ana-partition-chip:hover {
+  border-color: #1f644d;
+  color: #173b35;
+}
+
+.ana-partition-chip.is-selected {
+  background: #1f644d;
+  border-color: #1f644d;
+  color: #ffffff;
+}
+
+.ana-ap-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.ana-seed-input {
+  width: 78px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #c5d4c7;
+  background: #ffffff;
+  font-size: 12.5px;
+  color: #173b35;
+}
+
+.ana-run-ap-btn {
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1px solid #173b35;
+  background: #173b35;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  margin-left: auto;
+}
+
+.ana-run-ap-btn:hover:not(:disabled) {
+  background: #1f5446;
+}
+
+.ana-run-ap-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.ana-ap-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed #d1dfd3;
+}
+
 @media (max-width: 820px) {
   .ana-context-grid {
     grid-template-columns: 1fr;

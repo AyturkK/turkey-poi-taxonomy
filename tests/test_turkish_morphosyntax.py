@@ -815,3 +815,169 @@ def test_formal_turkish_np_cyk_grammar_generates_complete_constituency_trees() -
     assert [b.tree_brackets for b in cafe.parse_branches] == [
         "[[Kadıköy Belediyesi] Cafe]"
     ]
+
+    # 6. Turkish numeral + adjective modifier phrase ("5 boyutlu sinema")
+    cin = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("5 boyutlu sinema")
+    assert cin.parse_branches[0].tree_brackets == "[[5 boyutlu] sinema]"
+
+
+def test_distributional_cyk_pattern_discovery_with_accessor_variety_and_common_word_guard() -> None:
+    from poi_classifier.domain.concept_discovery import TurkishConceptDiscoveryEngine
+
+    engine = TurkishConceptDiscoveryEngine()
+
+    # 1. Without a second unrelated right continuation, "Soğuk" must NOT be falsely proposed;
+    #    only "Soğuk Hava Dondurma" (R=2: Tesisi, Hizmetleri) emerges as domain_modifier_pattern.
+    c_mod = [
+        POI(id="s1", name="Soğuk Hava Dondurma Tesisi"),
+        POI(id="s2", name="Soğuk Hava Dondurma Hizmetleri"),
+    ]
+    props_mod = engine.discover_distributional_patterns(c_mod, min_support=2)
+    by_key_mod = {p.pattern_key: p for p in props_mod}
+    assert "domain_modifier_pattern:soğuk hava dondurma" in by_key_mod
+    assert by_key_mod["domain_modifier_pattern:soğuk hava dondurma"].right_accessor_variety == 2
+    assert "proper_entity_candidate:soğuk" not in by_key_mod
+
+    # 2. Adding "Soğuk Ticari Hizmetler" raises "Soğuk"'s right accessor variety to 2 (hava, ticari),
+    #    surfacing it for expert review WITH the Lexical Common-Word Guard warning.
+    c_guard = [*c_mod, POI(id="s3", name="Soğuk Ticari Hizmetler")]
+    props_guard = engine.discover_distributional_patterns(c_guard, min_support=2)
+    by_key_guard = {p.pattern_key: p for p in props_guard}
+    assert "proper_entity_candidate:soğuk" in by_key_guard
+    soguk = by_key_guard["proper_entity_candidate:soğuk"]
+    assert soguk.is_common_dictionary_word is True
+    assert soguk.requires_expert_review is True
+    assert soguk.confidence <= 0.60
+    assert "Sözlük Kelimesi Freni" in soguk.expert_review_note
+
+    # 3. Venue concepts ("Çay Ocağı", "5 Boyutlu Sinema") and OOV brands ("Çaykur")
+    c_mixed = [
+        POI(id="v1", name="Güzelyalı Çay Ocağı"),
+        POI(id="v2", name="Esnaf Çay Ocağı"),
+        POI(id="v3", name="Forum 5 Boyutlu Sinema"),
+        POI(id="v4", name="Optimum 5 Boyutlu Sinema"),
+        POI(id="v5", name="Çaykur Çiftlik Fabrikası"),
+        POI(id="v6", name="Çaykur Çay Fabrikası"),
+    ]
+    props_mixed = engine.discover_distributional_patterns(c_mixed, min_support=2)
+    by_key_mixed = {p.pattern_key: p for p in props_mixed}
+    assert "venue_concept:çay ocağı" in by_key_mixed
+    assert by_key_mixed["venue_concept:çay ocağı"].left_accessor_variety == 2
+    assert "venue_concept:5 boyutlu sinema" in by_key_mixed
+    assert by_key_mixed["venue_concept:5 boyutlu sinema"].suggested_category_label == "Sinemalar"
+    # Sub-fragments with left accessor variety 1 ("boyutlu sinema", "ocağı") are pruned automatically
+    assert "venue_concept:boyutlu sinema" not in by_key_mixed
+    assert "proper_entity_candidate:çaykur" in by_key_mixed
+    assert by_key_mixed["proper_entity_candidate:çaykur"].is_common_dictionary_word is False
+    assert by_key_mixed["proper_entity_candidate:çaykur"].confidence >= 0.80
+
+
+def test_cross_domain_concept_paradigm_unification_and_zero_shot_taxonomy_induction() -> None:
+    from dataclasses import replace
+
+    from poi_classifier.domain.concept_discovery import TurkishConceptDiscoveryEngine
+    from poi_classifier.domain.turkiye_ontology import TURKIYE_ONTOLOGY_SPECS
+
+    # 1. Cross-domain corpus uniting agentive (-CI), focused venue heads, and coordinated siblings
+    corpus = [
+        POI(id="d1", name="Antik Yalıkatı Dönercisi"),
+        POI(id="d2", name="Çarşı Döner Restoran"),
+        POI(id="d3", name="Gündoğdu Döner ve İskender Salonu"),
+        POI(id="d4", name="Dönerci Ahmet"),
+        POI(id="k1", name="Karadeniz Kumpircisi"),
+        POI(id="k2", name="Sahil Kumpir Evi"),
+        POI(id="k3", name="Kumpirci Mehmet Usta"),
+        POI(id="s1", name="İzmir Söğüşçüsü"),
+        POI(id="s2", name="Kemeraltı Söğüş Salonu"),
+        POI(id="s3", name="Söğüş ve Kokoreç Evi"),
+        POI(id="c1", name="Yıldız Seramik Atölyesi"),
+        POI(id="c2", name="Anadolu Seramik Galerisi"),
+        POI(id="c3", name="Seramikçi Ayşe"),
+        POI(id="p1", name="Marmara Perdecisi"),
+        POI(id="p2", name="Ege Perde ve Tül Mağazası"),
+        POI(id="p3", name="Perdeci Hasan"),
+        POI(id="l1", name="Kardeşler Lastikçisi"),
+        POI(id="l2", name="Otoyol Lastik ve Jant Servisi"),
+        POI(id="l3", name="Lastikçi Ali Usta"),
+    ]
+    engine = TurkishConceptDiscoveryEngine()
+    paradigms = engine.discover_concept_paradigms(corpus, min_support=2)
+    by_lemma = {p.concept_lemma: p for p in paradigms}
+
+    # Optimal basic-level granularity: unified concepts extracted, neither instances nor generic heads
+    assert {"döner", "kumpir", "söğüş", "seramik", "perde", "lastik"} <= set(by_lemma)
+    for over_broad in ("restoran", "salon", "ev", "atölye", "mağaza", "servis"):
+        assert over_broad not in by_lemma
+    assert "ahmet" not in by_lemma
+
+    doner = by_lemma["döner"]
+    assert doner.support == 4
+    assert doner.paradigm_richness == 3
+    assert doner.has_agentive_specialization is True
+    assert "Restoran" in doner.focused_venue_heads
+    assert "İskender" in doner.coordinated_siblings
+
+    # Novel unseeded food concepts induce new subcategories with Turkish morphology
+    kumpir = by_lemma["kumpir"]
+    assert kumpir.taxonomy_action == "create_new_subcategory"
+    assert kumpir.proposed_category_label == "Kumpirciler"
+    assert kumpir.suggested_parent_id == "food.restaurants"
+
+    sogus = by_lemma["söğüş"]
+    assert sogus.taxonomy_action == "create_new_subcategory"
+    assert sogus.proposed_category_label == "Söğüşçüler"
+    assert sogus.suggested_parent_id == "food.restaurants.kebab"
+    assert "Kokoreç" in sogus.coordinated_siblings
+
+    # Non-food domains induce accurately without hardcoding
+    seramik = by_lemma["seramik"]
+    assert seramik.taxonomy_action == "create_new_subcategory"
+    assert seramik.proposed_category_label == "Seramikçiler"
+    assert seramik.suggested_parent_id == "services.business"
+
+    perde = by_lemma["perde"]
+    assert perde.taxonomy_action == "create_new_subcategory"
+    assert perde.proposed_category_label == "Perdeciler"
+    assert perde.suggested_parent_id == "retail.stores.furniture"
+
+    lastik = by_lemma["lastik"]
+    assert lastik.support == 3
+    assert "Servis" in lastik.focused_venue_heads
+    assert "Jant" in lastik.coordinated_siblings
+    assert lastik.suggested_parent_id == "services.automotive"
+
+    # 2. Zero-Shot Ablation: remove 'donerci' & 'döner' completely from the seed ontology;
+    #    the system must STILL induce 'Döner' -> NEW subcategory 'Dönerciler' under kebab!
+    ablated_specs = []
+    for spec in TURKIYE_ONTOLOGY_SPECS:
+        if spec.id == "food.restaurants.kebab.donerci":
+            continue
+        ablated_specs.append(
+            replace(
+                spec,
+                keywords=tuple(
+                    k for k in spec.keywords if "döner" not in k and "doner" not in k
+                ),
+                attribute_keywords=tuple(
+                    k for k in spec.attribute_keywords if "döner" not in k and "doner" not in k
+                ),
+                agentive_stems=tuple(
+                    k for k in spec.agentive_stems if "döner" not in k and "doner" not in k
+                ),
+            )
+        )
+    zero_engine = TurkishConceptDiscoveryEngine(specs=tuple(ablated_specs))
+    zero_paradigms = zero_engine.discover_concept_paradigms(corpus[:4], min_support=2)
+    assert len(zero_paradigms) == 1
+    z_doner = zero_paradigms[0]
+    assert z_doner.concept_lemma == "döner"
+    assert z_doner.taxonomy_action == "create_new_subcategory"
+    assert z_doner.proposed_category_label == "Dönerciler"
+    assert z_doner.suggested_parent_id == "food.restaurants.kebab"
+
+    seed_def = zero_engine.proposal_to_seed_concept(z_doner)
+    assert seed_def.concept_id == "food.restaurants.kebab.donerci"
+    assert seed_def.label == "Dönerciler"
+    assert seed_def.parent_id == "food.restaurants.kebab"
+    assert "döner" in seed_def.agentive_stems
+    assert "dönerci" in seed_def.keywords
