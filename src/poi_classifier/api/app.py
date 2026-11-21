@@ -20,10 +20,16 @@ from poi_classifier.api.experiment_lab import (
 from poi_classifier.api.phrase_analyzer import (
     CorpusDiscoveryRequest,
     CorpusDiscoveryResponse,
+    CustomConceptPayload,
+    CustomConceptsStateResponse,
     PhraseAnalyzeRequest,
     PhraseAnalyzeResponse,
     analyze_turkish_phrase,
+    clear_custom_concepts,
     discover_corpus_patterns,
+    list_custom_concepts,
+    register_custom_concept,
+    remove_custom_concept,
 )
 
 
@@ -115,3 +121,49 @@ def discover_turkish_patterns(
     """Discover recurring venue concepts, activity modifiers, and brand candidates across POIs."""
 
     return discover_corpus_patterns(payload)
+
+
+@app.get(
+    "/api/analyzer/custom-concepts",
+    response_model=CustomConceptsStateResponse,
+    tags=["phrase-analyzer"],
+)
+def read_custom_concepts() -> CustomConceptsStateResponse:
+    """Return currently active expert-approved concepts loaded in the live ontology."""
+
+    return list_custom_concepts()
+
+
+@app.post(
+    "/api/analyzer/custom-concepts",
+    response_model=CustomConceptsStateResponse,
+    tags=["phrase-analyzer"],
+)
+def add_custom_concept(
+    payload: CustomConceptPayload,
+) -> CustomConceptsStateResponse:
+    """Promote an expert-approved concept into the live ontology & classifier."""
+
+    return register_custom_concept(payload)
+
+
+@app.delete(
+    "/api/analyzer/custom-concepts/{concept_id}",
+    response_model=CustomConceptsStateResponse,
+    tags=["phrase-analyzer"],
+)
+def delete_custom_concept(concept_id: str) -> CustomConceptsStateResponse:
+    """Remove a single expert-approved custom concept from the live ontology."""
+
+    return remove_custom_concept(concept_id)
+
+
+@app.delete(
+    "/api/analyzer/custom-concepts",
+    response_model=CustomConceptsStateResponse,
+    tags=["phrase-analyzer"],
+)
+def reset_custom_concepts() -> CustomConceptsStateResponse:
+    """Clear all live expert-approved custom concepts and restore base ontology."""
+
+    return clear_custom_concepts()

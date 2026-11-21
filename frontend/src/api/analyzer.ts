@@ -239,6 +239,85 @@ export async function discoverCorpusPatterns(
   return response.json()
 }
 
+export interface ParentOption {
+  id: string
+  label: string
+  path: string
+}
+
+export interface CustomConceptItem {
+  concept_id: string
+  label: string
+  parent_id: string | null
+  parent_label: string | null
+  keywords: string[]
+  agentive_stems: string[]
+  sample_poi: string
+}
+
+export interface CustomConceptsState {
+  count: number
+  concepts: CustomConceptItem[]
+  available_parents: ParentOption[]
+}
+
+export interface CustomConceptPayload {
+  concept_id: string
+  label: string
+  parent_id: string | null
+  keywords: string[]
+  agentive_stems: string[]
+  sample_poi?: string
+}
+
+export async function fetchCustomConcepts(
+  signal?: AbortSignal,
+): Promise<CustomConceptsState> {
+  const response = await fetch('/api/analyzer/custom-concepts', { signal })
+  if (!response.ok) {
+    throw new Error(`Canlı kavram listesi alınamadı (HTTP ${response.status})`)
+  }
+  return response.json()
+}
+
+export async function promoteCustomConcept(
+  payload: CustomConceptPayload,
+): Promise<CustomConceptsState> {
+  const response = await fetch('/api/analyzer/custom-concepts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '')
+    throw new Error(`Kavram ontolojiye eklenemedi (HTTP ${response.status}): ${detail}`)
+  }
+  return response.json()
+}
+
+export async function deleteCustomConcept(
+  conceptId: string,
+): Promise<CustomConceptsState> {
+  const response = await fetch(
+    `/api/analyzer/custom-concepts/${encodeURIComponent(conceptId)}`,
+    { method: 'DELETE' },
+  )
+  if (!response.ok) {
+    throw new Error(`Kavram kaldırılamadı (HTTP ${response.status})`)
+  }
+  return response.json()
+}
+
+export async function resetCustomConcepts(): Promise<CustomConceptsState> {
+  const response = await fetch('/api/analyzer/custom-concepts', {
+    method: 'DELETE',
+  })
+  if (!response.ok) {
+    throw new Error(`Canlı kavramlar sıfırlanamadı (HTTP ${response.status})`)
+  }
+  return response.json()
+}
+
 export async function fetchAnythingPOICatalog(
   signal?: AbortSignal,
 ): Promise<AnythingPOICatalogInfo> {

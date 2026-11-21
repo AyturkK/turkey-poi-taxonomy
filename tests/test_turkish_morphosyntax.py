@@ -981,3 +981,124 @@ def test_cross_domain_concept_paradigm_unification_and_zero_shot_taxonomy_induct
     assert seed_def.parent_id == "food.restaurants.kebab"
     assert "döner" in seed_def.agentive_stems
     assert "dönerci" in seed_def.keywords
+
+
+def test_real_world_turkish_induction_guards_idioms_surnames_purity_lik_and_script() -> None:
+    from poi_classifier.domain.concept_discovery import TurkishConceptDiscoveryEngine
+
+    engine = TurkishConceptDiscoveryEngine()
+    noisy_corpus = [
+        # 1. Non-compositional idiom: Halı Saha must stay under Sports, never Retail/Mağazalar
+        POI(id="h1", name="Güneyler Halı Saha"),
+        POI(id="h2", name="Yıldız Halı Saha"),
+        # 2. Low-purity container head ('Merkez'/'Hizmet'): Eğitim stays under Education,
+        #    Temizlik keeps its -lIk derived noun stem and safely abstains instead of Health!
+        POI(id="e1", name="Anadolu Eğitim Merkezi"),
+        POI(id="e2", name="Başarı Eğitim Hizmetleri"),
+        POI(id="t1", name="Marmara Temizlik Hizmetleri"),
+        POI(id="t2", name="Ege Temizlik Dünyası"),
+        # 3. Pre-concrete-head surname -CI & plural surname guard: Akıncı Market / Saççılar
+        POI(id="a1", name="Akıncı Market"),
+        POI(id="a2", name="Akıncı Eczanesi"),
+        POI(id="sc1", name="Saççılar Mobilya"),
+        POI(id="sc2", name="Elit Saç Tasarım"),
+        POI(id="sc3", name="Moda Sac Tasarım"),
+        # 4. Unadapted English head & non-Latin OSM noise: Hair Design (not Designleri), no Armenian script
+        POI(id="hd1", name="Studio Hair Design"),
+        POI(id="hd2", name="Elite Hair Design"),
+        POI(id="nl1", name="Güzellik ve Սրահ Salonu"),
+        POI(id="nl2", name="Moda Güzellik Salonu"),
+        POI(id="nl3", name="Elit Güzellik Merkezi"),
+        # 5. Asyndetic product+product pairs: Pide Lahmacun -> siblings, NOT "Pide Lahmacunları"
+        POI(id="p1", name="Karadeniz Pide Lahmacun Salonu"),
+        POI(id="p2", name="Meşhur Pide Salonu"),
+        POI(id="p3", name="Antep Pide Lahmacun"),
+        # 6. Function word "ve" must never become a proper_entity_candidate
+        POI(id="v1", name="Yıldız ve Kardeşler Market"),
+        POI(id="v2", name="Güneş ve Oğulları Fırın"),
+    ]
+
+    paradigms = engine.discover_concept_paradigms(noisy_corpus, min_support=2)
+    by_lemma = {p.concept_lemma: p for p in paradigms}
+
+    # Idiom preserved under Sports
+    assert "halı saha" in by_lemma
+    assert "halı" not in by_lemma
+    assert by_lemma["halı saha"].suggested_parent_id == "sports_outdoors.facilities"
+
+    # Transparent container heads don't hijack Education or fabricate Health for Temizlik
+    assert "eğitim" in by_lemma
+    assert by_lemma["eğitim"].suggested_parent_id is not None
+    assert by_lemma["eğitim"].suggested_parent_id.startswith("education")
+    assert "temizlik" in by_lemma
+    assert "temiz" not in by_lemma
+    assert by_lemma["temizlik"].suggested_parent_id is None
+    assert by_lemma["temizlik"].taxonomy_action == "review_domain_concept"
+
+    # Surname -CI & plural surname guards + ASCII variant unification (Saç + Sac -> Saç)
+    assert "akın" not in by_lemma
+    assert "saç" in by_lemma
+    assert "sac" not in by_lemma
+    assert by_lemma["saç"].has_agentive_specialization is False
+    assert by_lemma["saç"].proposed_category_label == "Saç Tasarımları"
+
+    # Foreign head not mangled with Turkish -leri; non-Latin script filtered; no self-parenting
+    assert "hair" in by_lemma
+    assert by_lemma["hair"].proposed_category_label == "Hair Design"
+    assert "güzellik" in by_lemma
+    assert "Սրահ" not in by_lemma["güzellik"].coordinated_siblings
+    assert by_lemma["güzellik"].suggested_parent_label != by_lemma["güzellik"].proposed_category_label
+
+    # Product+product juxtaposition produces sibling, never "Pide Lahmacunları"
+    assert "pide" in by_lemma
+    assert "Lahmacun" in by_lemma["pide"].coordinated_siblings
+    assert "Lahmacun" not in by_lemma["pide"].focused_venue_heads
+    assert by_lemma["pide"].proposed_category_label == "Pide Salonları"
+
+    # Closed-class function word "ve" never leaks into proper_entity_candidate
+    patterns = engine.discover_distributional_patterns(noisy_corpus, min_support=2)
+    pat_keys = {p.pattern_key for p in patterns}
+    assert "proper_entity_candidate:ve" not in pat_keys
+
+
+def test_clitic_ascii_coherence_market_shift_and_franchise_guards() -> None:
+    from poi_classifier.domain.concept_discovery import TurkishConceptDiscoveryEngine
+
+    engine = TurkishConceptDiscoveryEngine()
+    corpus = [
+        # 1. Apostrophe genitive clitic 'nın/'Nin must never become a concept ("Nın Yerleri")
+        POI(id="g1", name="Kokoreççi Mustafa'nın Yeri"),
+        POI(id="g2", name="Pepe'Nin Yeri"),
+        # 2. ASCII-folded generic modifier "Ilce" & product "Kofte"
+        POI(id="i1", name="Silopi Ilce Emniyet Mudurlugu"),
+        POI(id="i2", name="Maden Ilçe Jandarma Komutanlığı"),
+        POI(id="ko1", name="Sülo Kokoreç"),
+        POI(id="ko2", name="Ali Dayi Kuyu Kokorec Kofte Sucuk"),
+        # 3. Plural surname before nature head ("Saççılar yaylası") & cross-sector polysemy ("Ziraat")
+        POI(id="sy1", name="Saççılar yaylası"),
+        POI(id="sy2", name="Serdar Bayram Saç Tasarım"),
+        POI(id="z1", name="Ziraat Bankası Yıldırım Beyazıt Şubesi"),
+        POI(id="z2", name="Ziraat Fakültesi"),
+        # 4. Non-food modifier + Market -> retail.stores (Mağazalar), NOT retail.grocery (Market ve Gıda)
+        POI(id="hm1", name="Delta Teknik Hırdavat"),
+        POI(id="hm2", name="Hırdavat Market"),
+        POI(id="hm3", name="Anadolu Hırdavat Market"),
+        # 5. Same franchise with two city names -> distinct_instance_count == 1 (toponym stripped)
+        POI(id="hv1", name="Helvacı Ali Van"),
+        POI(id="hv2", name="Helvacı Ali Kastamonu"),
+    ]
+    paradigms = engine.discover_concept_paradigms(corpus, min_support=2)
+    by_lemma = {p.concept_lemma: p for p in paradigms}
+
+    assert "nın" not in by_lemma
+    assert "nin" not in by_lemma
+    assert "ilce" not in by_lemma
+    assert "ilçe" not in by_lemma
+    assert "ziraat" not in by_lemma
+    assert "saç" not in by_lemma  # only 1 valid Saç POI once Saççılar yaylası is rejected!
+    assert "hırdavat" in by_lemma
+    assert by_lemma["hırdavat"].suggested_parent_id == "retail.stores"
+    if "kokoreç" in by_lemma:
+        assert "Kofte" not in by_lemma["kokoreç"].focused_venue_heads
+    if "helva" in by_lemma:
+        assert by_lemma["helva"].distinct_instance_count == 1

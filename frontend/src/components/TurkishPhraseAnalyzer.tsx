@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react'
 import {
+  type CustomConceptPayload,
+  type CustomConceptsState,
   type PhraseAnalyzeResponse,
   analyzeTurkishPhrase,
+  deleteCustomConcept,
+  fetchCustomConcepts,
+  promoteCustomConcept,
+  resetCustomConcepts,
 } from '../api/analyzer'
 import { CorpusPatternDiscoveryPanel } from './CorpusPatternDiscoveryPanel'
 import './TurkishPhraseAnalyzer.css'
@@ -129,6 +135,52 @@ export function TurkishPhraseAnalyzer() {
   const [isAnalyzing, setIsAnalyzing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [showDeepLayers, setShowDeepLayers] = useState(true)
+  const [customState, setCustomState] = useState<CustomConceptsState | null>(null)
+  const [ontologyVersion, setOntologyVersion] = useState(0)
+  const [promotingId, setPromotingId] = useState<string | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetchCustomConcepts(controller.signal)
+      .then((state) => setCustomState(state))
+      .catch(() => {
+        // Non-fatal: base ontology still works
+      })
+    return () => controller.abort()
+  }, [])
+
+  const handlePromoteConcept = async (payload: CustomConceptPayload) => {
+    setPromotingId(payload.concept_id)
+    try {
+      const next = await promoteCustomConcept(payload)
+      setCustomState(next)
+      setOntologyVersion((v) => v + 1)
+    } finally {
+      setPromotingId(null)
+    }
+  }
+
+  const handleRemoveConcept = async (conceptId: string) => {
+    setPromotingId(conceptId)
+    try {
+      const next = await deleteCustomConcept(conceptId)
+      setCustomState(next)
+      setOntologyVersion((v) => v + 1)
+    } finally {
+      setPromotingId(null)
+    }
+  }
+
+  const handleResetConcepts = async () => {
+    setPromotingId('__reset__')
+    try {
+      const next = await resetCustomConcepts()
+      setCustomState(next)
+      setOntologyVersion((v) => v + 1)
+    } finally {
+      setPromotingId(null)
+    }
+  }
 
   useEffect(() => {
     const trimmed = text.trim()
@@ -168,7 +220,7 @@ export function TurkishPhraseAnalyzer() {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [text, menu, reviews, website])
+  }, [text, menu, reviews, website, ontologyVersion])
 
   const applyPreset = (preset: ExamplePreset) => {
     setText(preset.text)
@@ -259,8 +311,70 @@ export function TurkishPhraseAnalyzer() {
         </button>
       </div>
 
+      {customState && customState.count > 0 && (
+        <div
+          className="ana-live-ontology-bar"
+          role="region"
+          aria-label="Canlı ontolojiye eklenen kavramlar"
+        >
+          <div className="ana-live-ont-head">
+            <span className="ana-live-ont-title">
+              Canlı Öğrenilen Kavramlar ({customState.count})
+            </span>
+            <button
+              type="button"
+              className="ana-mini-btn"
+              disabled={promotingId !== null}
+              onClick={handleResetConcepts}
+            >
+              Tümünü Sıfırla
+            </button>
+          </div>
+          <div className="ana-live-ont-chips">
+            {customState.concepts.map((item) => (
+              <span key={item.concept_id} className="ana-live-ont-pill">
+                <span>
+                  {item.parent_label ? `${item.parent_label} → ` : ''}
+                  <strong>{item.label}</strong>
+                </span>
+                {item.sample_poi && (
+                  <button
+                    type="button"
+                    className="ana-live-ont-test"
+                    title={`"${item.sample_poi}" ile canlı sınıflandırıcıyı test et`}
+                    onClick={() => {
+                      setText(item.sample_poi)
+                      setMenu('')
+                      setReviews('')
+                      setWebsite('')
+                      setMode('single')
+                    }}
+                  >
+                    Test Et ↗
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ana-live-ont-remove"
+                  aria-label={`${item.label} kavramını kaldır`}
+                  disabled={promotingId !== null}
+                  onClick={() => handleRemoveConcept(item.concept_id)}
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {mode === 'corpus' ? (
         <CorpusPatternDiscoveryPanel
+          customConceptsState={customState}
+          ontologyVersion={ontologyVersion}
+          promotingId={promotingId}
+          onPromoteConcept={handlePromoteConcept}
+          onRemoveConcept={handleRemoveConcept}
           onInspectPhrase={(phrase) => {
             setText(phrase)
             setMenu('')

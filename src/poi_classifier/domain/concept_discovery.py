@@ -9,10 +9,12 @@ from typing import Literal
 
 from poi_classifier.concept_extraction.phrase import TOKEN_PATTERN
 from poi_classifier.domain.concept_induction import (
+    CLOSED_CLASS_FUNCTION_WORDS,
     ConceptFrameType,
     InducedConceptCategoryProposal,
     TaxonomyAction,
     TurkishConceptInductionEngine,
+    is_latin_turkish_text,
 )
 from poi_classifier.domain.turkish_morphosyntax import (
     _HEAD_SEMANTIC_ROLES,
@@ -824,7 +826,12 @@ class TurkishConceptDiscoveryEngine:
                         ]
                         canon_label = _turkish_title_phrase(" ".join(canon_parts))
                         norm_pat = normalize_label(canon_label)
-                        if norm_pat and len(norm_pat) >= 3:
+                        if (
+                            norm_pat
+                            and len(norm_pat) >= 3
+                            and is_latin_turkish_text(canon_label)
+                            and norm_pat not in CLOSED_CLASS_FUNCTION_WORDS
+                        ):
                             if r_start == 0:
                                 l_acc = "<START>"
                                 l_disp = "(Tek başına)"
@@ -879,6 +886,7 @@ class TurkishConceptDiscoveryEngine:
                     l_start = full_c.start_token_index
                     l_end = full_c.end_token_index - 1
                 else:
+                    tamlayan_norm = normalize_label(branch.tamlayan_text)
                     left_c = next(
                         (
                             c
@@ -891,9 +899,30 @@ class TurkishConceptDiscoveryEngine:
                                 "TITLED_PERSON",
                                 "PROPER_ACRONYM",
                             }
+                            and c.explanation != "Bağlaç / sözdizimsel ayraç"
+                            and normalize_label(c.raw_text) == tamlayan_norm
                         ),
                         None,
                     )
+                    if left_c is None:
+                        left_c = next(
+                            (
+                                c
+                                for c in branch.constituents
+                                if c.constituent_role
+                                in {
+                                    "PROPER_ENTITY",
+                                    "LOCATION_QUALIFIER",
+                                    "SUPPRESSED_POSSESSOR_MODIFIER",
+                                    "TITLED_PERSON",
+                                    "PROPER_ACRONYM",
+                                }
+                                and c.explanation != "Bağlaç / sözdizimsel ayraç"
+                                and normalize_label(c.raw_text)
+                                not in CLOSED_CLASS_FUNCTION_WORDS
+                            ),
+                            None,
+                        )
                     if left_c is None:
                         continue
                     l_start = left_c.start_token_index
@@ -908,7 +937,16 @@ class TurkishConceptDiscoveryEngine:
                 ]
                 l_canon_label = _turkish_title_phrase(" ".join(l_canon_parts))
                 l_norm = normalize_label(l_canon_label)
-                if not l_norm or len(l_norm) < 2 or l_norm.isdigit():
+                l_words = l_norm.split()
+                if (
+                    not l_norm
+                    or len(l_norm) < 3
+                    or l_norm.isdigit()
+                    or not is_latin_turkish_text(l_canon_label)
+                    or l_norm in CLOSED_CLASS_FUNCTION_WORDS
+                    or l_words[0] in CLOSED_CLASS_FUNCTION_WORDS
+                    or l_words[-1] in CLOSED_CLASS_FUNCTION_WORDS
+                ):
                     continue
                 if all(
                     _is_toponym_token(t.normalized_token, t.selected_hypothesis)

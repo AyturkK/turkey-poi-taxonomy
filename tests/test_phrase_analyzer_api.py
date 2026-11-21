@@ -291,3 +291,55 @@ def test_corpus_discover_endpoint_supports_anythingpoi_turkey_source() -> None:
     assert isinstance(data["proposals"], list)
     assert isinstance(data["concept_paradigms"], list)
     assert (len(data["proposals"]) + len(data["concept_paradigms"])) >= 1
+
+
+def test_human_in_the_loop_promote_discovered_concept_to_live_classifier() -> None:
+    try:
+        # 1. Discover novel concept 'Kumpir' -> 'Kumpirciler' under 'food.restaurants'
+        disc = client.post(
+            "/api/analyzer/discover",
+            json={
+                "pois": [
+                    "Karadeniz Kumpircisi",
+                    "Sahil Kumpir Evi",
+                    "Kumpirci Mehmet Usta",
+                ],
+                "min_support": 2,
+            },
+        )
+        assert disc.status_code == 200
+        kumpir = next(
+            c for c in disc.json()["concept_paradigms"] if c["concept_lemma"] == "kumpir"
+        )
+        assert kumpir["proposed_concept_id"] == "food.restaurants.kumpirci"
+
+        # 2. Promote into the live ontology
+        prom = client.post(
+            "/api/analyzer/custom-concepts",
+            json={
+                "concept_id": kumpir["proposed_concept_id"],
+                "label": kumpir["proposed_category_label"],
+                "parent_id": kumpir["suggested_parent_id"],
+                "keywords": kumpir["suggested_keywords"],
+                "agentive_stems": kumpir["suggested_agentive_stems"],
+                "sample_poi": kumpir["sample_pois"][0],
+            },
+        )
+        assert prom.status_code == 200
+        assert prom.json()["count"] == 1
+
+        # 3. Brand-new unseen POIs now immediately classify into the newly learned category!
+        for unseen in ("Boğaziçi Kumpir Evi", "Kumpirci Hasan Usta"):
+            parsed = client.post("/api/analyzer/parse", json={"text": unseen})
+            assert parsed.status_code == 200
+            body = parsed.json()
+            assert body["interpretation"]["primary_category_path"] == [
+                "Yeme & İçme",
+                "Restoranlar",
+                "Kumpirciler",
+            ]
+            assert body["alternatives"][0]["category_id"] == "food.restaurants.kumpirci"
+    finally:
+        reset = client.delete("/api/analyzer/custom-concepts")
+        assert reset.status_code == 200
+        assert reset.json()["count"] == 0

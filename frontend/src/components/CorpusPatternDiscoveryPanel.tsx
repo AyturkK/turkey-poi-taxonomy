@@ -3,6 +3,8 @@ import {
   type AnythingPOICatalogInfo,
   type CorpusDiscoveryResponse,
   type CorpusDiscoverySource,
+  type CustomConceptPayload,
+  type CustomConceptsState,
   type DistributionalPatternProposal,
   type InducedConceptCategoryProposal,
   type PatternDiscoveryRole,
@@ -176,15 +178,26 @@ const ROLE_SECTION_META: Record<
 
 interface CorpusPatternDiscoveryPanelProps {
   onInspectPhrase: (phrase: string) => void
+  customConceptsState: CustomConceptsState | null
+  ontologyVersion: number
+  promotingId: string | null
+  onPromoteConcept: (payload: CustomConceptPayload) => Promise<void>
+  onRemoveConcept: (conceptId: string) => Promise<void>
 }
 
 export function CorpusPatternDiscoveryPanel({
   onInspectPhrase,
+  customConceptsState,
+  ontologyVersion,
+  promotingId,
+  onPromoteConcept,
+  onRemoveConcept,
 }: CorpusPatternDiscoveryPanelProps) {
   const [source, setSource] = useState<CorpusDiscoverySource>('manual')
   const [corpusText, setCorpusText] = useState(CORPUS_PRESETS[0].lines.join('\n'))
   const [minSupport, setMinSupport] = useState(2)
   const [includeKnown, setIncludeKnown] = useState(true)
+  const [parentOverrides, setParentOverrides] = useState<Record<string, string>>({})
 
   // AnythingPOI Turkey state
   const [catalog, setCatalog] = useState<AnythingPOICatalogInfo | null>(null)
@@ -272,7 +285,7 @@ export function CorpusPatternDiscoveryPanel({
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [source, corpusText, minSupport, includeKnown])
+  }, [source, corpusText, minSupport, includeKnown, ontologyVersion])
 
   // AnythingPOI mode: runs when switching to anythingpoi, applying a preset, or clicking "Keşfet"
   useEffect(() => {
@@ -307,7 +320,7 @@ export function CorpusPatternDiscoveryPanel({
       })
     return () => controller.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, minSupport, includeKnown, runNonce])
+  }, [source, minSupport, includeKnown, runNonce, ontologyVersion])
 
   const togglePartition = (part: string) => {
     setSelectedPartitions((prev) =>
@@ -811,15 +824,80 @@ export function CorpusPatternDiscoveryPanel({
                       <div className="ana-disc-footer">
                         <p className="ana-disc-review-note">{cp.expert_review_note}</p>
                         <div className="ana-review-actions">
-                          <button
-                            type="button"
-                            className={`ana-review-btn ana-review-btn--approve ${
-                              decision === 'approved' ? 'is-selected' : ''
-                            }`}
-                            onClick={() => toggleDecision(decisionKey, 'approved')}
-                          >
-                            {decision === 'approved' ? '✓ Onaylandı' : 'Onayla'}
-                          </button>
+                          {customConceptsState &&
+                            customConceptsState.available_parents.length > 0 &&
+                            !customConceptsState.concepts.some(
+                              (c) => c.concept_id === cp.proposed_concept_id,
+                            ) && (
+                              <select
+                                className="ana-parent-select"
+                                aria-label={`${cp.canonical_concept_label} için üst kategori seçimi`}
+                                value={
+                                  parentOverrides[cp.proposed_concept_id] ??
+                                  cp.suggested_parent_id ??
+                                  'services.business'
+                                }
+                                onChange={(e) =>
+                                  setParentOverrides((prev) => ({
+                                    ...prev,
+                                    [cp.proposed_concept_id]: e.target.value,
+                                  }))
+                                }
+                              >
+                                {customConceptsState.available_parents.map((opt) => (
+                                  <option key={opt.id} value={opt.id}>
+                                    {opt.path}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          {customConceptsState?.concepts.some(
+                            (c) => c.concept_id === cp.proposed_concept_id,
+                          ) ? (
+                            <button
+                              type="button"
+                              className="ana-review-btn ana-review-btn--live"
+                              disabled={promotingId !== null}
+                              onClick={() => onRemoveConcept(cp.proposed_concept_id)}
+                            >
+                              ✓ Canlı Ontolojide (Kaldır)
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="ana-review-btn ana-review-btn--promote"
+                              disabled={promotingId !== null}
+                              onClick={() => {
+                                const chosenParent =
+                                  parentOverrides[cp.proposed_concept_id] ??
+                                  cp.suggested_parent_id ??
+                                  'services.business'
+                                const slug =
+                                  cp.proposed_concept_id.split('.').pop() ??
+                                  cp.concept_lemma
+                                const finalId =
+                                  cp.taxonomy_action === 'reinforce_existing_category'
+                                    ? cp.proposed_concept_id
+                                    : `${chosenParent}.${slug}`
+                                onPromoteConcept({
+                                  concept_id: finalId,
+                                  label: cp.proposed_category_label,
+                                  parent_id: chosenParent,
+                                  keywords: cp.suggested_keywords,
+                                  agentive_stems: cp.suggested_agentive_stems,
+                                  sample_poi: cp.sample_pois[0] ?? '',
+                                })
+                                setExpertDecisions((prev) => ({
+                                  ...prev,
+                                  [decisionKey]: 'approved',
+                                }))
+                              }}
+                            >
+                              {promotingId === cp.proposed_concept_id
+                                ? 'Ekleniyor…'
+                                : 'Ontolojiye Ekle (Canlı)'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             className={`ana-review-btn ana-review-btn--reject ${
