@@ -147,3 +147,58 @@ def test_soguk_hava_dondurma_tesisi_resolves_tesis_container_head() -> None:
     assert tesisi_tok["raw_token"] == "Tesisi"
     assert tesisi_tok["layer3_role"] == "TRANSPARENT_CONTAINER_HEAD"
     assert tesisi_tok["layer2_hypotheses"][0]["lemma"] == "tesis"
+
+
+def test_hava_dondurma_tesisi_api_returns_parse_branches_and_alternatives() -> None:
+    resp = client.post(
+        "/api/analyzer/parse",
+        json={"text": "Hava Dondurma Tesisi"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    branches = data["parse_branches"]
+    assert len(branches) == 2
+    by_kind = {b["branch_kind"]: b for b in branches}
+    assert set(by_kind.keys()) == {"full_compound", "entity_plus_compound"}
+
+    assert "hava dondurma tesisi" in by_kind["full_compound"]["candidate_patterns"]
+    assert by_kind["entity_plus_compound"]["candidate_patterns"] == ["dondurma tesisi"]
+    assert len(by_kind["entity_plus_compound"]["semantic_readings"]) == 2
+
+    alt_leaves = {a["category_path"][-1] for a in data["alternatives"]}
+    assert {"Sanayi ve Üretim", "Pastaneler"}.issubset(alt_leaves)
+
+
+def test_caykur_ciftlik_fabrikasi_api_returns_chained_tamlama_splits() -> None:
+    resp = client.post(
+        "/api/analyzer/parse",
+        json={"text": "çaykur çiftlik fabrikası"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    splits = {
+        (b["tamlayan_text"], b["tamlanan_text"]) for b in data["parse_branches"]
+    }
+    assert splits == {
+        ("çaykur", "çiftlik fabrikası"),
+        ("çaykur çiftlik", "fabrikası"),
+    }
+
+
+def test_akkoy_park_cay_bahcesi_api_returns_complete_cyk_trees_with_akkoy_park_top() -> None:
+    resp = client.post(
+        "/api/analyzer/parse",
+        json={"text": "Akköy Park Çay Bahçesi"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    branches = data["parse_branches"]
+    assert len(branches) == 5
+    assert branches[0]["tree_brackets"] == "[[Akköy Park] [Çay Bahçesi]]"
+    assert branches[0]["tamlayan_text"] == "Akköy Park"
+    assert branches[0]["tamlanan_text"] == "Çay Bahçesi"
+    assert [c["raw_text"] for c in branches[0]["constituents"]] == [
+        "Akköy Park",
+        "Çay Bahçesi",
+    ]

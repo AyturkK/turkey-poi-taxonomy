@@ -12,7 +12,9 @@ from poi_classifier.api.experiment_lab import SignalTraceItemDTO
 from poi_classifier.domain.turkish_morphosyntax import (
     CompoundNPAndContextResolver,
     DEFAULT_TURKISH_MORPHOSYNTAX,
+    PHRASE_ROLE_LABELS_TR,
     PhraseAnalysisResult,
+    PhraseConstituent,
 )
 from poi_classifier.hierarchy.evidence_classifier import (
     EvidenceSignal,
@@ -23,24 +25,7 @@ from poi_classifier.models import AttributeObservation, POI
 
 _SINGLETON_INDUCER: KnowledgeGuidedHybridInducer | None = None
 
-ROLE_LABELS_TR: dict[str, str] = {
-    "CONCEPT_HEAD": "Kavram Başı (Mekân)",
-    "COMPOUND_CONCEPT_HEAD": "Bileşik Kavram Başı",
-    "COMPOUND_CONCEPT_MODIFIER": "Tür / Kavram Tamlayanı",
-    "PRIMARY_CONCRETE_HEAD": "Somut Mekân Başı",
-    "TRANSPARENT_CONTAINER_HEAD": "Saydam / Taşıyıcı Baş",
-    "GOVERNING_DOMAIN_MODIFIER": "Alan Tamlayanı",
-    "SUPPRESSED_POSSESSOR_MODIFIER": "Bastırılan Tamlayan",
-    "PROPER_ACRONYM": "Özel Ad (Kısaltma)",
-    "TITLED_PERSON": "Ünvanlı Kişi / Özel Ad",
-    "PROPER_ENTITY": "Özel Ad / Marka",
-    "PROPER_MODIFIER": "Özel Ad",
-    "HONORIFIC_TITLE": "Ünvan",
-    "LOCATION_QUALIFIER": "Yer Belirteci",
-    "ADDRESS_HEAD": "Adres / Konum Başı",
-    "PEELED_LEGAL_SHELL": "Soyulan Hukuki Kabuk",
-    "UNRESOLVED": "Sözlük Dışı / Belirsiz",
-}
+ROLE_LABELS_TR: dict[str, str] = PHRASE_ROLE_LABELS_TR
 
 _ALTERNATIVE_STATUS_LABELS: dict[str, str] = {
     "primary": "Birincil Anlam",
@@ -138,6 +123,30 @@ class PhraseInterpretationDTO(BaseModel):
     stopping_reason: str = ""
 
 
+class ParseBranchDTO(BaseModel):
+    """One Stage-1 grammatical bracketing / sense branch with extracted patterns."""
+
+    branch_id: str
+    rank: int
+    branch_kind: str
+    structural_label: str
+    bracketed_formula: str
+    constituents: list[ConstituentTraceDTO] = Field(default_factory=list)
+    candidate_patterns: list[str] = Field(default_factory=list)
+    primary_pattern: str
+    category_id: str | None = None
+    category_path: list[str] = Field(default_factory=list)
+    structural_prior: float
+    contextual_score: float
+    is_primary_branch: bool = False
+    explanation: str = ""
+    semantic_readings: list[str] = Field(default_factory=list)
+    tamlayan_text: str = ""
+    tamlanan_text: str = ""
+    tree_brackets: str = ""
+    grammar_rule: str = ""
+
+
 class PhraseAnalyzeResponse(BaseModel):
     """Complete real-time analysis output for the interactive Turkish Phrase Analyzer."""
 
@@ -145,6 +154,7 @@ class PhraseAnalyzeResponse(BaseModel):
     elapsed_ms: float
     interpretation: PhraseInterpretationDTO
     constituents: list[ConstituentTraceDTO] = Field(default_factory=list)
+    parse_branches: list[ParseBranchDTO] = Field(default_factory=list)
     alternatives: list[AlternativeInterpretationDTO] = Field(default_factory=list)
     token_layers: list[TokenLayerInspectionDTO] = Field(default_factory=list)
     signals: list[SignalTraceItemDTO] = Field(default_factory=list)
@@ -413,7 +423,47 @@ def _build_alternatives(
             )
         )
 
-    # 3. Secondary polysemous word-sense hypotheses from Layer 2 (e.g. Dondurmacı -> industrial)
+    # 3. Stage-1 grammatical/semantic parse branch interpretations not yet listed
+    for branch in analysis.parse_branches:
+        branch_cids = (
+            list(branch.candidate_concept_ids)
+            if branch.candidate_concept_ids
+            else ([branch.target_concept_id] if branch.target_concept_id else [])
+        )
+        for reading_idx, cid in enumerate(branch_cids):
+            if cid not in inducer.specs_by_id:
+                continue
+            if cid in seen_cids or any(
+                cid in inducer.ancestors_by_id.get(active_cid, ())
+                for active_cid in seen_cids
+            ):
+                continue
+            seen_cids.add(cid)
+            path = _concept_path(inducer, cid)
+            reading_note = (
+                branch.semantic_readings[reading_idx]
+                if reading_idx < len(branch.semantic_readings)
+                else branch.explanation
+            )
+            conf_val = round(max(0.45, branch.contextual_score - 0.14 * reading_idx), 3)
+            items.append(
+                AlternativeInterpretationDTO(
+                    rank=len(items) + 1,
+                    category_id=cid,
+                    category_path=path,
+                    confidence=conf_val,
+                    status="soft_alternative",
+                    status_label=_ALTERNATIVE_STATUS_LABELS["soft_alternative"],
+                    summary=(
+                        f"Aşama-1 dal okuması ({branch.structural_label}): "
+                        f"{branch.bracketed_formula} üzerinden '{path[-1]}' yorumu."
+                    ),
+                    rationale=reading_note or branch.explanation,
+                    evidence=[],
+                )
+            )
+
+    # 4. Secondary polysemous word-sense hypotheses from Layer 2 (e.g. Dondurmacı -> industrial)
     for tok in analysis.tokens:
         for hyp in tok.hypotheses[1:4]:
             if (
@@ -451,6 +501,99 @@ def _build_alternatives(
             )
 
     return items
+
+
+def _to_constituent_dto(c: PhraseConstituent) -> ConstituentTraceDTO:
+    return ConstituentTraceDTO(
+        start_token_index=c.start_token_index,
+        end_token_index=c.end_token_index,
+        raw_text=c.raw_text,
+        decomposition=c.decomposition,
+        constituent_role=c.constituent_role,
+        role_label=ROLE_LABELS_TR.get(c.constituent_role, c.constituent_role),
+        multiplier=c.role_weight_multiplier,
+        is_typo_corrected=c.is_typo_corrected,
+        explanation=c.explanation,
+    )
+
+
+def _matches_decision_branch(
+    inducer: KnowledgeGuidedHybridInducer,
+    branch_cid: str | None,
+    dec_cid: str,
+) -> bool:
+    if branch_cid is None:
+        return False
+    return bool(
+        branch_cid == dec_cid
+        or dec_cid in inducer.ancestors_by_id.get(branch_cid, ())
+        or branch_cid in inducer.ancestors_by_id.get(dec_cid, ())
+    )
+
+
+def _build_parse_branch_dtos(
+    inducer: KnowledgeGuidedHybridInducer,
+    analysis: PhraseAnalysisResult,
+    decisions: list[POIClassificationDecision],
+) -> list[ParseBranchDTO]:
+    if not analysis.parse_branches:
+        return []
+    top_dec = decisions[0] if decisions else None
+    scored_rows: list[tuple[float, float, int, ParseBranchDTO]] = []
+    for orig_idx, b in enumerate(analysis.parse_branches):
+        cat_id = b.target_concept_id if b.target_concept_id in inducer.specs_by_id else None
+        cat_path = _concept_path(inducer, cat_id) if cat_id is not None else []
+        ctx_score = b.contextual_score
+        matched_dec = next(
+            (d for d in decisions if _matches_decision_branch(inducer, cat_id, d.category_id)),
+            None,
+        )
+        if matched_dec is not None:
+            if top_dec is not None and matched_dec is top_dec:
+                # Preserve Stage-1 ordering within branches sharing the winning category,
+                # while lifting a context-flipped winner above losing categories.
+                ctx_score = max(
+                    ctx_score,
+                    round(
+                        min(
+                            0.98,
+                            matched_dec.confidence + (0.04 if b.is_primary_branch else 0.02),
+                        ),
+                        3,
+                    ),
+                )
+            else:
+                ctx_score = max(ctx_score, round(matched_dec.confidence, 3))
+        dto = ParseBranchDTO(
+            branch_id=b.branch_id,
+            rank=orig_idx + 1,
+            branch_kind=b.branch_kind,
+            structural_label=b.structural_label,
+            bracketed_formula=b.bracketed_formula,
+            constituents=[_to_constituent_dto(c) for c in b.constituents],
+            candidate_patterns=list(b.candidate_patterns),
+            primary_pattern=b.primary_pattern,
+            category_id=cat_id,
+            category_path=cat_path,
+            structural_prior=b.structural_prior,
+            contextual_score=ctx_score,
+            is_primary_branch=False,
+            explanation=b.explanation,
+            semantic_readings=list(b.semantic_readings),
+            tamlayan_text=b.tamlayan_text,
+            tamlanan_text=b.tamlanan_text,
+            tree_brackets=b.tree_brackets,
+            grammar_rule=b.grammar_rule,
+        )
+        scored_rows.append((-ctx_score, -b.structural_prior, orig_idx, dto))
+
+    scored_rows.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [
+        row[3].model_copy(
+            update={"rank": idx + 1, "is_primary_branch": (idx == 0)}
+        )
+        for idx, row in enumerate(scored_rows)
+    ]
 
 
 def analyze_turkish_phrase(
@@ -499,20 +642,8 @@ def analyze_turkish_phrase(
     signals = inducer.extract_poi_evidence(poi)
     decisions = inducer._classify_from_signals(poi, signals)
 
-    constituents = [
-        ConstituentTraceDTO(
-            start_token_index=c.start_token_index,
-            end_token_index=c.end_token_index,
-            raw_text=c.raw_text,
-            decomposition=c.decomposition,
-            constituent_role=c.constituent_role,
-            role_label=ROLE_LABELS_TR.get(c.constituent_role, c.constituent_role),
-            multiplier=c.role_weight_multiplier,
-            is_typo_corrected=c.is_typo_corrected,
-            explanation=c.explanation,
-        )
-        for c in analysis.constituents
-    ]
+    constituents = [_to_constituent_dto(c) for c in analysis.constituents]
+    parse_branches = _build_parse_branch_dtos(inducer, analysis, decisions)
 
     token_layers: list[TokenLayerInspectionDTO] = []
     for tok in analysis.tokens:
@@ -563,6 +694,7 @@ def analyze_turkish_phrase(
         elapsed_ms=elapsed_ms,
         interpretation=interpretation,
         constituents=constituents,
+        parse_branches=parse_branches,
         alternatives=alternatives,
         token_layers=token_layers,
         signals=[_to_signal_dto(s) for s in signals],

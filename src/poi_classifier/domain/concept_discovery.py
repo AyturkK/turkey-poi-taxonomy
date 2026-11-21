@@ -14,11 +14,11 @@ from poi_classifier.domain.turkish_morphosyntax import (
     CompoundNPAndContextResolver,
     DEFAULT_TURKISH_MORPHOSYNTAX,
     PhraseConstituent,
+    PhraseTokenAnalysis,
     ScoredWordHypothesis,
-    _ascii_fold,
-    _is_pure_ascii,
     _strip_inflectional_for_bootstrap,
     build_default_morphosyntax_resolver,
+    canonical_token_surface,
     describe_compositional_semantics,
 )
 from poi_classifier.domain.turkiye_ontology import (
@@ -68,6 +68,8 @@ class DiscoveredConceptProposal:
     suggested_category_label: str | None
     confidence: float
     linguistic_explanation: str
+    possible_category_labels: tuple[str, ...] = ()
+    left_context_diversity: int = 0
 
 
 def _turkish_capitalize_word(word: str) -> str:
@@ -81,37 +83,7 @@ def _turkish_title_phrase(text: str) -> str:
     return " ".join(_turkish_capitalize_word(w) for w in text.split() if w)
 
 
-def _canonical_token_surface(raw_tok: str, sel: ScoredWordHypothesis | None) -> tuple[str, bool]:
-    """Return canonical Turkish surface form and whether typo/ASCII repair occurred."""
-    raw_norm = normalize_label(raw_tok)
-    if sel is None:
-        return raw_norm, False
-    seg = sel.segmentation
-    root_str = seg.matched_root_surface
-    if _is_pure_ascii(root_str):
-        if (
-            not _is_pure_ascii(seg.root_entry.surface)
-            and _ascii_fold(seg.root_entry.surface) == root_str
-        ):
-            root_str = seg.root_entry.surface
-        else:
-            for bound in seg.root_entry.bound_allomorphs:
-                if not _is_pure_ascii(bound) and _ascii_fold(bound) == root_str:
-                    root_str = bound
-                    break
-    canonical = root_str + "".join(s.surface for s in seg.suffixes)
-    if not canonical:
-        canonical = raw_norm
-    repaired = bool(
-        seg.is_typo_corrected
-        or (
-            raw_norm
-            and _is_pure_ascii(raw_norm)
-            and not _is_pure_ascii(canonical)
-            and _ascii_fold(canonical) == raw_norm
-        )
-    )
-    return canonical, repaired
+_canonical_token_surface = canonical_token_surface
 
 
 def _merge_specs_with_custom_concepts(
@@ -261,6 +233,161 @@ class TurkishConceptDiscoveryEngine:
 
         return None, None, 0.55
 
+    def _extract_from_constituent_sequence(
+        self,
+        *,
+        constituents: Sequence[PhraseConstituent],
+        tokens: Sequence[PhraseTokenAnalysis],
+        branch_concept_id: str | None,
+    ) -> list[
+        tuple[
+            str,  # term_key
+            tuple[str, ...],  # mod_lemmas
+            str,  # head_lemma
+            ConstructionType,
+            str,  # canonical_label
+            str,  # span_decomp
+            bool,  # has_poss3
+            bool,  # repaired
+            str,  # raw_span
+            str | None,  # obs_cid
+            str | None,  # left_prefix_norm
+        ]
+    ]:
+        extracted = []
+        skip_roles = {
+            "PROPER_ENTITY",
+            "PROPER_ACRONYM",
+            "TITLED_PERSON",
+            "LOCATION_QUALIFIER",
+            "PEELED_LEGAL_SHELL",
+            "SUPPRESSED_POSSESSOR_MODIFIER",
+            "ADDRESS_HEAD",
+            "UNRESOLVED",
+        }
+        prefix_roles = {
+            "PROPER_ENTITY",
+            "PROPER_ACRONYM",
+            "TITLED_PERSON",
+            "LOCATION_QUALIFIER",
+            "SUPPRESSED_POSSESSOR_MODIFIER",
+        }
+
+        idx = 0
+        while idx < len(constituents):
+            const = constituents[idx]
+            if const.constituent_role in skip_roles:
+                idx += 1
+                continue
+
+            span_start_c = idx
+            span_tokens = tokens[const.start_token_index : const.end_token_index]
+            mod_tokens = span_tokens[:-1]
+            head_token = span_tokens[-1]
+
+            if (
+                const.constituent_role == "GOVERNING_DOMAIN_MODIFIER"
+                and idx + 1 < len(constituents)
+                and constituents[idx + 1].constituent_role
+                in {"CONCEPT_HEAD", "TRANSPARENT_CONTAINER_HEAD"}
+            ):
+                nxt_const = constituents[idx + 1]
+                combined_tokens = tokens[
+                    const.start_token_index : nxt_const.end_token_index
+                ]
+                mod_tokens = combined_tokens[:-1]
+                head_token = combined_tokens[-1]
+                idx += 2
+                span_decomp = " + ".join(
+                    t.selected_hypothesis.segmentation.format_chain()
+                    if t.selected_hypothesis is not None
+                    else t.raw_token
+                    for t in combined_tokens
+                )
+                raw_span = " ".join(t.raw_token for t in combined_tokens)
+            else:
+                idx += 1
+                span_decomp = const.decomposition
+                raw_span = const.raw_text
+
+            head_sel = head_token.selected_hypothesis
+            head_lemma = (
+                head_sel.root_entry.lemma
+                if head_sel is not None
+                else head_token.normalized_token
+            )
+            has_poss3 = bool(head_sel is not None and head_sel.has_possessive_3sg)
+            has_agentive = bool(head_sel is not None and head_sel.has_agentive)
+            mod_lemmas = tuple(
+                t.selected_hypothesis.root_entry.lemma
+                if t.selected_hypothesis is not None
+                else t.normalized_token
+                for t in mod_tokens
+            )
+
+            if has_agentive and not mod_lemmas:
+                ctype: ConstructionType = "agentive_specialist"
+            elif mod_lemmas:
+                ctype = "possessive_compound" if has_poss3 else "bare_compound"
+            else:
+                ctype = "single_head"
+
+            repaired = False
+            canon_parts: list[str] = []
+            for t in (*mod_tokens, head_token):
+                canon_t, was_rep = _canonical_token_surface(
+                    t.raw_token, t.selected_hypothesis
+                )
+                canon_parts.append(canon_t)
+                if was_rep:
+                    repaired = True
+
+            canonical_label = _turkish_title_phrase(" ".join(canon_parts))
+            canon_norm = normalize_label(canonical_label)
+            term_key = (
+                f"{ctype}:{canon_norm}>{head_lemma}"
+                if mod_lemmas
+                else f"{ctype}:{head_lemma}"
+            )
+
+            obs_cid: str | None = None
+            if branch_concept_id is not None and branch_concept_id in self.specs_by_id:
+                obs_cid = branch_concept_id
+            elif (
+                head_sel is not None
+                and head_sel.sense is not None
+                and head_sel.sense.concept_id is not None
+            ):
+                obs_cid = head_sel.sense.concept_id
+            elif len(mod_tokens) == 1 and mod_tokens[0].selected_hypothesis is not None:
+                m_sel = mod_tokens[0].selected_hypothesis
+                if m_sel.sense is not None and m_sel.sense.concept_id is not None:
+                    obs_cid = m_sel.sense.concept_id
+
+            left_parts = [
+                normalize_label(c.raw_text)
+                for c in constituents[:span_start_c]
+                if c.constituent_role in prefix_roles
+            ]
+            left_prefix = " ".join(p for p in left_parts if p) or None
+
+            extracted.append(
+                (
+                    term_key,
+                    mod_lemmas,
+                    head_lemma,
+                    ctype,
+                    canonical_label,
+                    span_decomp,
+                    has_poss3,
+                    repaired,
+                    raw_span,
+                    obs_cid,
+                    left_prefix,
+                )
+            )
+        return extracted
+
     def discover_concepts(
         self,
         pois: Sequence[POI],
@@ -268,7 +395,7 @@ class TurkishConceptDiscoveryEngine:
         min_support: int = 2,
         include_known_concepts: bool = True,
     ) -> list[DiscoveredConceptProposal]:
-        """Extract recurring compositional concepts/tamlamalar from POIs."""
+        """Extract recurring compositional concepts/tamlamalar across all POI parse branches."""
 
         if min_support < 1:
             raise ValueError("min_support must be at least 1.")
@@ -277,6 +404,10 @@ class TurkishConceptDiscoveryEngine:
         grouped_typo_pois: dict[str, set[str]] = defaultdict(set)
         grouped_variants: dict[str, Counter[str]] = defaultdict(Counter)
         grouped_samples: dict[str, list[str]] = defaultdict(list)
+        grouped_left_contexts: dict[str, set[str]] = defaultdict(set)
+        grouped_concept_votes: dict[str, dict[str, set[str]]] = defaultdict(
+            lambda: defaultdict(set)
+        )
         grouped_meta: dict[
             str,
             tuple[
@@ -299,125 +430,93 @@ class TurkishConceptDiscoveryEngine:
                 continue
 
             seen_keys_in_poi: set[str] = set()
-            constituents = analysis.constituents
-            idx = 0
-            while idx < len(constituents):
-                const: PhraseConstituent = constituents[idx]
+            seen_variants_in_poi: set[tuple[str, str]] = set()
+            has_compound_branch = any(
+                b.branch_kind in {"full_compound", "entity_plus_compound"}
+                for b in analysis.parse_branches
+            )
 
-                # Skip non-concept noise/entity/suppressed constituents
-                if const.constituent_role in {
-                    "PROPER_ENTITY",
-                    "PROPER_ACRONYM",
-                    "TITLED_PERSON",
-                    "LOCATION_QUALIFIER",
-                    "PEELED_LEGAL_SHELL",
-                    "SUPPRESSED_POSSESSOR_MODIFIER",
-                    "ADDRESS_HEAD",
-                    "UNRESOLVED",
-                }:
-                    idx += 1
-                    continue
-
-                span_tokens = analysis.tokens[
-                    const.start_token_index : const.end_token_index
-                ]
-                mod_tokens = span_tokens[:-1]
-                head_token = span_tokens[-1]
-
-                # Bind an adjacent GOVERNING_DOMAIN_MODIFIER immediately preceding a standalone head
+            # Evaluate primary constituents plus all grammatical parse branches
+            candidate_views: list[tuple[Sequence[PhraseConstituent], tuple[str, ...]]] = [
+                (analysis.constituents, ())
+            ]
+            for branch in analysis.parse_branches:
                 if (
-                    const.constituent_role == "GOVERNING_DOMAIN_MODIFIER"
-                    and idx + 1 < len(constituents)
-                    and constituents[idx + 1].constituent_role
-                    in {"CONCEPT_HEAD", "TRANSPARENT_CONTAINER_HEAD"}
+                    branch.branch_kind == "single_head"
+                    and not branch.is_primary_branch
+                    and has_compound_branch
                 ):
-                    nxt_const = constituents[idx + 1]
-                    combined_tokens = analysis.tokens[
-                        const.start_token_index : nxt_const.end_token_index
-                    ]
-                    mod_tokens = combined_tokens[:-1]
-                    head_token = combined_tokens[-1]
-                    idx += 2
-                    span_decomp = " + ".join(
-                        t.selected_hypothesis.segmentation.format_chain()
-                        if t.selected_hypothesis is not None
-                        else t.raw_token
-                        for t in combined_tokens
-                    )
-                    raw_span = " ".join(t.raw_token for t in combined_tokens)
-                else:
-                    idx += 1
-                    span_decomp = const.decomposition
-                    raw_span = const.raw_text
-
-                head_sel = head_token.selected_hypothesis
-                head_lemma = (
-                    head_sel.root_entry.lemma
-                    if head_sel is not None
-                    else head_token.normalized_token
+                    continue
+                branch_cids = branch.candidate_concept_ids or (
+                    (branch.target_concept_id,)
+                    if branch.target_concept_id is not None
+                    else ()
                 )
-                has_poss3 = bool(head_sel is not None and head_sel.has_possessive_3sg)
-                has_agentive = bool(head_sel is not None and head_sel.has_agentive)
-                mod_lemmas = tuple(
-                    t.selected_hypothesis.root_entry.lemma
-                    if t.selected_hypothesis is not None
-                    else t.normalized_token
-                    for t in mod_tokens
-                )
+                candidate_views.append((branch.constituents, branch_cids))
 
-                if has_agentive and not mod_lemmas:
-                    ctype: ConstructionType = "agentive_specialist"
-                elif mod_lemmas:
-                    ctype = (
-                        "possessive_compound" if has_poss3 else "bare_compound"
-                    )
-                else:
-                    ctype = "single_head"
+            for seq_consts, branch_cids in candidate_views:
+                primary_branch_cid = branch_cids[0] if branch_cids else None
+                for (
+                    term_key,
+                    mod_lemmas,
+                    head_lemma,
+                    ctype,
+                    canonical_label,
+                    span_decomp,
+                    has_poss3,
+                    repaired,
+                    raw_span,
+                    obs_cid,
+                    left_prefix,
+                ) in self._extract_from_constituent_sequence(
+                    constituents=seq_consts,
+                    tokens=analysis.tokens,
+                    branch_concept_id=primary_branch_cid,
+                ):
+                    if term_key not in grouped_meta:
+                        grouped_meta[term_key] = (
+                            mod_lemmas,
+                            head_lemma,
+                            ctype,
+                            canonical_label,
+                            span_decomp,
+                            has_poss3,
+                            obs_cid,
+                        )
 
-                repaired = False
-                canon_parts: list[str] = []
-                for t in (*mod_tokens, head_token):
-                    canon_t, was_rep = _canonical_token_surface(
-                        t.raw_token, t.selected_hypothesis
-                    )
-                    canon_parts.append(canon_t)
-                    if was_rep:
-                        repaired = True
+                    if left_prefix:
+                        grouped_left_contexts[term_key].add(left_prefix)
 
-                canonical_label = _turkish_title_phrase(" ".join(canon_parts))
-                term_key = (
-                    f"{ctype}:{':'.join(mod_lemmas)}>{head_lemma}"
-                    if mod_lemmas
-                    else f"{ctype}:{head_lemma}"
-                )
+                    voted_any = False
+                    for cand_cid in branch_cids:
+                        if cand_cid in self.specs_by_id:
+                            grouped_concept_votes[term_key][cand_cid].add(poi.id)
+                            voted_any = True
+                    if obs_cid is not None and obs_cid in self.specs_by_id:
+                        grouped_concept_votes[term_key][obs_cid].add(poi.id)
+                        voted_any = True
+                    if not voted_any:
+                        inferred_cid, _, _ = self._infer_concept_suggestion(
+                            mod_lemmas=mod_lemmas,
+                            head_lemma=head_lemma,
+                            construction_type=ctype,
+                            observed_concept_id=obs_cid,
+                        )
+                        if inferred_cid is not None and inferred_cid in self.specs_by_id:
+                            grouped_concept_votes[term_key][inferred_cid].add(poi.id)
 
-                obs_cid = (
-                    head_sel.sense.concept_id
-                    if head_sel is not None
-                    and head_sel.sense is not None
-                    and head_sel.sense.concept_id is not None
-                    else None
-                )
+                    if (term_key, raw_span) not in seen_variants_in_poi:
+                        seen_variants_in_poi.add((term_key, raw_span))
+                        grouped_variants[term_key][raw_span] += 1
 
-                if term_key not in grouped_meta:
-                    grouped_meta[term_key] = (
-                        mod_lemmas,
-                        head_lemma,
-                        ctype,
-                        canonical_label,
-                        span_decomp,
-                        has_poss3,
-                        obs_cid,
-                    )
+                    if repaired:
+                        grouped_typo_pois[term_key].add(poi.id)
 
-                grouped_variants[term_key][raw_span] += 1
-                if repaired:
-                    grouped_typo_pois[term_key].add(poi.id)
-                if term_key not in seen_keys_in_poi:
-                    seen_keys_in_poi.add(term_key)
-                    grouped_pois[term_key].add(poi.id)
-                    if len(grouped_samples[term_key]) < 5:
-                        grouped_samples[term_key].append(raw_name)
+                    if term_key not in seen_keys_in_poi:
+                        seen_keys_in_poi.add(term_key)
+                        grouped_pois[term_key].add(poi.id)
+                        if len(grouped_samples[term_key]) < 5:
+                            grouped_samples[term_key].append(raw_name)
 
         proposals: list[DiscoveredConceptProposal] = []
         for term_key, poi_ids in grouped_pois.items():
@@ -433,20 +532,41 @@ class TurkishConceptDiscoveryEngine:
                 obs_cid,
             ) = grouped_meta[term_key]
 
+            canon_stripped = tuple(
+                _strip_inflectional_for_bootstrap(tok)
+                for tok in TOKEN_PATTERN.findall(canonical_label)
+            )
             is_known = (
                 (head_lemma in self._known_agentives)
                 if ctype == "agentive_specialist"
-                else ((*mod_lemmas, head_lemma) in self._known_phrases)
+                else (
+                    (*mod_lemmas, head_lemma) in self._known_phrases
+                    or canon_stripped in self._known_phrases
+                )
             )
             if not include_known_concepts and is_known:
                 continue
 
+            votes_by_cid = grouped_concept_votes.get(term_key, {})
+            ordered_votes = sorted(
+                votes_by_cid.items(),
+                key=lambda kv: (-len(kv[1]), kv[0]),
+            )
+            top_voted_cid = ordered_votes[0][0] if ordered_votes else obs_cid
             sug_cid, sug_label, conf = self._infer_concept_suggestion(
                 mod_lemmas=mod_lemmas,
                 head_lemma=head_lemma,
                 construction_type=ctype,
-                observed_concept_id=obs_cid,
+                observed_concept_id=top_voted_cid,
             )
+            possible_labels_list: list[str] = []
+            for cid_k, _ in ordered_votes:
+                lbl = self.specs_by_id[cid_k].label
+                if lbl not in possible_labels_list:
+                    possible_labels_list.append(lbl)
+            if not possible_labels_list and sug_label is not None:
+                possible_labels_list.append(sug_label)
+
             mod_last = mod_lemmas[-1] if mod_lemmas else None
             mod_role = (
                 _MODIFIER_SEMANTIC_ROLES.get(head_lemma, "uzmanlık konusu")
@@ -495,6 +615,8 @@ class TurkishConceptDiscoveryEngine:
                     suggested_category_label=sug_label,
                     confidence=conf,
                     linguistic_explanation=explanation,
+                    possible_category_labels=tuple(possible_labels_list),
+                    left_context_diversity=len(grouped_left_contexts.get(term_key, ())),
                 )
             )
 

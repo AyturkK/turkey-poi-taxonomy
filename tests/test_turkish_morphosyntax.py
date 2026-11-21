@@ -666,3 +666,152 @@ def test_turkish_concept_discovery_engine_discovers_compounds_and_recovers_typos
     boza = next(p for p in boza_props if p.canonical_label == "Boza Salonu")
     assert boza.suggested_concept_id == "food.drinks.boza"
     assert boza.is_novel_discovery is False
+
+
+def test_hava_dondurma_tesisi_prefilters_unbound_head_and_emits_two_structural_branches() -> None:
+    analysis = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("Hava Dondurma Tesisi")
+    assert len(analysis.parse_branches) == 2
+    by_kind = {b.branch_kind: b for b in analysis.parse_branches}
+
+    assert set(by_kind.keys()) == {"full_compound", "entity_plus_compound"}
+
+    b_full = by_kind["full_compound"]
+    assert "hava dondurma tesisi" in b_full.candidate_patterns
+    assert "dondurma tesisi" in b_full.candidate_patterns
+    assert b_full.target_concept_id == "services.business.industrial"
+    assert len(b_full.constituents) == 1
+    assert b_full.constituents[0].constituent_role == "COMPOUND_CONCEPT_HEAD"
+
+    b_ent_comp = by_kind["entity_plus_compound"]
+    assert b_ent_comp.candidate_patterns == ("dondurma tesisi",)
+    assert [c.constituent_role for c in b_ent_comp.constituents] == [
+        "PROPER_ENTITY",
+        "COMPOUND_CONCEPT_HEAD",
+    ]
+    assert b_ent_comp.constituents[0].raw_text == "Hava"
+    assert b_ent_comp.constituents[1].raw_text == "Dondurma Tesisi"
+    # Stage-2 evaluates both semantic readings over the bound tamlanan compound
+    assert {
+        "services.business.industrial",
+        "food.bakery_dessert.patisserie",
+    }.issubset(set(b_ent_comp.candidate_concept_ids))
+    assert len(b_ent_comp.semantic_readings) == 2
+
+    # Constituent grouping never leaves "Tesisi" dangling alone
+    assert all(
+        c.constituent_role != "TRANSPARENT_CONTAINER_HEAD"
+        for c in analysis.constituents
+    )
+
+
+def test_multi_branch_concept_discovery_finds_shared_dondurma_tesisi_across_pois() -> None:
+    from poi_classifier.domain.concept_discovery import TurkishConceptDiscoveryEngine
+
+    corpus = [
+        POI(id="d1", name="Hava Dondurma Tesisi"),
+        POI(id="d2", name="Akdeniz Dondurma Tesisi"),
+        POI(id="d3", name="Maraş Dondurma Tesisi"),
+    ]
+    engine = TurkishConceptDiscoveryEngine()
+    proposals = engine.discover_concepts(corpus, min_support=2)
+    by_label = {p.canonical_label: p for p in proposals}
+
+    assert "Dondurma Tesisi" in by_label
+    assert "Hava Dondurma Tesisi" not in by_label
+    prop = by_label["Dondurma Tesisi"]
+    assert prop.support == 3
+    assert prop.left_context_diversity == 3
+    assert prop.is_novel_discovery is True
+    assert {"Sanayi ve Üretim", "Pastaneler"}.issubset(
+        set(prop.possible_category_labels)
+    )
+
+
+def test_chained_nominal_compound_generates_tamlayan_tamlanan_branches() -> None:
+    res3 = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("çaykur çiftlik fabrikası")
+    splits3 = {(b.tamlayan_text, b.tamlanan_text) for b in res3.parse_branches}
+    assert splits3 == {
+        ("çaykur", "çiftlik fabrikası"),
+        ("çaykur çiftlik", "fabrikası"),
+    }
+
+    res4 = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("çaykur çiftlik çay fabrikası")
+    splits4 = {(b.tamlayan_text, b.tamlanan_text) for b in res4.parse_branches}
+    assert splits4 == {
+        ("çaykur", "çiftlik çay fabrikası"),
+        ("çaykur çiftlik", "çay fabrikası"),
+        ("çaykur çiftlik çay", "fabrikası"),
+    }
+    primary4 = next(b for b in res4.parse_branches if b.is_primary_branch)
+    assert (primary4.tamlayan_text, primary4.tamlanan_text) == (
+        "çaykur çiftlik",
+        "çay fabrikası",
+    )
+
+    # Internal 3sg possessive ("Bankası") blocks ungrammatical "[İş] + [Bankası Müzesi]"
+    res_bank = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("İş Bankası Müzesi")
+    assert [(b.tamlayan_text, b.tamlanan_text) for b in res_bank.parse_branches] == [
+        ("İş Bankası", "Müzesi")
+    ]
+
+
+def test_formal_turkish_np_cyk_grammar_generates_complete_constituency_trees() -> None:
+    # 1. 4-token Akköy Park Çay Bahçesi yields all 5 Catalan trees, ranking [[Akköy Park] [Çay Bahçesi]] #1
+    akkoy = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("Akköy Park Çay Bahçesi")
+    akkoy_trees = {b.tree_brackets for b in akkoy.parse_branches}
+    assert akkoy_trees == {
+        "[[Akköy Park] [Çay Bahçesi]]",
+        "[Akköy [Park [Çay Bahçesi]]]",
+        "[Akköy [[Park Çay] Bahçesi]]",
+        "[[[Akköy Park] Çay] Bahçesi]",
+        "[[Akköy [Park Çay]] Bahçesi]",
+    }
+    top_akkoy = akkoy.parse_branches[0]
+    assert top_akkoy.is_primary_branch is True
+    assert top_akkoy.tree_brackets == "[[Akköy Park] [Çay Bahçesi]]"
+    assert (top_akkoy.tamlayan_text, top_akkoy.tamlanan_text) == (
+        "Akköy Park",
+        "Çay Bahçesi",
+    )
+    assert [c.raw_text for c in top_akkoy.constituents] == [
+        "Akköy Park",
+        "Çay Bahçesi",
+    ]
+
+    # 2. Double-compound zincirleme tamlamalar (NP_POSS + NP_POSS) uniquely parse into 1 strict tree
+    kultur = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("İş Bankası Kültür Merkezi")
+    assert [b.tree_brackets for b in kultur.parse_branches] == [
+        "[[İş Bankası] [Kültür Merkezi]]"
+    ]
+    tip = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("İstanbul Üniversitesi Tıp Fakültesi")
+    assert [b.tree_brackets for b in tip.parse_branches] == [
+        "[[İstanbul Üniversitesi] [Tıp Fakültesi]]"
+    ]
+
+    # 3. Türk Dil Kurumu Sözlüğü yields all 3 strict Turkish syntactic trees
+    tdk = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("Türk Dil Kurumu Sözlüğü")
+    assert {b.tree_brackets for b in tdk.parse_branches} == {
+        "[[Türk [Dil Kurumu]] Sözlüğü]",
+        "[[[Türk Dil] Kurumu] Sözlüğü]",
+        "[Türk [[Dil Kurumu] Sözlüğü]]",
+    }
+
+    # 4. Definite genitive compound (Ali Usta'nın Çay Bahçesi) fuses apostrophe-genitive
+    #    and forbids ungrammatical "[[[Ali Usta'nın] Çay] Bahçesi]"
+    ali = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("Ali Usta'nın Çay Bahçesi")
+    assert {b.tree_brackets for b in ali.parse_branches} == {
+        "[[Ali Usta'nın] [Çay Bahçesi]]",
+        "[Ali [Usta'nın [Çay Bahçesi]]]",
+    }
+    assert ali.parse_branches[0].tree_brackets == "[[Ali Usta'nın] [Çay Bahçesi]]"
+
+    # 5. Clause-initial proper-name homograph ("Hakkı") & colloquial dropped-possessive fallback
+    hakki = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("Hakkı Usta Lokantası")
+    assert {b.tree_brackets for b in hakki.parse_branches} == {
+        "[[Hakkı Usta] Lokantası]",
+        "[Hakkı [Usta Lokantası]]",
+    }
+    cafe = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase("Kadıköy Belediyesi Cafe")
+    assert [b.tree_brackets for b in cafe.parse_branches] == [
+        "[[Kadıköy Belediyesi] Cafe]"
+    ]

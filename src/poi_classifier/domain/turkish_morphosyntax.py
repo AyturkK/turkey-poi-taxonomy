@@ -38,11 +38,18 @@ import re
 from typing import Literal
 
 from poi_classifier.concept_extraction.phrase import TOKEN_PATTERN
+from poi_classifier.domain.turkish_np_grammar import (
+    GRAMMAR_RULE_LABELS_TR,
+    SyntaxTreeNode,
+    TurkishNPChartParser,
+)
 from poi_classifier.domain.turkiye_ontology import (
     TURKIYE_ONTOLOGY_SPECS,
     OntologyConceptSpec,
 )
 from poi_classifier.text import normalize_label
+
+_NP_CHART_PARSER = TurkishNPChartParser()
 
 # ---------------------------------------------------------------------------
 # Public Types & Data Contracts
@@ -107,6 +114,13 @@ ConstituentRole = Literal[
     "ADDRESS_HEAD",
     "PEELED_LEGAL_SHELL",
     "UNRESOLVED",
+]
+
+BranchKind = Literal[
+    "full_compound",
+    "entity_plus_compound",
+    "entity_plus_compositional",
+    "single_head",
 ]
 
 
@@ -270,6 +284,31 @@ class PhraseConstituent:
 
 
 @dataclass(frozen=True)
+class PhraseParseBranch:
+    """Stage-1 grammatical bracketing & semantic-sense branch with candidate patterns."""
+
+    branch_id: str
+    branch_kind: BranchKind
+    structural_label: str
+    bracketed_formula: str
+    constituents: tuple[PhraseConstituent, ...]
+    candidate_patterns: tuple[str, ...]
+    primary_pattern: str
+    target_concept_id: str | None
+    target_sense_label: str | None
+    structural_prior: float
+    contextual_score: float
+    is_primary_branch: bool = False
+    explanation: str = ""
+    candidate_concept_ids: tuple[str, ...] = ()
+    semantic_readings: tuple[str, ...] = ()
+    tamlayan_text: str = ""
+    tamlanan_text: str = ""
+    tree_brackets: str = ""
+    grammar_rule: str = ""
+
+
+@dataclass(frozen=True)
 class PhraseAnalysisResult:
     """Layer-3 full morpho-syntactic analysis of a POI name or short phrase."""
 
@@ -279,6 +318,7 @@ class PhraseAnalysisResult:
     clause_boundaries: tuple[tuple[int, int], ...] = ()
     candidate_signals: tuple[TokenSignalAdjustment, ...] = ()
     constituents: tuple[PhraseConstituent, ...] = ()
+    parse_branches: tuple[PhraseParseBranch, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -2430,6 +2470,62 @@ _HEAD_SEMANTIC_ROLES: dict[str, str] = {
 }
 
 
+PHRASE_ROLE_LABELS_TR: dict[str, str] = {
+    "CONCEPT_HEAD": "Kavram Başı (Mekân)",
+    "COMPOUND_CONCEPT_HEAD": "Bileşik Kavram Başı",
+    "COMPOUND_CONCEPT_MODIFIER": "Tür / Kavram Tamlayanı",
+    "PRIMARY_CONCRETE_HEAD": "Somut Mekân Başı",
+    "TRANSPARENT_CONTAINER_HEAD": "Saydam / Taşıyıcı Baş",
+    "GOVERNING_DOMAIN_MODIFIER": "Alan Tamlayanı",
+    "SUPPRESSED_POSSESSOR_MODIFIER": "Bastırılan Tamlayan",
+    "PROPER_ACRONYM": "Özel Ad (Kısaltma)",
+    "TITLED_PERSON": "Ünvanlı Kişi / Özel Ad",
+    "PROPER_ENTITY": "Özel Ad / Marka",
+    "PROPER_MODIFIER": "Özel Ad",
+    "HONORIFIC_TITLE": "Ünvan",
+    "LOCATION_QUALIFIER": "Yer Belirteci",
+    "ADDRESS_HEAD": "Adres / Konum Başı",
+    "PEELED_LEGAL_SHELL": "Soyulan Hukuki Kabuk",
+    "UNRESOLVED": "Sözlük Dışı / Belirsiz",
+}
+
+
+def canonical_token_surface(
+    raw_tok: str,
+    sel: ScoredWordHypothesis | None,
+) -> tuple[str, bool]:
+    """Return canonical Turkish surface form and whether typo/ASCII repair occurred."""
+    raw_norm = normalize_label(raw_tok)
+    if sel is None:
+        return raw_norm, False
+    seg = sel.segmentation
+    root_str = seg.matched_root_surface
+    if _is_pure_ascii(root_str):
+        if (
+            not _is_pure_ascii(seg.root_entry.surface)
+            and _ascii_fold(seg.root_entry.surface) == root_str
+        ):
+            root_str = seg.root_entry.surface
+        else:
+            for bound in seg.root_entry.bound_allomorphs:
+                if not _is_pure_ascii(bound) and _ascii_fold(bound) == root_str:
+                    root_str = bound
+                    break
+    canonical = root_str + "".join(s.surface for s in seg.suffixes)
+    if not canonical:
+        canonical = raw_norm
+    repaired = bool(
+        seg.is_typo_corrected
+        or (
+            raw_norm
+            and _is_pure_ascii(raw_norm)
+            and not _is_pure_ascii(canonical)
+            and _ascii_fold(canonical) == raw_norm
+        )
+    )
+    return canonical, repaired
+
+
 def describe_compositional_semantics(
     modifier_lemmas: Sequence[str],
     head_lemma: str,
@@ -2960,7 +3056,7 @@ class CompoundNPAndContextResolver:
                     i = p_end
                     continue
 
-                # 3. Compound concept modifier(s) (or same-branch modifier on possessive concrete head) + head
+                # 3. Compound concept modifier(s) (or same-branch / governing modifier on possessive head) + head
                 if role == "COMPOUND_CONCEPT_MODIFIER" or (
                     role == "GOVERNING_DOMAIN_MODIFIER"
                     and i + 1 < c_end
@@ -2969,6 +3065,7 @@ class CompoundNPAndContextResolver:
                         "COMPOUND_CONCEPT_MODIFIER",
                         "GOVERNING_DOMAIN_MODIFIER",
                         "PRIMARY_CONCRETE_HEAD",
+                        "TRANSPARENT_CONTAINER_HEAD",
                     }
                 ):
                     j = i + 1
@@ -2990,7 +3087,8 @@ class CompoundNPAndContextResolver:
                         )
                         or (
                             role == "GOVERNING_DOMAIN_MODIFIER"
-                            and token_roles[j] == "PRIMARY_CONCRETE_HEAD"
+                            and token_roles[j]
+                            in {"PRIMARY_CONCRETE_HEAD", "TRANSPARENT_CONTAINER_HEAD"}
                             and j in clause_concept_head_indices
                             and selected_per_token[j] is not None
                             and selected_per_token[j].has_possessive_3sg  # type: ignore[union-attr]
@@ -3228,6 +3326,817 @@ class CompoundNPAndContextResolver:
             return left_cid.split(".")[:2] == head_cid.split(".")[:2]
         return True
 
+    @staticmethod
+    def _collect_distinct_concept_hypotheses(
+        k: int,
+        raw_hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]],
+        hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]],
+    ) -> list[ScoredWordHypothesis]:
+        """Collect deduped non-PROPER lexical hypotheses for token k across pre/post-context."""
+        best_by_cid: dict[str, tuple[float, ScoredWordHypothesis]] = {}
+        for source_weight, src in (
+            (1.2, hyps_per_token[k]),
+            (1.0, raw_hyps_per_token[k]),
+        ):
+            for h in src:
+                if (
+                    h.morphotactic_prob < 0.25
+                    or h.sense is None
+                    or h.sense.concept_id is None
+                    or h.sense.sense_id.startswith("PROPER")
+                ):
+                    continue
+                cid = h.sense.concept_id
+                rank_score = (
+                    h.combined_word_prob * source_weight + h.sense.prior * 0.25
+                )
+                prev = best_by_cid.get(cid)
+                if prev is None or rank_score > prev[0]:
+                    best_by_cid[cid] = (rank_score, h)
+        ordered = sorted(
+            best_by_cid.values(),
+            key=lambda item: (-item[0], item[1].segmentation.format_chain()),
+        )
+        return [h for _, h in ordered]
+
+    @staticmethod
+    def _context_keyword_hits(
+        hyp: ScoredWordHypothesis,
+        start_idx: int,
+        end_idx: int,
+        skip_idx: int,
+        norm_tokens: Sequence[str],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+    ) -> int:
+        if hyp.sense is None or not hyp.sense.context_boost_keywords:
+            return 0
+        boost_folded = {
+            _ascii_fold(normalize_label(kw))
+            for kw in hyp.sense.context_boost_keywords
+        }
+        hits = 0
+        for idx in range(start_idx, end_idx):
+            if idx == skip_idx:
+                continue
+            cand = {_ascii_fold(norm_tokens[idx])}
+            sel_i = selected_per_token[idx]
+            if sel_i is not None:
+                cand.add(_ascii_fold(sel_i.root_entry.lemma))
+            if cand & boost_folded:
+                hits += 1
+        return hits
+
+    @staticmethod
+    def _format_branch_formula(constituents: Sequence[PhraseConstituent]) -> str:
+        return " + ".join(
+            f"[{c.raw_text} ({PHRASE_ROLE_LABELS_TR.get(c.constituent_role, c.constituent_role)})]"
+            for c in constituents
+        )
+
+    @staticmethod
+    def _build_branch_prefix_constituents(
+        prefix_start: int,
+        prefix_end: int,
+        *,
+        raw_tokens: Sequence[str],
+        primary_constituents: Sequence[PhraseConstituent],
+    ) -> list[PhraseConstituent]:
+        """Build prefix constituents, preserving titled/location/suppressed spans and bracketing entity text."""
+        if prefix_end <= prefix_start:
+            return []
+        preserved_roles = {
+            "TITLED_PERSON",
+            "PROPER_ACRONYM",
+            "LOCATION_QUALIFIER",
+            "SUPPRESSED_POSSESSOR_MODIFIER",
+        }
+        result: list[PhraseConstituent] = []
+        cursor = prefix_start
+        for const in primary_constituents:
+            if const.end_token_index <= cursor or const.start_token_index >= prefix_end:
+                continue
+            if (
+                const.constituent_role in preserved_roles
+                and const.start_token_index >= cursor
+                and const.end_token_index <= prefix_end
+            ):
+                if const.start_token_index > cursor:
+                    span_txt = " ".join(
+                        raw_tokens[cursor : const.start_token_index]
+                    )
+                    result.append(
+                        PhraseConstituent(
+                            start_token_index=cursor,
+                            end_token_index=const.start_token_index,
+                            raw_text=span_txt,
+                            decomposition=span_txt,
+                            constituent_role="PROPER_ENTITY",
+                            role_weight_multiplier=0.95,
+                            explanation=f"Özel ad / marka öbeği adayı: '{span_txt}'",
+                        )
+                    )
+                result.append(const)
+                cursor = const.end_token_index
+        if cursor < prefix_end:
+            span_txt = " ".join(raw_tokens[cursor:prefix_end])
+            result.append(
+                PhraseConstituent(
+                    start_token_index=cursor,
+                    end_token_index=prefix_end,
+                    raw_text=span_txt,
+                    decomposition=span_txt,
+                    constituent_role="PROPER_ENTITY",
+                    role_weight_multiplier=0.95,
+                    explanation=f"Özel ad / marka öbeği adayı: '{span_txt}'",
+                )
+            )
+        return result
+
+    def _score_and_materialize_syntax_tree(
+        self,
+        tree: SyntaxTreeNode,
+        *,
+        branch_index: int,
+        c_start: int,
+        eff_idx: int,
+        raw_tokens: Sequence[str],
+        norm_tokens: Sequence[str],
+        raw_hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]],
+        hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+        token_roles: Sequence[PhraseRole],
+        title_indices: set[int],
+        titled_person_indices: set[int],
+        primary_constituents: Sequence[PhraseConstituent],
+        outer_prefix: Sequence[PhraseConstituent],
+        trailing_after_head: Sequence[PhraseConstituent],
+        lexicon_compound_spans: set[tuple[int, int]],
+    ) -> PhraseParseBranch:
+        """Stage-2 Semantic & Contextual evaluation of a Stage-1 CYK SyntaxTreeNode."""
+
+        def _assemble(core: Sequence[PhraseConstituent]) -> tuple[PhraseConstituent, ...]:
+            return tuple([*outer_prefix, *core, *trailing_after_head])
+
+        head_sel = selected_per_token[eff_idx]
+        head_role = head_sel.effective_head_role if head_sel is not None else None
+        head_lemma = _token_lemma_or_norm(norm_tokens[eff_idx], head_sel)
+        head_canon, _ = canonical_token_surface(raw_tokens[eff_idx], head_sel)
+        head_chain = (
+            head_sel.segmentation.format_chain()
+            if head_sel is not None
+            else raw_tokens[eff_idx]
+        )
+        head_direct_hyps = self._collect_distinct_concept_hypotheses(
+            eff_idx, raw_hyps_per_token, hyps_per_token
+        )
+        raw_head_standalone = next(
+            (
+                h
+                for h in raw_hyps_per_token[eff_idx]
+                if h.morphotactic_prob >= 0.25
+                and h.sense is not None
+                and h.sense.concept_id is not None
+                and not h.sense.sense_id.startswith("PROPER")
+            ),
+            None,
+        )
+        span_len = eff_idx - c_start + 1
+        head_mod_hyp_list = (
+            self._collect_distinct_concept_hypotheses(
+                eff_idx - 1, raw_hyps_per_token, hyps_per_token
+            )
+            if span_len >= 2
+            else []
+        )
+        comp_sense = (
+            self.lexicon.get_compound_sense(
+                _token_lemma_or_norm(
+                    norm_tokens[eff_idx - 1], selected_per_token[eff_idx - 1]
+                ),
+                head_lemma,
+            )
+            if span_len >= 2
+            else None
+        )
+
+        brackets = tree.format_brackets()
+        rule_label = GRAMMAR_RULE_LABELS_TR.get(tree.rule, tree.rule)
+        all_nodes = tree.collect_all_nodes()
+        node_spans = {(n.start_token, n.end_token): n for n in all_nodes}
+
+        # --- Case 1: Single-unit leaf phrase (e.g. "Dondurmacı", "Tesisi") ---
+        if tree.is_leaf:
+            top_hh = head_direct_hyps[0] if head_direct_hyps else head_sel
+            tok_canon, _ = canonical_token_surface(raw_tokens[eff_idx], top_hh)
+            s_const = PhraseConstituent(
+                start_token_index=tree.start_token,
+                end_token_index=tree.end_token,
+                raw_text=tree.raw_text,
+                decomposition=(
+                    top_hh.segmentation.format_chain()
+                    if top_hh is not None
+                    else tree.raw_text
+                ),
+                constituent_role=(
+                    "TRANSPARENT_CONTAINER_HEAD"
+                    if head_role == "CONTAINER_HEAD"
+                    else (
+                        "ADDRESS_HEAD"
+                        if head_role == "ADDRESS_HEAD"
+                        else "CONCEPT_HEAD"
+                    )
+                ),
+                role_weight_multiplier=1.0,
+                explanation=(
+                    f"Katman 2 birincil hipotezi: {top_hh.format_chain(include_functions=True)}"
+                    if top_hh is not None
+                    else f"Tekil sözcük '{tree.raw_text}'"
+                ),
+            )
+            assembled_s1 = _assemble([s_const])
+            s1_cids = tuple(
+                dict.fromkeys(
+                    h.sense.concept_id
+                    for h in head_direct_hyps
+                    if h.sense is not None and h.sense.concept_id is not None
+                )
+            )
+            s1_readings = tuple(
+                f"{h.sense.label} ({h.segmentation.format_chain()})"
+                for h in head_direct_hyps
+                if h.sense is not None
+            )
+            return PhraseParseBranch(
+                branch_id=f"c{c_start}:tree_{branch_index}",
+                branch_kind="single_head",
+                structural_label=rule_label,
+                bracketed_formula=self._format_branch_formula(assembled_s1),
+                constituents=assembled_s1,
+                candidate_patterns=(tok_canon,),
+                primary_pattern=tok_canon,
+                target_concept_id=s1_cids[0] if s1_cids else None,
+                target_sense_label=(
+                    top_hh.sense.label
+                    if top_hh is not None and top_hh.sense is not None
+                    else None
+                ),
+                structural_prior=round(tree.structural_prior, 3),
+                contextual_score=round(
+                    top_hh.combined_word_prob if top_hh is not None else 0.5, 3
+                ),
+                explanation=(
+                    f"'{tree.raw_text}' tekil kavram başı olarak okunur; "
+                    f"sonraki aşamada morfolojik/anlam hipotezleri değerlendirilir."
+                ),
+                candidate_concept_ids=s1_cids,
+                semantic_readings=s1_readings,
+                tamlayan_text="",
+                tamlanan_text=tree.raw_text,
+                tree_brackets=brackets,
+                grammar_rule=rule_label,
+            )
+
+        # --- Case 2: Recursive Binary Tree (tree.left = Tamlayan, tree.right = Tamlanan) ---
+        assert tree.left is not None and tree.right is not None
+        left_node = tree.left
+        right_node = tree.right
+        tamlayan_text = left_node.raw_text
+        tamlanan_text = right_node.raw_text
+
+        # Check whether the 2-token head compound (eff_idx-1, eff_idx+1) is intact in this tree
+        tail_two_span = (eff_idx - 1, eff_idx + 1)
+        has_intact_tail_compound = tail_two_span in node_spans and not node_spans[tail_two_span].is_leaf
+
+        # Check if all pre-head tokens are common modifiers (for unified full compound on CONTAINER_HEAD)
+        all_pre_head_common = (
+            span_len >= 3
+            and head_role == "CONTAINER_HEAD"
+            and all(
+                t not in title_indices
+                and t not in titled_person_indices
+                and not _is_toponym_token(norm_tokens[t], selected_per_token[t])
+                and selected_per_token[t] is not None
+                and token_roles[t] != "SUPPRESSED_POSSESSOR_MODIFIER"
+                and selected_per_token[t].effective_head_role != "CONCRETE_HEAD"  # type: ignore[union-attr]
+                and (
+                    self._is_compound_modifier_token(
+                        norm_tokens[t], selected_per_token[t]
+                    )
+                    or (
+                        selected_per_token[t].sense is not None  # type: ignore[union-attr]
+                        and selected_per_token[t].sense.concept_id is not None  # type: ignore[union-attr]
+                        and not selected_per_token[t].sense.sense_id.startswith("PROPER")  # type: ignore[union-attr]
+                    )
+                )
+                for t in range(c_start, eff_idx)
+            )
+        )
+        is_unified_full_compound = (
+            all_pre_head_common and right_node.is_leaf and right_node.start_token == eff_idx
+        )
+
+        # --- Bottom-up Stage-2 Semantic Cohesion Scoring (no hardcoded phrase checks) ---
+        # Start from a normalized base around 0.72 so bonuses/penalties rank cleanly in [0.35, 0.96]
+        sem_score = 0.68 + (tree.structural_prior - 0.75) * 0.25
+        if tree.is_colloquial_fallback:
+            sem_score -= 0.14
+
+        # S1: Registered lexicon compound preservation (+0.18) vs breaking (-0.14)
+        for comp_span in lexicon_compound_spans:
+            if comp_span in node_spans and not node_spans[comp_span].is_leaf:
+                sem_score += 0.18
+            else:
+                sem_score -= 0.14
+
+        # S2: Cohesive 2-token place/entity/genitive modifier subtree inside Tamlayan (e.g. [Akköy Park], [Çaykur Çiftlik], [Ali Usta'nın])
+        for n in all_nodes:
+            if (
+                not n.is_leaf
+                and n.end_token <= eff_idx
+                and n.left is not None
+                and n.right is not None
+                and n.left.is_leaf
+                and n.right.is_leaf
+            ):
+                l_idx = n.left.start_token
+                r_idx = n.right.start_token
+                l_sel = selected_per_token[l_idx]
+                r_sel = selected_per_token[r_idx]
+                l_is_entity_or_mod = (
+                    l_sel is None
+                    or _is_toponym_token(norm_tokens[l_idx], l_sel)
+                    or token_roles[l_idx] in {"PROPER_MODIFIER", "LOCATION_QUALIFIER", "UNRESOLVED"}
+                    or l_sel.effective_pos == "ADJ"
+                    or self._is_compound_modifier_token(norm_tokens[l_idx], l_sel)
+                )
+                r_is_place_or_poss = (
+                    n.category in {"NP_POSS", "NP_GEN"}
+                    or (
+                        r_sel is not None
+                        and (
+                            r_sel.effective_head_role in {"CONCRETE_HEAD", "CONTAINER_HEAD"}
+                            or self._is_compound_modifier_token(norm_tokens[r_idx], r_sel)
+                        )
+                    )
+                )
+                if l_is_entity_or_mod and r_is_place_or_poss:
+                    sem_score += 0.09
+                elif (
+                    l_sel is not None
+                    and l_sel.effective_head_role == "CONCRETE_HEAD"
+                    and r_idx == eff_idx - 1
+                    and self._is_compound_modifier_token(norm_tokens[r_idx], r_sel)
+                ):
+                    # Penalize awkward grouping like [Park Çay] when Çay belongs to Bahçesi
+                    sem_score -= 0.08
+
+        # S3: Modifier–head compatibility inside subtrees containing the final head eff_idx
+        if has_intact_tail_compound and span_len >= 2:
+            if token_roles[eff_idx - 1] in {
+                "COMPOUND_CONCEPT_MODIFIER",
+                "GOVERNING_DOMAIN_MODIFIER",
+            }:
+                sem_score += 0.10
+            elif token_roles[eff_idx - 1] == "SUPPRESSED_POSSESSOR_MODIFIER":
+                sem_score -= 0.09
+
+        # Penalize binding a cross-sector concrete head directly onto the compound head inside tree.right
+        # (e.g. [Akköy [Park [Çay Bahçesi]]] where Park competes with Çay Bahçesi inside Tamlanan)
+        if not right_node.is_leaf and right_node.left is not None:
+            rl = right_node.left
+            if rl.is_leaf and token_roles[rl.start_token] == "SUPPRESSED_POSSESSOR_MODIFIER":
+                sem_score -= 0.09
+
+        # S4: Transparent container head left-branching evaluation
+        best_full_ctx_hits = 0
+        best_mod_hyp_full: ScoredWordHypothesis | None = selected_per_token[eff_idx - 1]
+        if head_role == "CONTAINER_HEAD" and right_node.is_leaf:
+            if is_unified_full_compound and head_mod_hyp_list:
+                scored_mods = []
+                for mh in head_mod_hyp_list:
+                    hits = self._context_keyword_hits(
+                        mh,
+                        c_start,
+                        eff_idx + 1,
+                        eff_idx - 1,
+                        norm_tokens,
+                        selected_per_token,
+                    )
+                    scored_mods.append((mh.combined_word_prob * (2.5 ** min(hits, 2)), hits, mh))
+                scored_mods.sort(key=lambda it: -it[0])
+                best_full_ctx_hits, best_mod_hyp_full = scored_mods[0][1], scored_mods[0][2]
+                sem_score += 0.12 + 0.05 * best_full_ctx_hits
+            else:
+                sem_score -= 0.14
+        elif (
+            right_node.is_leaf
+            and span_len >= 2
+            and comp_sense is None
+            and token_roles[eff_idx - 1]
+            in {
+                "PROPER_MODIFIER",
+                "SUPPRESSED_POSSESSOR_MODIFIER",
+                "LOCATION_QUALIFIER",
+                "HONORIFIC_TITLE",
+                "UNRESOLVED",
+            }
+        ):
+            sem_score += 0.12
+
+        # --- S5: Determine Stage-2 semantic readings & concept IDs for this tree ---
+        branch_cids: list[str] = []
+        branch_readings: list[str] = []
+        mod_chosen_for_tail: ScoredWordHypothesis | None = selected_per_token[eff_idx - 1]
+        target_cid: str | None = None
+        target_lbl: str | None = None
+
+        if is_unified_full_compound:
+            if comp_sense is not None and comp_sense.concept_id is not None:
+                target_cid = comp_sense.concept_id
+                target_lbl = comp_sense.label
+            elif best_mod_hyp_full is not None and best_mod_hyp_full.sense is not None:
+                target_cid = best_mod_hyp_full.sense.concept_id
+                target_lbl = best_mod_hyp_full.sense.label
+            mod_chosen_for_tail = best_mod_hyp_full
+            if target_cid is not None:
+                branch_cids = [target_cid]
+            if target_lbl:
+                branch_readings = [f"{target_lbl}: '{normalize_label(tree.raw_text)}' (bütünleşik tamlama)"]
+        elif has_intact_tail_compound and comp_sense is not None and comp_sense.concept_id is not None:
+            target_cid = comp_sense.concept_id
+            target_lbl = comp_sense.label
+            mod_ch = (
+                mod_chosen_for_tail.segmentation.format_chain()
+                if mod_chosen_for_tail is not None
+                else raw_tokens[eff_idx - 1]
+            )
+            branch_cids = [target_cid]
+            branch_readings = [f"{target_lbl} ({mod_ch} + {head_chain})"]
+        elif head_role == "CONTAINER_HEAD" and not right_node.is_leaf and head_mod_hyp_list:
+            # Evaluate all distinct Layer-2 senses of the modifier inside right_node
+            scored_2w = []
+            for mh in head_mod_hyp_list:
+                hits_2w = self._context_keyword_hits(
+                    mh,
+                    right_node.start_token,
+                    eff_idx + 1,
+                    eff_idx - 1,
+                    norm_tokens,
+                    selected_per_token,
+                )
+                scored_2w.append((mh.combined_word_prob * (2.5 ** min(hits_2w, 2)), mh))
+            scored_2w.sort(key=lambda it: -it[0])
+            mod_chosen_for_tail = scored_2w[0][1]
+            target_cid = mod_chosen_for_tail.sense.concept_id if mod_chosen_for_tail.sense else None
+            for _, mh in scored_2w:
+                if mh.sense is None or mh.sense.concept_id is None:
+                    continue
+                if mh.sense.concept_id not in branch_cids:
+                    branch_cids.append(mh.sense.concept_id)
+                    branch_readings.append(
+                        f"{mh.sense.label} ({mh.segmentation.format_chain()} + {head_chain})"
+                    )
+            other_labels = [
+                mh.sense.label
+                for _, mh in scored_2w
+                if mh.sense is not None and mh.sense.concept_id != target_cid
+            ]
+            target_lbl = mod_chosen_for_tail.sense.label if mod_chosen_for_tail.sense else None
+            if other_labels:
+                target_lbl = f"{target_lbl} / {other_labels[0]}"
+        elif (
+            head_sel is not None
+            and head_sel.sense is not None
+            and head_sel.sense.concept_id is not None
+            and not head_sel.sense.sense_id.startswith("PROPER")
+        ):
+            # Do not project a broken lexicon compound's sense onto a tree that tore it apart
+            if comp_sense is not None and not has_intact_tail_compound:
+                eff_sense = raw_head_standalone.sense if raw_head_standalone is not None else None
+            else:
+                eff_sense = head_sel.sense
+            if eff_sense is not None and eff_sense.concept_id is not None:
+                target_cid = eff_sense.concept_id
+                target_lbl = eff_sense.label
+                branch_cids = [target_cid]
+                decomp_tail = " + ".join(
+                    selected_per_token[idx].segmentation.format_chain()
+                    if selected_per_token[idx] is not None
+                    else raw_tokens[idx]
+                    for idx in range(right_node.start_token, eff_idx + 1)
+                )
+                branch_readings = [f"{target_lbl} ({decomp_tail})"]
+
+        # --- Materialize unshattered constituents & candidate patterns ---
+        if is_unified_full_compound:
+            decomp_all = []
+            canon_all = []
+            for idx in range(c_start, eff_idx + 1):
+                h_u = (
+                    mod_chosen_for_tail
+                    if idx == eff_idx - 1 and mod_chosen_for_tail is not None
+                    else selected_per_token[idx]
+                )
+                decomp_all.append(
+                    h_u.segmentation.format_chain() if h_u is not None else raw_tokens[idx]
+                )
+                c_part, _ = canonical_token_surface(raw_tokens[idx], h_u)
+                canon_all.append(c_part)
+            full_pat = " ".join(canon_all)
+            tail_pat = " ".join(canon_all[-2:])
+            full_const = PhraseConstituent(
+                start_token_index=c_start,
+                end_token_index=eff_idx + 1,
+                raw_text=tree.raw_text,
+                decomposition=" + ".join(decomp_all),
+                constituent_role="COMPOUND_CONCEPT_HEAD",
+                role_weight_multiplier=1.0,
+                explanation=(
+                    f"Bütünleşik zincirleme tamlama ({brackets}): sol niteleyiciler "
+                    f"'{raw_tokens[eff_idx]}' başıyla tek kavram oluşturur"
+                ),
+            )
+            assembled = _assemble([full_const])
+            return PhraseParseBranch(
+                branch_id=f"c{c_start}:full_compound_{branch_index}",
+                branch_kind="full_compound",
+                structural_label=f"{rule_label} (Bütünleşik Tamlama)",
+                bracketed_formula=self._format_branch_formula(assembled),
+                constituents=assembled,
+                candidate_patterns=(full_pat, tail_pat),
+                primary_pattern=full_pat,
+                target_concept_id=target_cid,
+                target_sense_label=target_lbl,
+                structural_prior=round(tree.structural_prior, 3),
+                contextual_score=round(max(0.35, min(0.96, sem_score)), 3),
+                explanation=(
+                    f"Sözdizim ağacı {brackets}: '{tamlayan_text}' tamlayanı ile "
+                    f"'{tamlanan_text}' taşıyıcı başı tek bileşik kavram oluşturur. "
+                    f"Aday örüntüler: '{full_pat}', '{tail_pat}'."
+                ),
+                candidate_concept_ids=tuple(branch_cids),
+                semantic_readings=tuple(branch_readings),
+                tamlayan_text=tamlayan_text,
+                tamlanan_text=tamlanan_text,
+                tree_brackets=brackets,
+                grammar_rule=rule_label,
+            )
+
+        # Build ONE cohesive Tamlayan constituent for left_node (never shattering [Akköy Park]!)
+        exact_left_primary = next(
+            (
+                c
+                for c in primary_constituents
+                if c.start_token_index == left_node.start_token
+                and c.end_token_index == left_node.end_token
+                and c.constituent_role
+                in {
+                    "TITLED_PERSON",
+                    "PROPER_ACRONYM",
+                    "LOCATION_QUALIFIER",
+                    "SUPPRESSED_POSSESSOR_MODIFIER",
+                }
+            ),
+            None,
+        )
+        if exact_left_primary is not None:
+            left_const = exact_left_primary
+        else:
+            all_left_toponyms = all(
+                _is_toponym_token(norm_tokens[idx], selected_per_token[idx])
+                for idx in range(left_node.start_token, left_node.end_token)
+            )
+            left_role: ConstituentRole = (
+                "LOCATION_QUALIFIER" if all_left_toponyms else "PROPER_ENTITY"
+            )
+            left_decomp = (
+                " + ".join(
+                    selected_per_token[idx].segmentation.format_chain()
+                    if selected_per_token[idx] is not None
+                    else raw_tokens[idx]
+                    for idx in range(left_node.start_token, left_node.end_token)
+                )
+                if left_node.category == "NP_POSS"
+                else tamlayan_text
+            )
+            left_const = PhraseConstituent(
+                start_token_index=left_node.start_token,
+                end_token_index=left_node.end_token,
+                raw_text=tamlayan_text,
+                decomposition=left_decomp,
+                constituent_role=left_role,
+                role_weight_multiplier=0.95,
+                explanation=f"Tamlayan öbeği: {left_node.format_brackets()}",
+            )
+
+        # Build ONE cohesive Tamlanan constituent for right_node
+        if right_node.token_length >= 2:
+            r_canon_parts: list[str] = []
+            r_decomp_parts: list[str] = []
+            for idx in range(right_node.start_token, eff_idx + 1):
+                h_u = (
+                    mod_chosen_for_tail
+                    if idx == eff_idx - 1 and mod_chosen_for_tail is not None
+                    else selected_per_token[idx]
+                )
+                c_part, _ = canonical_token_surface(raw_tokens[idx], h_u)
+                r_canon_parts.append(c_part)
+                r_decomp_parts.append(
+                    h_u.segmentation.format_chain() if h_u is not None else raw_tokens[idx]
+                )
+            right_pat = " ".join(r_canon_parts)
+            cand_pats: list[str] = [right_pat]
+            # If right_node contains an intact nested 2-word NP_POSS head (e.g. [Park [Çay Bahçesi]]),
+            # also emit the inner core compound pattern ("çay bahçesi").
+            if (
+                right_node.token_length >= 3
+                and right_node.right is not None
+                and right_node.right.category == "NP_POSS"
+                and right_node.right.token_length == 2
+            ):
+                inner_pat = " ".join(r_canon_parts[-2:])
+                if inner_pat not in cand_pats:
+                    cand_pats.append(inner_pat)
+
+            mod_lemmas_r = tuple(
+                _token_lemma_or_norm(
+                    norm_tokens[idx],
+                    mod_chosen_for_tail if idx == eff_idx - 1 else selected_per_token[idx],
+                )
+                for idx in range(right_node.start_token, eff_idx)
+            )
+            right_const = PhraseConstituent(
+                start_token_index=right_node.start_token,
+                end_token_index=eff_idx + 1,
+                raw_text=tamlanan_text,
+                decomposition=" + ".join(r_decomp_parts),
+                constituent_role="COMPOUND_CONCEPT_HEAD",
+                role_weight_multiplier=1.0,
+                explanation=describe_compositional_semantics(
+                    mod_lemmas_r,
+                    head_lemma,
+                    has_possessive_3sg=bool(head_sel and head_sel.has_possessive_3sg),
+                ),
+            )
+            b_kind: BranchKind = "entity_plus_compound"
+            b_id = (
+                f"c{c_start}:entity_plus_compound_{branch_index}"
+                if right_node.token_length == 2
+                else f"c{c_start}:chained_{branch_index}"
+            )
+        else:
+            right_pat = head_canon
+            cand_pats = [head_canon]
+            right_const = PhraseConstituent(
+                start_token_index=eff_idx,
+                end_token_index=eff_idx + 1,
+                raw_text=tamlanan_text,
+                decomposition=head_chain,
+                constituent_role=(
+                    "TRANSPARENT_CONTAINER_HEAD"
+                    if head_role == "CONTAINER_HEAD"
+                    else (
+                        "ADDRESS_HEAD" if head_role == "ADDRESS_HEAD" else "CONCEPT_HEAD"
+                    )
+                ),
+                role_weight_multiplier=round(
+                    1.04 if (head_sel is not None and head_sel.has_possessive_3sg) else 1.0,
+                    3,
+                ),
+                explanation=(
+                    f"Tamlanan baş '{tamlanan_text}'"
+                    + (f" ({target_lbl})" if target_lbl else "")
+                ),
+            )
+            b_kind = "single_head"
+            b_id = f"c{c_start}:single_head_{branch_index}"
+
+        assembled_bin = _assemble([left_const, right_const])
+        stage2_note = (
+            f" Sonraki aşamada {len(branch_readings)} olası anlam adayı değerlendirilir."
+            if len(branch_readings) > 1
+            else ""
+        )
+        return PhraseParseBranch(
+            branch_id=b_id,
+            branch_kind=b_kind,
+            structural_label=rule_label,
+            bracketed_formula=self._format_branch_formula(assembled_bin),
+            constituents=assembled_bin,
+            candidate_patterns=tuple(cand_pats),
+            primary_pattern=right_pat,
+            target_concept_id=target_cid,
+            target_sense_label=target_lbl,
+            structural_prior=round(tree.structural_prior, 3),
+            contextual_score=round(max(0.35, min(0.96, sem_score)), 3),
+            explanation=(
+                f"Sözdizim ağacı {brackets}: '{tamlayan_text}' tamlayan, "
+                f"'{tamlanan_text}' tamlanan olarak öbeklenir.{stage2_note} "
+                f"Çıkarılan örüntü: '{right_pat}'."
+            ),
+            candidate_concept_ids=tuple(branch_cids),
+            semantic_readings=tuple(branch_readings),
+            tamlayan_text=tamlayan_text,
+            tamlanan_text=tamlanan_text,
+            tree_brackets=brackets,
+            grammar_rule=rule_label,
+        )
+
+    def _generate_parse_branches(
+        self,
+        *,
+        raw_text: str,
+        raw_tokens: Sequence[str],
+        norm_tokens: Sequence[str],
+        raw_hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]],
+        hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+        token_roles: Sequence[PhraseRole],
+        title_indices: set[int],
+        titled_person_indices: set[int],
+        clause_head_records: Sequence[tuple[int, int, int]],
+        primary_constituents: Sequence[PhraseConstituent],
+    ) -> tuple[PhraseParseBranch, ...]:
+        """Stage-1 CYK Turkish NP Parse Forest -> Stage-2 Semantic Tree Scoring."""
+
+        if not clause_head_records:
+            return ()
+
+        # Focus bracketing variants on the primary/final headed clause while preserving outer qualifiers.
+        c_start, eff_idx, _c_end = clause_head_records[-1]
+        for cs, ei, ce in reversed(clause_head_records):
+            if ei >= cs and selected_per_token[ei] is not None:
+                c_start, eff_idx, _c_end = cs, ei, ce
+                break
+
+        if eff_idx < c_start:
+            return ()
+
+        outer_prefix = [
+            c for c in primary_constituents if c.end_token_index <= c_start
+        ]
+        trailing_after_head = [
+            c for c in primary_constituents if c.start_token_index > eff_idx
+        ]
+
+        # Stage 1: Pure formal Turkish NP CFG / CYK chart parse (sense- & ontology-agnostic)
+        units = _NP_CHART_PARSER.build_atomic_units(
+            raw_text=raw_text,
+            raw_tokens=raw_tokens,
+            raw_hyps_per_token=raw_hyps_per_token,
+            hyps_per_token=hyps_per_token,
+            primary_constituents=primary_constituents,
+            c_start=c_start,
+            eff_idx=eff_idx,
+        )
+        syntax_trees = _NP_CHART_PARSER.parse(units, max_trees_per_cell=20, max_total_trees=12)
+        if not syntax_trees:
+            return ()
+
+        # Precompute adjacent 2-token lexicon compound spans inside [c_start..eff_idx] for Stage-2 scoring
+        lexicon_compound_spans: set[tuple[int, int]] = set()
+        for k in range(c_start, eff_idx):
+            l_lem = _token_lemma_or_norm(norm_tokens[k], selected_per_token[k])
+            r_lem = _token_lemma_or_norm(norm_tokens[k + 1], selected_per_token[k + 1])
+            if self.lexicon.get_compound_sense(l_lem, r_lem) is not None:
+                lexicon_compound_spans.add((k, k + 2))
+
+        branches: list[PhraseParseBranch] = []
+        seen_brackets: set[str] = set()
+        for b_idx, tree in enumerate(syntax_trees):
+            br = tree.format_brackets()
+            if br in seen_brackets:
+                continue
+            seen_brackets.add(br)
+            branches.append(
+                self._score_and_materialize_syntax_tree(
+                    tree,
+                    branch_index=b_idx,
+                    c_start=c_start,
+                    eff_idx=eff_idx,
+                    raw_tokens=raw_tokens,
+                    norm_tokens=norm_tokens,
+                    raw_hyps_per_token=raw_hyps_per_token,
+                    hyps_per_token=hyps_per_token,
+                    selected_per_token=selected_per_token,
+                    token_roles=token_roles,
+                    title_indices=title_indices,
+                    titled_person_indices=titled_person_indices,
+                    primary_constituents=primary_constituents,
+                    outer_prefix=outer_prefix,
+                    trailing_after_head=trailing_after_head,
+                    lexicon_compound_spans=lexicon_compound_spans,
+                )
+            )
+
+        branches.sort(
+            key=lambda b: (-b.contextual_score, -b.structural_prior, b.tree_brackets)
+        )
+        return tuple(
+            replace(b, is_primary_branch=(idx == 0))
+            for idx, b in enumerate(branches)
+        )
+
     def analyze_phrase(self, text: str) -> PhraseAnalysisResult:
         """Analyze a full POI name or short phrase across Layers 1 -> 4 -> 3."""
 
@@ -3242,6 +4151,9 @@ class CompoundNPAndContextResolver:
         hyps_per_token: list[list[ScoredWordHypothesis]] = [
             self.wrapper.process_word_with_fallback(tok) for tok in raw_tokens
         ]
+        raw_hyps_per_token: list[tuple[ScoredWordHypothesis, ...]] = [
+            tuple(hyps) for hyps in hyps_per_token
+        ]
 
         # Prepare mutable analysis slots
         token_roles: list[PhraseRole] = ["UNRESOLVED"] * len(raw_tokens)
@@ -3252,8 +4164,10 @@ class CompoundNPAndContextResolver:
         ]
 
         global_effective_head: int | None = None
+        all_title_indices: set[int] = set()
         all_titled_person_indices: set[int] = set()
         clause_concept_head_indices: set[int] = set()
+        clause_head_records: list[tuple[int, int, int]] = []
 
         for c_start, c_end in clause_spans:
             # --- Step 1A: Peel trailing legal shells, numeric markers & A.Ş./T.A.Ş. ---
@@ -3382,6 +4296,7 @@ class CompoundNPAndContextResolver:
                     eff_idx = candidate_head_idx
 
             global_effective_head = eff_idx
+            clause_head_records.append((c_start, eff_idx, c_end))
 
             # Run Step 4 contextual sense conditioning inside this clause
             head_sel_pre = selected_per_token[eff_idx]
@@ -3440,6 +4355,7 @@ class CompoundNPAndContextResolver:
                 selected_per_token,
                 include_head_as_person=not has_clause_concept_head,
             )
+            all_title_indices.update(title_indices)
             all_titled_person_indices.update(person_indices)
             compound_indices = (
                 self._identify_compound_concept_indices(
@@ -3747,6 +4663,20 @@ class CompoundNPAndContextResolver:
             clause_concept_head_indices=clause_concept_head_indices,
         )
 
+        parse_branches = self._generate_parse_branches(
+            raw_text=text,
+            raw_tokens=raw_tokens,
+            norm_tokens=norm_tokens,
+            raw_hyps_per_token=raw_hyps_per_token,
+            hyps_per_token=hyps_per_token,
+            selected_per_token=selected_per_token,
+            token_roles=token_roles,
+            title_indices=all_title_indices,
+            titled_person_indices=all_titled_person_indices,
+            clause_head_records=clause_head_records,
+            primary_constituents=constituents,
+        )
+
         return PhraseAnalysisResult(
             raw_text=text,
             tokens=tuple(analyses),
@@ -3754,6 +4684,7 @@ class CompoundNPAndContextResolver:
             clause_boundaries=tuple(clause_spans),
             candidate_signals=tuple(adjustments),
             constituents=constituents,
+            parse_branches=parse_branches,
         )
 
 

@@ -64,14 +64,34 @@ const EXAMPLE_PRESETS: ExamplePreset[] = [
     note: 'Tatlı vs endüstriyel anlam ayrımı',
   },
   {
+    label: 'Hava Dondurma Tesisi',
+    text: 'Hava Dondurma Tesisi',
+    note: 'Aşama 1 çoklu yapısal dal ve örüntü ayrımı (sanayi vs yiyecek)',
+  },
+  {
     label: 'Soğuk Hava Dondurma Tesisi',
     text: 'Soğuk Hava Dondurma Tesisi',
     note: 'Bağlamla endüstriyel anlama kayış',
   },
   {
+    label: 'Çaykur Çiftlik Fabrikası',
+    text: 'Çaykur Çiftlik Fabrikası',
+    note: 'Zincirleme isim tamlaması dalları: tamlayan / tamlanan ayrımı',
+  },
+  {
     label: 'Çaykur Çiftlik Çay Fabrikası',
     text: 'Çaykur Çiftlik Çay Fabrikası',
-    note: 'Sektörler arası baş üstünlüğü',
+    note: '4 sözcüklü zincirleme tamlama + sektörler arası baş üstünlüğü',
+  },
+  {
+    label: 'İş Bankası Kültür Merkezi',
+    text: 'İş Bankası Kültür Merkezi',
+    note: 'Çift tamlamalı zincirleme isim tamlaması (NP_POSS + NP_POSS)',
+  },
+  {
+    label: 'Türk Dil Kurumu Sözlüğü',
+    text: 'Türk Dil Kurumu Sözlüğü',
+    note: '3 geçerli zincirleme sözdizim ağacı (CYK grameri)',
   },
   {
     label: 'E.M.L. Koleji',
@@ -103,6 +123,7 @@ export function TurkishPhraseAnalyzer() {
   const [showContextFields, setShowContextFields] = useState(false)
 
   const [result, setResult] = useState<PhraseAnalyzeResponse | null>(null)
+  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null)
   const [isAnalyzing, setIsAnalyzing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [showDeepLayers, setShowDeepLayers] = useState(true)
@@ -111,6 +132,7 @@ export function TurkishPhraseAnalyzer() {
     const trimmed = text.trim()
     if (!trimmed) {
       setResult(null)
+      setSelectedBranchId(null)
       setError(null)
       setIsAnalyzing(false)
       return
@@ -125,6 +147,7 @@ export function TurkishPhraseAnalyzer() {
         controller.signal,
       )
         .then((data) => {
+          setSelectedBranchId(null)
           setResult(data)
           setIsAnalyzing(false)
         })
@@ -166,7 +189,22 @@ export function TurkishPhraseAnalyzer() {
                 next: "Hasan'ın Yeri",
                 menu: 'Karadeniz tava hamsi, ızgara hamsi, hamsili pilav',
               }
-            : null
+            : normalizedInput === 'hava dondurma tesisi' && !menu.trim()
+              ? {
+                  label: '+ Maraş dondurma menüsü ekle (yiyecek yorumunu güçlendir)',
+                  next: 'Hava Dondurma Tesisi',
+                  menu: 'Maraş kesme dondurma, külah dondurma, sütlü tatlılar',
+                }
+              : null
+
+  const activeBranch =
+    result?.parse_branches.find((b) => b.branch_id === selectedBranchId) ??
+    result?.parse_branches.find((b) => b.is_primary_branch) ??
+    null
+  const displayedConstituents =
+    selectedBranchId && activeBranch
+      ? activeBranch.constituents
+      : (result?.constituents ?? [])
 
   const statusMeta = result
     ? STATUS_BADGE_MAP[result.interpretation.status]
@@ -393,6 +431,135 @@ export function TurkishPhraseAnalyzer() {
               </div>
             </section>
 
+            {/* 1.5 Stage 1 -> 2 Grammatical Parse Branches & Candidate Patterns */}
+            {result.parse_branches.length > 0 && (
+              <section
+                className="ana-card"
+                aria-label="Olası sözdizimsel dallar ve örüntü adayları"
+              >
+                <div className="ana-card-head">
+                  <div>
+                    <h3>
+                      Aşama 1: Dilbilgisel Tamlama Ön Elemesi ve Yapısal Dallar (
+                      {result.parse_branches.length})
+                    </h3>
+                    <p className="ana-muted">
+                      Tıpkı kelime katmanında &lsquo;kelebeklar&rsquo;ın ünlü uyumuyla elenmesi
+                      gibi, burada da iyelikli tamlanan başı (&lsquo;Tesisi&rsquo; vb.) tek
+                      başına boşta bırakan dizilimler dilbilgisi kuralıyla elenir; anlamsal
+                      ayrım (işlem tesisi vs. yiyecek tesisi) sonraki aşamada bu tamlamalar
+                      üzerinde yapılır.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="ana-branch-list">
+                  {result.parse_branches.map((branch) => {
+                    const isSelected = activeBranch?.branch_id === branch.branch_id
+                    return (
+                      <button
+                        key={branch.branch_id}
+                        type="button"
+                        className={`ana-branch-card ${
+                          branch.is_primary_branch ? 'ana-branch-card--primary' : ''
+                        } ${isSelected ? 'ana-branch-card--active' : ''}`}
+                        onClick={() =>
+                          setSelectedBranchId((prev) =>
+                            prev === branch.branch_id ? null : branch.branch_id,
+                          )
+                        }
+                      >
+                        <div className="ana-branch-top">
+                          <div className="ana-branch-title-group">
+                            <span
+                              className={`ana-branch-badge ${
+                                branch.is_primary_branch
+                                  ? 'ana-branch-badge--primary'
+                                  : ''
+                              }`}
+                            >
+                              #{branch.rank} ·{' '}
+                              {branch.is_primary_branch
+                                ? 'Seçilen Birincil Dal'
+                                : 'Olası Yapısal / Anlamsal Dal'}
+                            </span>
+                            <strong>{branch.structural_label}</strong>
+                          </div>
+                          <div className="ana-branch-scores">
+                            <span>
+                              Dilbilgisel Öncül:{' '}
+                              <strong>{(branch.structural_prior * 100).toFixed(0)}%</strong>
+                            </span>
+                            <span>
+                              Bağlamsal Skor:{' '}
+                              <strong>{(branch.contextual_score * 100).toFixed(0)}%</strong>
+                            </span>
+                          </div>
+                        </div>
+
+                        {branch.tree_brackets && (
+                          <div className="ana-tree-row">
+                            <span className="ana-tree-label">Sözdizim Ağacı:</span>
+                            <code className="ana-tree-brackets">{branch.tree_brackets}</code>
+                          </div>
+                        )}
+
+                        {branch.tamlanan_text && (
+                          <div className="ana-tamlama-split">
+                            {branch.tamlayan_text && (
+                              <span className="ana-tamlama-pill ana-tamlama-pill--tamlayan">
+                                <strong>Tamlayan:</strong> {branch.tamlayan_text}
+                              </span>
+                            )}
+                            <span className="ana-tamlama-pill ana-tamlama-pill--tamlanan">
+                              <strong>Tamlanan:</strong> {branch.tamlanan_text}
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="ana-branch-formula">
+                          {branch.bracketed_formula}
+                        </div>
+
+                        <div className="ana-branch-meta-row">
+                          {branch.candidate_patterns.length > 0 && (
+                            <div className="ana-pattern-row">
+                              <span>Aday Örüntüler:</span>
+                              {branch.candidate_patterns.map((pat) => (
+                                <span key={pat} className="ana-pattern-chip">
+                                  &ldquo;{pat}&rdquo;
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {branch.category_path.length > 0 && (
+                            <span className="ana-branch-cat">
+                              {branch.category_path.join(' › ')}
+                            </span>
+                          )}
+                        </div>
+
+                        {branch.semantic_readings.length > 0 && (
+                          <div className="ana-pattern-row">
+                            <span>Sonraki Aşama Olası Anlamlar:</span>
+                            {branch.semantic_readings.map((reading) => (
+                              <span key={reading} className="ana-reading-chip">
+                                {reading}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {branch.explanation && (
+                          <p className="ana-branch-expl">{branch.explanation}</p>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* 2. Syntactic Constituents (Layer 3 Chunks) */}
             <section className="ana-card" aria-label="Sözdizimsel öbekler">
               <div className="ana-card-head">
@@ -403,10 +570,27 @@ export function TurkishPhraseAnalyzer() {
                     bastırılan tamlayan ve bileşik kavram başı öbeklerine bakar.
                   </p>
                 </div>
+                {activeBranch && (
+                  <div className="ana-active-branch-note">
+                    <span>
+                      Gösterilen dal: <strong>#{activeBranch.rank}</strong> ·{' '}
+                      {activeBranch.structural_label}
+                    </span>
+                    {selectedBranchId && (
+                      <button
+                        type="button"
+                        className="ana-toggle-btn"
+                        onClick={() => setSelectedBranchId(null)}
+                      >
+                        Varsayılana dön
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="ana-constituent-grid">
-                {result.constituents.map((c, idx) => (
+                {displayedConstituents.map((c, idx) => (
                   <article
                     key={`${c.raw_text}-${idx}`}
                     className={`ana-const-card ana-const-card--${c.constituent_role.toLowerCase()}`}

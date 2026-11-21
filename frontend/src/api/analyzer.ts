@@ -77,11 +77,34 @@ export interface PhraseInterpretation {
   stopping_reason: string
 }
 
+export interface ParseBranch {
+  branch_id: string
+  rank: number
+  branch_kind: string
+  structural_label: string
+  bracketed_formula: string
+  constituents: ConstituentTrace[]
+  candidate_patterns: string[]
+  primary_pattern: string
+  category_id: string | null
+  category_path: string[]
+  structural_prior: number
+  contextual_score: number
+  is_primary_branch: boolean
+  explanation: string
+  semantic_readings: string[]
+  tamlayan_text: string
+  tamlanan_text: string
+  tree_brackets: string
+  grammar_rule: string
+}
+
 export interface PhraseAnalyzeResponse {
   raw_text: string
   elapsed_ms: number
   interpretation: PhraseInterpretation
   constituents: ConstituentTrace[]
+  parse_branches: ParseBranch[]
   alternatives: AlternativeInterpretation[]
   token_layers: TokenLayerInspection[]
   signals: SignalTraceItem[]
