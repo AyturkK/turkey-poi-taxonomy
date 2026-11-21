@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from pydantic import BaseModel
 
 from poi_classifier.api.calibration import (
@@ -68,7 +68,7 @@ app = FastAPI(
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["system"])
-def read_health() -> HealthResponse:
+async def read_health() -> HealthResponse:
     """Report whether the API process is responding."""
 
     return HealthResponse(status="ok")
@@ -256,7 +256,7 @@ def run_discovery_gates_workbench(
     response_model=DiscoveryJobStatusDTO,
     tags=["component-workbench"],
 )
-def create_discovery_gates_job(
+async def create_discovery_gates_job(
     payload: DiscoveryGatesLabRequest,
 ) -> DiscoveryJobStatusDTO:
     """Start a cancellable background discovery job with live progress & ETA."""
@@ -269,9 +269,13 @@ def create_discovery_gates_job(
     response_model=DiscoveryJobStatusDTO,
     tags=["component-workbench"],
 )
-def read_discovery_gates_job(job_id: str) -> DiscoveryJobStatusDTO:
+async def read_discovery_gates_job(
+    job_id: str,
+    response: Response,
+) -> DiscoveryJobStatusDTO:
     """Poll live progress, ETA, and final result of a discovery job."""
 
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     return get_discovery_gates_job(job_id)
 
 
@@ -280,7 +284,7 @@ def read_discovery_gates_job(job_id: str) -> DiscoveryJobStatusDTO:
     response_model=DiscoveryJobStatusDTO,
     tags=["component-workbench"],
 )
-def abort_discovery_gates_job(job_id: str) -> DiscoveryJobStatusDTO:
+async def abort_discovery_gates_job(job_id: str) -> DiscoveryJobStatusDTO:
     """Cooperatively cancel an in-flight discovery job."""
 
     return cancel_discovery_gates_job(job_id)

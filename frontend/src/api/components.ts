@@ -433,21 +433,85 @@ export function runDiscoveryGatesLab(
   return postJson('/api/components/discovery-gates', payload)
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): Promise<Response> {
+  const controller = new AbortController()
+  let timedOut = false
+  const timer = window.setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+
+  const onExternalAbort = () => controller.abort()
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      window.clearTimeout(timer)
+      controller.abort()
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+  }
+
+  try {
+    return await fetch(url, { ...init, signal: controller.signal })
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(
+        'Backend sunucusu (127.0.0.1:8000) yanıt vermedi (zaman aşımı). ' +
+          'Lütfen backend sürecinin çalıştığını kontrol edin veya yeniden başlatın.',
+      )
+    }
+    throw err
+  } finally {
+    window.clearTimeout(timer)
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort)
+    }
+  }
+}
+
 export function startDiscoveryGatesJob(
   payload: DiscoveryGatesLabRequest,
+  signal?: AbortSignal,
 ): Promise<DiscoveryJobStatus> {
-  return postJson('/api/components/discovery-gates/jobs', payload)
+  return fetchWithTimeout(
+    '/api/components/discovery-gates/jobs',
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    },
+    12_000,
+    signal,
+  ).then(async (response) => {
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`)
+    }
+    return (await response.json()) as DiscoveryJobStatus
+  })
 }
 
 export async function pollDiscoveryGatesJob(
   jobId: string,
+  signal?: AbortSignal,
 ): Promise<DiscoveryJobStatus> {
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     `/api/components/discovery-gates/jobs/${encodeURIComponent(jobId)}`,
     {
       method: 'GET',
+      cache: 'no-store',
       headers: { Accept: 'application/json' },
     },
+    10_000,
+    signal,
   )
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`)
@@ -458,12 +522,14 @@ export async function pollDiscoveryGatesJob(
 export async function cancelDiscoveryGatesJob(
   jobId: string,
 ): Promise<DiscoveryJobStatus> {
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     `/api/components/discovery-gates/jobs/${encodeURIComponent(jobId)}/cancel`,
     {
       method: 'POST',
+      cache: 'no-store',
       headers: { Accept: 'application/json' },
     },
+    8_000,
   )
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`)

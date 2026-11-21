@@ -351,8 +351,31 @@ class TurkishNPChartParser:
         is_fallback: bool,
     ) -> list[SyntaxTreeNode]:
         n = len(units)
-        # chart[i][j][cat] -> list of SyntaxTreeNode covering units[i:j]
-        chart: list[list[dict[NPCategory, list[SyntaxTreeNode]]]] = [
+        if n == 0:
+            return []
+
+        # Adaptive beam width for anomalously long spans (e.g. noisy OSM descriptions pasted
+        # as a POI name): preserves full exact beam for normal Turkish NPs (n <= 8) while
+        # preventing O(N^4 * K^2) blowups on 15-40 word strings!
+        if n > 14:
+            eff_beam = min(max_trees_per_cell, 4)
+        elif n > 10:
+            eff_beam = min(max_trees_per_cell, 8)
+        elif n > 8:
+            eff_beam = min(max_trees_per_cell, 12)
+        else:
+            eff_beam = max_trees_per_cell
+
+        # Hard cap on pathological >24-word non-NP paragraphs: keep the right-most 16 units
+        # (Turkish NPs are strictly right-headed, so the governing head & modifiers live on the right).
+        if n > 24:
+            units = units[-16:]
+            n = len(units)
+            eff_beam = min(eff_beam, 4)
+
+        # chart[i][j][cat] -> list of (SyntaxTreeNode, bracket_str) covering units[i:j]
+        # Carrying bracket_str incrementally makes deduplication O(1) instead of recursive O(span_len)!
+        chart: list[list[dict[NPCategory, list[tuple[SyntaxTreeNode, str]]]]] = [
             [{} for _ in range(n + 1)] for _ in range(n)
         ]
 
@@ -366,17 +389,16 @@ class TurkishNPChartParser:
                     else ("LEX_POSS3" if cat == "N_POSS3" else "LEX_BARE")
                 )
                 prior = 1.0 if cat != "N_POSS3" or i == n - 1 else 0.96
-                cell.setdefault(cat, []).append(
-                    SyntaxTreeNode(
-                        category=cat,
-                        rule=rule,
-                        start_token=unit.start_token,
-                        end_token=unit.end_token,
-                        raw_text=unit.raw_text,
-                        structural_prior=prior,
-                        is_colloquial_fallback=is_fallback,
-                    )
+                node = SyntaxTreeNode(
+                    category=cat,
+                    rule=rule,
+                    start_token=unit.start_token,
+                    end_token=unit.end_token,
+                    raw_text=unit.raw_text,
+                    structural_prior=prior,
+                    is_colloquial_fallback=is_fallback,
                 )
+                cell.setdefault(cat, []).append((node, unit.raw_text))
 
         # Bottom-up CYK over span lengths 2..n
         for span_len in range(2, n + 1):
@@ -421,8 +443,12 @@ class TurkishNPChartParser:
 
                             cat_seen = seen_brackets.setdefault(res_cat, set())
                             cat_list = cell.setdefault(res_cat, [])
-                            for lt in l_trees:
-                                for rt in r_trees:
+                            for lt, lt_br in l_trees:
+                                for rt, rt_br in r_trees:
+                                    br = f"[{lt_br} {rt_br}]"
+                                    if br in cat_seen:
+                                        continue
+                                    cat_seen.add(br)
                                     node_prior = round(
                                         lt.structural_prior
                                         * rt.structural_prior
@@ -443,32 +469,27 @@ class TurkishNPChartParser:
                                             or rule_name == "COLLOQUIAL_POST_POSS_HEAD"
                                         ),
                                     )
-                                    br = node.format_brackets()
-                                    if br not in cat_seen:
-                                        cat_seen.add(br)
-                                        cat_list.append(node)
+                                    cat_list.append((node, br))
 
-                # Prune each category beam cleanly
+                # Prune each category beam cleanly using precomputed bracket strings
                 for cat, trees in cell.items():
-                    if len(trees) > max_trees_per_cell:
-                        trees.sort(
-                            key=lambda t: (-t.structural_prior, t.format_brackets())
-                        )
-                        del trees[max_trees_per_cell:]
+                    if len(trees) > eff_beam:
+                        trees.sort(key=lambda item: (-item[0].structural_prior, item[1]))
+                        del trees[eff_beam:]
 
         top_cell = chart[0][n]
-        roots: list[SyntaxTreeNode] = []
+        root_pairs: list[tuple[SyntaxTreeNode, str]] = []
         # Prefer complete NP_POSS roots over NP_BARE when the phrase ends in a possessive head
         # (e.g. "İş Bankası Kültür Merkezi" resolves "Merkezi" as N_POSS3 rather than ADJ "merkezî").
         if "NP_POSS" in top_cell:
-            roots.extend(top_cell["NP_POSS"])
+            root_pairs.extend(top_cell["NP_POSS"])
         elif "NP_BARE" in top_cell:
-            roots.extend(top_cell["NP_BARE"])
+            root_pairs.extend(top_cell["NP_BARE"])
         elif n == 1 and "N_POSS3" in top_cell:
             # Degenerate 1-word possessive input (e.g. standalone "Tesisi")
-            roots.extend(top_cell["N_POSS3"])
+            root_pairs.extend(top_cell["N_POSS3"])
         elif "NP_GEN" in top_cell:
-            roots.extend(top_cell["NP_GEN"])
+            root_pairs.extend(top_cell["NP_GEN"])
 
-        roots.sort(key=lambda t: (-t.structural_prior, t.format_brackets()))
-        return roots
+        root_pairs.sort(key=lambda item: (-item[0].structural_prior, item[1]))
+        return [item[0] for item in root_pairs]

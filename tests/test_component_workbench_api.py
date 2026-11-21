@@ -553,5 +553,39 @@ def test_principled_turkish_algorithms_bootstrap_entropy_boundary_and_sectoral_c
         )
 
 
+def test_cyk_long_phrase_does_not_hang_and_job_poll_disables_http_cache() -> None:
+    import time
+
+    from poi_classifier.domain.turkish_morphosyntax import DEFAULT_TURKISH_MORPHOSYNTAX
+
+    # 1. Pathological 26-word line must finish rapidly (no O(N^4*K^2) CYK hang)
+    long_line = " ".join(f"kelime{i}" for i in range(26))
+    t0 = time.perf_counter()
+    res = DEFAULT_TURKISH_MORPHOSYNTAX.analyze_phrase(long_line)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert res.tokens
+    assert elapsed_ms < 500.0, f"Long phrase CYK took {elapsed_ms:.1f}ms (expected <500ms)"
+
+    # 2. Async discovery job poll returns Cache-Control: no-store and completes promptly
+    start = client.post(
+        "/api/components/discovery-gates/jobs",
+        json={
+            "source": "manual",
+            "min_support": 2,
+            "pois": [
+                "Cenk İş Makineleri",
+                "Hızlı İş Makineleri",
+                "Makine Sanayi",
+                "İş Bankası",
+            ],
+        },
+    )
+    assert start.status_code == 200
+    jid = start.json()["job_id"]
+    poll = client.get(f"/api/components/discovery-gates/jobs/{jid}")
+    assert poll.status_code == 200
+    assert "no-store" in poll.headers.get("cache-control", "").lower()
+
+
 
 

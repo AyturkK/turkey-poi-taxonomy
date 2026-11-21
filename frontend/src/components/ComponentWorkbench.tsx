@@ -335,6 +335,7 @@ export function ComponentWorkbench({
   const [discError, setDiscError] = useState<string | null>(null)
   const activeJobIdRef = useRef<string | null>(null)
   const pollTimerRef = useRef<number | null>(null)
+  const fetchAbortRef = useRef<AbortController | null>(null)
   const runTokenRef = useRef(0)
   const isMountedRef = useRef(true)
 
@@ -490,6 +491,8 @@ export function ComponentWorkbench({
       isMountedRef.current = false
       runTokenRef.current += 1
       clearDiscoveryPolling()
+      fetchAbortRef.current?.abort()
+      fetchAbortRef.current = null
       if (activeJobIdRef.current) {
         void cancelDiscoveryGatesJob(activeJobIdRef.current).catch(() => undefined)
         activeJobIdRef.current = null
@@ -503,6 +506,8 @@ export function ComponentWorkbench({
     if (!jid) {
       runTokenRef.current += 1
       clearDiscoveryPolling()
+      fetchAbortRef.current?.abort()
+      fetchAbortRef.current = null
       setDiscLoading(false)
       setDiscJob(null)
       setDiscCancelNotice('Keşif işlemi kullanıcı tarafından iptal edildi.')
@@ -515,6 +520,8 @@ export function ComponentWorkbench({
       runTokenRef.current += 1
       activeJobIdRef.current = null
       clearDiscoveryPolling()
+      fetchAbortRef.current?.abort()
+      fetchAbortRef.current = null
       if (isMountedRef.current) {
         setDiscLoading(false)
         setDiscCancelNotice('Keşif işlemi iptal edildi.')
@@ -531,6 +538,9 @@ export function ComponentWorkbench({
   }) => {
     const runToken = ++runTokenRef.current
     clearDiscoveryPolling()
+    fetchAbortRef.current?.abort()
+    const abortCtrl = new AbortController()
+    fetchAbortRef.current = abortCtrl
     if (activeJobIdRef.current) {
       const prevId = activeJobIdRef.current
       activeJobIdRef.current = null
@@ -564,8 +574,9 @@ export function ComponentWorkbench({
     try {
       let started: DiscoveryJobStatus
       try {
-        started = await startDiscoveryGatesJob(requestPayload)
+        started = await startDiscoveryGatesJob(requestPayload, abortCtrl.signal)
       } catch (startErr) {
+        if (abortCtrl.signal.aborted) return
         // Fallback if backend process was not yet restarted with /jobs routes
         if (startErr instanceof Error && startErr.message.includes('404')) {
           const syncRes = await runDiscoveryGatesLab(requestPayload)
@@ -585,8 +596,43 @@ export function ComponentWorkbench({
         void cancelDiscoveryGatesJob(started.job_id).catch(() => undefined)
         return
       }
-      activeJobIdRef.current = started.job_id
+
+      const applyTerminalStatus = (status: DiscoveryJobStatus): boolean => {
+        if (status.status === 'completed') {
+          activeJobIdRef.current = null
+          if (status.result) {
+            setDiscData(status.result)
+            if (effectiveSource === 'anythingpoi') {
+              setDiscSampleText(status.result.sample_poi_names.join('\n'))
+              setDiscSampleDirty(false)
+            }
+          } else {
+            setDiscError('Keşif tamamlandı ancak sonuç verisi boş döndü.')
+          }
+          setDiscLoading(false)
+          return true
+        }
+        if (status.status === 'cancelled') {
+          activeJobIdRef.current = null
+          setDiscCancelNotice(status.stage_label_tr)
+          setDiscLoading(false)
+          return true
+        }
+        if (status.status === 'failed') {
+          activeJobIdRef.current = null
+          setDiscError(status.error || 'Keşif sırasında beklenmeyen hata oluştu.')
+          setDiscLoading(false)
+          return true
+        }
+        return false
+      }
+
       setDiscJob(started)
+      // Fast manual jobs often finish before POST /jobs even returns — display immediately!
+      if (applyTerminalStatus(started)) {
+        return
+      }
+      activeJobIdRef.current = started.job_id
 
       const poll = async (jobId: string) => {
         if (
@@ -597,7 +643,7 @@ export function ComponentWorkbench({
           return
         }
         try {
-          const status = await pollDiscoveryGatesJob(jobId)
+          const status = await pollDiscoveryGatesJob(jobId, abortCtrl.signal)
           if (
             !isMountedRef.current ||
             runTokenRef.current !== runToken ||
@@ -607,26 +653,7 @@ export function ComponentWorkbench({
           }
           setDiscJob(status)
 
-          if (status.status === 'completed' && status.result) {
-            activeJobIdRef.current = null
-            setDiscData(status.result)
-            if (effectiveSource === 'anythingpoi') {
-              setDiscSampleText(status.result.sample_poi_names.join('\n'))
-              setDiscSampleDirty(false)
-            }
-            setDiscLoading(false)
-            return
-          }
-          if (status.status === 'cancelled') {
-            activeJobIdRef.current = null
-            setDiscCancelNotice(status.stage_label_tr)
-            setDiscLoading(false)
-            return
-          }
-          if (status.status === 'failed') {
-            activeJobIdRef.current = null
-            setDiscError(status.error || 'Keşif sırasında beklenmeyen hata oluştu.')
-            setDiscLoading(false)
+          if (applyTerminalStatus(status)) {
             return
           }
           pollTimerRef.current = window.setTimeout(() => {
@@ -634,6 +661,7 @@ export function ComponentWorkbench({
           }, 220)
         } catch (err) {
           if (
+            abortCtrl.signal.aborted ||
             !isMountedRef.current ||
             runTokenRef.current !== runToken ||
             activeJobIdRef.current !== jobId
@@ -650,7 +678,9 @@ export function ComponentWorkbench({
         void poll(started.job_id)
       }, 150)
     } catch (err) {
-      if (!isMountedRef.current || runTokenRef.current !== runToken) return
+      if (abortCtrl.signal.aborted || !isMountedRef.current || runTokenRef.current !== runToken) {
+        return
+      }
       activeJobIdRef.current = null
       setDiscError(err instanceof Error ? err.message : 'Keşif isteği başarısız')
       setDiscLoading(false)

@@ -35,6 +35,7 @@ import itertools
 import math
 from pathlib import Path
 import re
+import threading
 from typing import Literal
 
 from poi_classifier.concept_extraction.phrase import TOKEN_PATTERN
@@ -2657,6 +2658,7 @@ class CompoundNPAndContextResolver:
         self.ontology_root_by_id = dict(ontology_root_by_id or {})
         self.ontology_ancestors_by_id = dict(ontology_ancestors_by_id or {})
         self._phrase_cache: dict[str, PhraseAnalysisResult] = {}
+        self._phrase_cache_lock = threading.Lock()
 
     def _detect_clause_spans(self, text: str, tokens: Sequence[str]) -> list[tuple[int, int]]:
         """Split coordinated multi-venue names ('Market & Cafe', 'İnşaat ve Emlak')."""
@@ -4714,9 +4716,10 @@ class CompoundNPAndContextResolver:
             constituents=constituents,
             parse_branches=parse_branches,
         )
-        if len(self._phrase_cache) >= 16384:
-            self._phrase_cache.pop(next(iter(self._phrase_cache)))
-        self._phrase_cache[text] = result
+        with self._phrase_cache_lock:
+            if len(self._phrase_cache) >= 16384:
+                self._phrase_cache.pop(next(iter(self._phrase_cache)))
+            self._phrase_cache[text] = result
         return result
 
 

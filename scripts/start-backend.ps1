@@ -27,6 +27,8 @@ try {
     )
     if (-not $NoReload) {
         $uvicornArgs += "--reload"
+        $uvicornArgs += "--reload-dir"
+        $uvicornArgs += (Join-Path $repoRoot "src")
     }
 
     Write-Host "Starting POI Taxonomy API at http://${BindHost}:${Port} ..." -ForegroundColor Cyan
