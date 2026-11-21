@@ -165,6 +165,28 @@ const DISCOVERY_PRESETS = [
     ],
   },
   {
+    label: 'İş Makineleri (CYK Sınır & Varyasyon)',
+    source: 'manual' as const,
+    pois: [
+      'Cenk İş Makineleri',
+      'Makine Sanayi',
+      'Hızlı İş Makineleri',
+      'İş Bankası',
+    ],
+  },
+  {
+    label: "Dilbilgisinden Anlama (Kemal'in Kumpir Yeri ↔ Hasan'ın Yeri)",
+    source: 'manual' as const,
+    pois: [
+      "Kemal'in Kumpir Yeri",
+      "Hasan'ın Yeri",
+      "Kemal'in Oto Yıkama Yeri",
+      'Kumpirci Mehmet Usta',
+      'Karadeniz Kumpircisi',
+      'Dönerci Ahmet Usta',
+    ],
+  },
+  {
     label: 'Döner & Söğüş Paradigmaları',
     source: 'manual' as const,
     pois: [
@@ -1836,6 +1858,113 @@ export function ComponentWorkbench({
                           <div className="cw-subline">
                             <em>{pat.expert_review_note}</em>
                           </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Section 4: Grammatical -> Semantic Construction Schemas & 3-Level Convergence */}
+              <div className="cw-two-col">
+                <div className="cw-card">
+                  <h3>
+                    4. Dilbilgisel Kalıptan Anlamsal Şemaya Soyutlama (
+                    {discData.construction_schemas?.length ?? 0})
+                  </h3>
+                  <p className="cw-card-hint">
+                    Sistem önce saf dilbilgisel kuruluşları (örn. <code>X&apos;in [M] Y&apos;si</code>,{' '}
+                    <code>X-CI + Kişi</code>, <code>Özel Ad + [X + Y-(lAr)I]</code>) yakalar, sonra
+                    slotlara anlamsal rol atayarak ortak şemaları çıkarır.
+                  </p>
+                  {!discData.construction_schemas ||
+                  discData.construction_schemas.length === 0 ? (
+                    <p className="cw-empty">
+                      En az {discMinSupport} kayıtta tekrarlayan dilbilgisel/anlamsal şema bulunamadı.
+                    </p>
+                  ) : (
+                    <div className="cw-mini-list">
+                      {discData.construction_schemas.map((sc) => (
+                        <div key={sc.schema_id} className="cw-mini-row">
+                          <div className="cw-mini-row-head">
+                            <strong>{sc.semantic_template}</strong>
+                            <span className="cw-badge cw-badge--ok">
+                              {sc.support} POI · {sc.inferred_domain_label}
+                            </span>
+                          </div>
+                          <div className="cw-subline">
+                            <strong>Dilbilgisel Kalıp:</strong> <code>{sc.grammatical_template}</code>{' '}
+                            ({sc.grammatical_label_tr})
+                          </div>
+                          <div className="cw-subline">
+                            <strong>Anlamsal Yorum:</strong> {sc.semantic_meaning_tr}
+                          </div>
+                          <div className="cw-tag-row">
+                            {sc.extracted_concept_slots.length > 0 && (
+                              <span className="cw-pill cw-pill--deriv">
+                                Uzmanlık/Kavram Slotu: {sc.extracted_concept_slots.join(', ')}
+                              </span>
+                            )}
+                            {sc.extracted_entity_slots.length > 0 && (
+                              <span className="cw-pill">
+                                Özel İsim Slotu (Kategori Açılmaz):{' '}
+                                {sc.extracted_entity_slots.join(', ')}
+                              </span>
+                            )}
+                            {sc.extracted_head_slots.length > 0 && (
+                              <span className="cw-pill cw-pill--infl">
+                                Mekân/Baş Slotu: {sc.extracted_head_slots.join(', ')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="cw-subline">
+                            Örnekler: <em>{sc.sample_pois.join(' · ')}</em>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="cw-card">
+                  <h3>
+                    5. 3 Düzeyli Yakınlaşma: Kelime → Dilbilgisi → Anlamsal Şema (
+                    {discData.similarity_convergences?.length ?? 0})
+                  </h3>
+                  <p className="cw-card-hint">
+                    Saf kelime bazında birbirinden çok uzak görünen mekân adlarının dilbilgisi ve
+                    anlamsal şema katmanları eklendiğinde nasıl yakınlaştığını gösterir.
+                  </p>
+                  {!discData.similarity_convergences ||
+                  discData.similarity_convergences.length === 0 ? (
+                    <p className="cw-empty">
+                      Bu veri kümesinde düşük kelime benzerliğine rağmen yüksek anlamsal şema
+                      yakınlaşması gösteren çift bulunmadı.
+                    </p>
+                  ) : (
+                    <div className="cw-mini-list">
+                      {discData.similarity_convergences.map((pair, idx) => (
+                        <div key={`${pair.poi_a}-${pair.poi_b}-${idx}`} className="cw-mini-row">
+                          <div className="cw-mini-row-head">
+                            <strong>{pair.poi_a}</strong>
+                            <span>↔</span>
+                            <strong>{pair.poi_b}</strong>
+                          </div>
+                          <div className="cw-tag-row">
+                            <span className="cw-badge">
+                              1. Kelime Benzerliği: {pct(pair.surface_similarity)}
+                            </span>
+                            <span className="cw-badge cw-badge--accent">
+                              2. Dilbilgisi: {pct(pair.grammatical_similarity)}
+                            </span>
+                            <span className="cw-badge cw-badge--ok">
+                              3. Anlamsal Şema: {pct(pair.semantic_schema_similarity)}
+                            </span>
+                          </div>
+                          <div className="cw-subline">
+                            <strong>Ortak Şema:</strong> <code>{pair.shared_semantic_schema}</code>
+                          </div>
+                          <div className="cw-subline">{pair.explanation_tr}</div>
                         </div>
                       ))}
                     </div>

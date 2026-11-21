@@ -39,6 +39,9 @@ from poi_classifier.domain.concept_induction import (
     _NON_CONCEPT_GENERIC_MODIFIERS,
     is_latin_turkish_text,
 )
+from poi_classifier.domain.construction_schema import (
+    TurkishConstructionSchemaEngine,
+)
 from poi_classifier.domain.turkish_morphosyntax import (
     _DERIVATIONAL_FUNCTIONS,
     _NP_CHART_PARSER,
@@ -1489,6 +1492,31 @@ class GateDiagnosticItemDTO(BaseModel):
     sample_pois: list[str] = Field(default_factory=list)
 
 
+class ConstructionSchemaDTO(BaseModel):
+    schema_id: str
+    grammatical_template: str
+    grammatical_label_tr: str
+    semantic_template: str
+    semantic_meaning_tr: str
+    support: int
+    sample_pois: list[str] = Field(default_factory=list)
+    extracted_concept_slots: list[str] = Field(default_factory=list)
+    extracted_entity_slots: list[str] = Field(default_factory=list)
+    extracted_head_slots: list[str] = Field(default_factory=list)
+    inferred_domain_label: str
+
+
+class MultiLevelSimilarityPairDTO(BaseModel):
+    poi_a: str
+    poi_b: str
+    surface_similarity: float
+    grammatical_similarity: float
+    semantic_schema_similarity: float
+    shared_grammatical_pattern: str
+    shared_semantic_schema: str
+    explanation_tr: str
+
+
 class DiscoveryGatesLabResponse(BaseModel):
     source: Literal["manual", "anythingpoi"]
     selected_partitions: list[str] = Field(default_factory=list)
@@ -1497,6 +1525,10 @@ class DiscoveryGatesLabResponse(BaseModel):
     elapsed_ms: float
     accepted_paradigms: list[InducedConceptCategoryDTO] = Field(default_factory=list)
     accepted_patterns: list[DistributionalPatternDTO] = Field(default_factory=list)
+    construction_schemas: list[ConstructionSchemaDTO] = Field(default_factory=list)
+    similarity_convergences: list[MultiLevelSimilarityPairDTO] = Field(
+        default_factory=list
+    )
     gate_diagnostics: list[GateDiagnosticItemDTO] = Field(default_factory=list)
     gate_summary_counts: dict[str, int] = Field(default_factory=dict)
 
@@ -1647,6 +1679,14 @@ def inspect_discovery_gates_module(
     for tail_norm, count in right_frag_counts.items():
         if count >= payload.min_support and len(right_frag_accessors[tail_norm]) == 1 and tail_norm not in accepted_pat_norms:
             fixed_left = next(iter(right_frag_accessors[tail_norm]))
+            expanded_norm = f"{fixed_left} {tail_norm}"
+            expansion_note = (
+                f" Ancak CYK dilbilgisi motorunun '[Özel Ad] + [{fixed_left.capitalize()} {tail_norm.capitalize()}]' "
+                f"belirtisiz isim tamlaması ayrışımında '{fixed_left} {tail_norm}' bütün olarak "
+                f"farklı sol tamlayanlarla doğrulandığı için kavram sınırı sola genişletilerek kabul edildi."
+                if expanded_norm in accepted_pat_norms
+                else ""
+            )
             gate_counts["accessor_variety_gate"] += 1
             diagnostics.append(
                 GateDiagnosticItemDTO(
@@ -1658,7 +1698,7 @@ def inspect_discovery_gates_module(
                     explanation=(
                         f"'{tail_norm}' parçası {count} kez geçse de solunda her seferinde yalnızca "
                         f"'{fixed_left}' görüldü (çeşitlilik = 1 < 2). Yarım tamlama parçası olduğu için "
-                        f"tek başına kavram olarak önerilmedi."
+                        f"tek başına kavram olarak önerilmedi.{expansion_note}"
                     ),
                     sample_pois=right_frag_samples[tail_norm],
                 )
@@ -1736,8 +1776,32 @@ def inspect_discovery_gates_module(
             )
         )
 
+    # Run 3-Level Grammatical -> Semantic Construction Schema & Convergence Engine
+    schema_engine = TurkishConstructionSchemaEngine(resolver)
+    raw_schemas, raw_pairs, entity_diags = schema_engine.discover_schemas_and_convergence(
+        poi_objs,
+        min_support=payload.min_support,
+    )
+
+    for ed in entity_diags[:6]:
+        gate_counts["entity_slot_guard"] += 1
+        diagnostics.append(
+            GateDiagnosticItemDTO(
+                candidate=ed.entity_label,
+                gate_name="entity_slot_guard",
+                gate_name_tr=ed.slot_role_tr,
+                outcome="warned",
+                observed_count=ed.support,
+                explanation=ed.explanation_tr,
+                sample_pois=list(ed.sample_pois[:4]),
+            )
+        )
+
     # Also summarize passed paradigm concepts as 'passed' diagnostics for positive visibility
+    passed_concept_norms: set[str] = set()
     for cp in raw_paradigms[:8]:
+        passed_concept_norms.add(normalize_label(cp.canonical_concept_label))
+        passed_concept_norms.add(normalize_label(cp.proposed_category_label))
         gate_counts["paradigm_passed"] += 1
         diagnostics.append(
             GateDiagnosticItemDTO(
@@ -1753,6 +1817,21 @@ def inspect_discovery_gates_module(
                 sample_pois=list(cp.sample_pois[:4]),
             )
         )
+
+    for prop in raw_props[:6]:
+        if prop.role == "venue_concept" and prop.normalized_pattern not in passed_concept_norms:
+            gate_counts["cyk_pattern_passed"] += 1
+            diagnostics.append(
+                GateDiagnosticItemDTO(
+                    candidate=prop.canonical_label,
+                    gate_name="cyk_pattern_passed",
+                    gate_name_tr="CYK Tamlama & Sol Çeşitlilik Kapısından Geçti",
+                    outcome="passed",
+                    observed_count=prop.support,
+                    explanation=prop.rationale,
+                    sample_pois=list(prop.sample_pois[:4]),
+                )
+            )
 
     dto_props = [
         DistributionalPatternDTO(
@@ -1815,6 +1894,36 @@ def inspect_discovery_gates_module(
         for cp in raw_paradigms
     ]
 
+    dto_schemas = [
+        ConstructionSchemaDTO(
+            schema_id=s.schema_id,
+            grammatical_template=s.grammatical_template,
+            grammatical_label_tr=s.grammatical_label_tr,
+            semantic_template=s.semantic_template,
+            semantic_meaning_tr=s.semantic_meaning_tr,
+            support=s.support,
+            sample_pois=list(s.sample_pois),
+            extracted_concept_slots=list(s.extracted_concept_slots),
+            extracted_entity_slots=list(s.extracted_entity_slots),
+            extracted_head_slots=list(s.extracted_head_slots),
+            inferred_domain_label=s.inferred_domain_label,
+        )
+        for s in raw_schemas
+    ]
+    dto_pairs = [
+        MultiLevelSimilarityPairDTO(
+            poi_a=p.poi_a,
+            poi_b=p.poi_b,
+            surface_similarity=p.surface_similarity,
+            grammatical_similarity=p.grammatical_similarity,
+            semantic_schema_similarity=p.semantic_schema_similarity,
+            shared_grammatical_pattern=p.shared_grammatical_pattern,
+            shared_semantic_schema=p.shared_semantic_schema,
+            explanation_tr=p.explanation_tr,
+        )
+        for p in raw_pairs
+    ]
+
     return DiscoveryGatesLabResponse(
         source=payload.source,
         selected_partitions=selected_partitions,
@@ -1823,6 +1932,8 @@ def inspect_discovery_gates_module(
         elapsed_ms=round((perf_counter() - t0) * 1000.0, 2),
         accepted_paradigms=dto_paradigms,
         accepted_patterns=dto_props,
+        construction_schemas=dto_schemas,
+        similarity_convergences=dto_pairs,
         gate_diagnostics=diagnostics,
         gate_summary_counts=dict(gate_counts),
     )

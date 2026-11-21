@@ -330,6 +330,31 @@ export interface GateDiagnosticItem {
   sample_pois: string[]
 }
 
+export interface ConstructionSchemaItem {
+  schema_id: string
+  grammatical_template: string
+  grammatical_label_tr: string
+  semantic_template: string
+  semantic_meaning_tr: string
+  support: number
+  sample_pois: string[]
+  extracted_concept_slots: string[]
+  extracted_entity_slots: string[]
+  extracted_head_slots: string[]
+  inferred_domain_label: string
+}
+
+export interface MultiLevelSimilarityPair {
+  poi_a: string
+  poi_b: string
+  surface_similarity: number
+  grammatical_similarity: number
+  semantic_schema_similarity: number
+  shared_grammatical_pattern: string
+  shared_semantic_schema: string
+  explanation_tr: string
+}
+
 export interface DiscoveryGatesLabResponse {
   source: 'manual' | 'anythingpoi'
   selected_partitions: string[]
@@ -338,6 +363,8 @@ export interface DiscoveryGatesLabResponse {
   elapsed_ms: number
   accepted_paradigms: InducedConceptCategoryProposal[]
   accepted_patterns: DistributionalPatternProposal[]
+  construction_schemas: ConstructionSchemaItem[]
+  similarity_convergences: MultiLevelSimilarityPair[]
   gate_diagnostics: GateDiagnosticItem[]
   gate_summary_counts: Record<string, number>
 }

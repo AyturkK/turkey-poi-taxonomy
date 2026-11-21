@@ -636,6 +636,7 @@ class TurkishConceptInductionEngine:
         token: PhraseTokenAnalysis,
         *,
         allow_oov_modifier: bool = True,
+        min_lemma_len: int = 3,
     ) -> tuple[bool, str]:
         """Filter out non-Latin tokens, function words, apostrophe clitics, surnames, toponyms & container heads."""
         if not is_latin_turkish_text(token.raw_token):
@@ -644,7 +645,7 @@ class TurkishConceptInductionEngine:
         folded_norm = _ascii_fold(norm)
         if (
             not norm
-            or len(norm) < 3
+            or len(norm) < min_lemma_len
             or norm.isdigit()
             or norm in CLOSED_CLASS_FUNCTION_WORDS
             or folded_norm in _CLOSED_CLASS_FOLD
@@ -665,7 +666,7 @@ class TurkishConceptInductionEngine:
                 return False, ""
             lemma = _preserve_derived_concept_lemma(sel)
             folded_lem = _ascii_fold(lemma)
-            if len(lemma) < 3 or lemma in CLOSED_CLASS_FUNCTION_WORDS or folded_lem in _CLOSED_CLASS_FOLD:
+            if len(lemma) < min_lemma_len or lemma in CLOSED_CLASS_FUNCTION_WORDS or folded_lem in _CLOSED_CLASS_FOLD:
                 return False, ""
             if (
                 lemma in _NON_CONCEPT_GENERIC_MODIFIERS
@@ -808,24 +809,36 @@ class TurkishConceptInductionEngine:
             if is_vhead and head_lemma is not None and head_pos > cs:
                 mod_pos = head_pos - 1
                 if mod_pos not in found_agentive_at:
+                    is_building_or_container_head = (
+                        head_lemma in _PRODUCTIVE_VENUE_HEAD_FALLBACKS
+                        or head_lemma in _AMBIGUOUS_CONTAINER_HEADS
+                        or _ascii_fold(head_lemma) in _AMBIGUOUS_CONTAINER_HEADS_FOLD
+                        or head_lemma in self._head_parent_counts
+                    )
                     ok_mod, mod_lemma = self._is_valid_concept_candidate_token(
                         tokens[mod_pos],
-                        allow_oov_modifier=True,
+                        allow_oov_modifier=is_building_or_container_head,
+                        min_lemma_len=(3 if is_building_or_container_head else 2),
                     )
                     if ok_mod and mod_lemma != head_lemma:
                         inst = self._format_instance_span(tokens, cs, mod_pos)
                         trailing_inst = self._format_instance_span(tokens, head_pos + 1, eff_end + 1)
                         full_inst = inst or trailing_inst or "<STANDALONE>"
 
-                        # Non-Compositional Idiom Protection ("Halı Saha", "Çay Bahçesi"):
-                        # If lexicon registers a compound sense whose root domain differs from
-                        # mod_lemma's standalone domain (e.g. halı=retail vs halı saha=sports),
-                        # preserve the atomic idiomatic compound rather than dragging 'halı' into Retail!
+                        # Non-Compositional Idiom Protection ("Halı Saha", "Çay Bahçesi")
+                        # OR Bound Possessive Commodity/Equipment Compound ("İş Makineleri", "Su Ürünleri"):
+                        # When head_lemma is a domain commodity/equipment noun rather than a generic
+                        # building/container word (e.g. "makine" in "Cenk İş Makineleri"), keep the
+                        # closed CYK compound [Mod + Head-(lAr)I] intact as the canonical concept!
                         comp_sense = self.resolver.lexicon.get_compound_sense(mod_lemma, head_lemma)
                         idiomatic_cid: str | None = None
                         emitted_lemma = mod_lemma
                         emitted_head: str | None = head_lemma
-                        if (
+                        if not is_building_or_container_head:
+                            head_surf_norm = normalize_label(tokens[head_pos].raw_token)
+                            emitted_lemma = f"{mod_lemma} {head_surf_norm}"
+                            emitted_head = head_lemma
+                        elif (
                             comp_sense is not None
                             and comp_sense.concept_id is not None
                             and comp_sense.concept_id in self.specs_by_id
@@ -890,8 +903,57 @@ class TurkishConceptInductionEngine:
                             )
                         )
             elif not is_vhead and eff_end not in found_agentive_at and eff_end > cs:
-                # 1D. Asyndetic bare product pair ("X Kokoreç Köfte", "Y Döner Dürüm")
-                #     OR Bare Specialty Head ("Gündoğdu Döner", "Tarihi Kumpir").
+                # 1D. Closed Possessive Nominal Compound ("[Tamlayan_Cins_Ad + Tamlanan_İyelikli_Ad-(lAr)I]",
+                #     e.g. "Cenk [İş Makineleri]", "Hızlı [İş Makineleri]"), Asyndetic bare product pair
+                #     ("X Kokoreç Köfte"), OR Bare Specialty Head ("Gündoğdu Döner").
+                head_tok = tokens[eff_end]
+                head_sel = head_tok.selected_hypothesis
+                if (
+                    eff_end - 1 > cs
+                    and head_sel is not None
+                    and head_sel.has_possessive_3sg
+                    and head_sel.root_entry.pos == "NOUN"
+                ):
+                    mod_tok = tokens[eff_end - 1]
+                    mod_sel = mod_tok.selected_hypothesis
+                    ok_mod, mod_lemma = self._is_valid_concept_candidate_token(
+                        mod_tok,
+                        allow_oov_modifier=False,
+                        min_lemma_len=2,
+                    )
+                    ok_head_noun, head_noun_lemma = self._is_valid_concept_candidate_token(
+                        head_tok,
+                        allow_oov_modifier=False,
+                    )
+                    if (
+                        ok_mod
+                        and ok_head_noun
+                        and mod_lemma != head_noun_lemma
+                        and mod_sel is not None
+                        and mod_sel.root_entry.pos == "NOUN"
+                        and not mod_sel.has_possessive_3sg
+                        and not mod_sel.has_agentive
+                    ):
+                        comp_inst = (
+                            self._format_instance_span(tokens, cs, eff_end - 1)
+                            or "<STANDALONE>"
+                        )
+                        head_surf_norm = normalize_label(head_tok.raw_token)
+                        comp_lemma = f"{mod_lemma} {head_surf_norm}"
+                        comp_surf = f"{mod_tok.raw_token} {head_tok.raw_token}"
+                        occurrences.append(
+                            ConceptFrameOccurrence(
+                                poi_id=poi.id,
+                                poi_name=raw_name,
+                                concept_lemma=comp_lemma,
+                                frame_type="COMPOUND_MODIFIER_HEAD",
+                                surface_form=comp_surf,
+                                venue_head_lemma=head_noun_lemma,
+                                coordinated_sibling=None,
+                                instance_context=comp_inst,
+                            )
+                        )
+
                 ok_bare, bare_lemma = self._is_valid_concept_candidate_token(
                     tokens[eff_end],
                     allow_oov_modifier=False,
@@ -1265,7 +1327,8 @@ class TurkishConceptInductionEngine:
                         f"→ '{self.specs_by_id[top_p].label}'"
                     )
             else:
-                # Try lexicon sense for the head lemma
+                # Try lexicon sense or industrial/commercial domain cue for the head lemma
+                matched_lex = False
                 for entry in self.resolver.lexicon.get_entries(head_lemma):
                     for sense in entry.senses:
                         if sense.concept_id and sense.concept_id in self.specs_by_id:
@@ -1276,7 +1339,29 @@ class TurkishConceptInductionEngine:
                                 f"Sözlük başı çıkarımı: '{_turkish_capitalize(head_lemma)}' "
                                 f"→ '{self.specs_by_id[p2].label}'"
                             )
+                            matched_lex = True
                             break
+                if not matched_lex and head_lemma in {
+                    "makine",
+                    "makina",
+                    "ekipman",
+                    "otomasyon",
+                    "kalıp",
+                    "döküm",
+                    "metal",
+                    "çelik",
+                }:
+                    target_ind = (
+                        "services.business.industrial"
+                        if "services.business.industrial" in self.specs_by_id
+                        else "services.business"
+                    )
+                    if target_ind in self.specs_by_id:
+                        parent_scores[target_ind] += 0.92
+                        evidence.append(
+                            f"Endüstriyel/teknik baş çıkarımı: '{_turkish_capitalize(head_lemma)}' "
+                            f"→ '{self.specs_by_id[target_ind].label}'"
+                        )
 
         # Channel 4: Agentive -CI Prior + Modifier Semantic Role (tie-breaker for ambiguous heads)
         if has_agentive and self._agentive_parent_counts:
@@ -1600,6 +1685,9 @@ class TurkishConceptInductionEngine:
                     f"{_slugify_concept_id_segment(lemma)}_"
                     f"{_slugify_concept_id_segment(dominant_head)}"
                 )
+            elif " " in lemma and lemma.endswith(("ları", "leri")):
+                proposed_cat_label = canon_concept
+                proposed_slug = _slugify_concept_id_segment(lemma)
             else:
                 proposed_cat_label = f"{canon_concept} Mekanları"
                 proposed_slug = _slugify_concept_id_segment(lemma)

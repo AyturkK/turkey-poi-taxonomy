@@ -198,3 +198,73 @@ def test_discovery_gates_lab_exposes_blocks_warnings_and_passes() -> None:
         g["gate_name"] == "pre_head_surname_guard" and "Akıncı" in g["candidate"]
         for g in data["gate_diagnostics"]
     )
+
+
+def test_discovery_gates_is_makineleri_boundary_and_semantic_schema_convergence() -> None:
+    # 1. "Cenk İş Makineleri" + "Hızlı İş Makineleri" + "Makine Sanayi" + "İş Bankası"
+    #    -> blocks bare "makineleri" (variety=1), but induces compound "İş Makineleri" (variety=2)
+    resp_mach = client.post(
+        "/api/components/discovery-gates",
+        json={
+            "source": "manual",
+            "min_support": 2,
+            "pois": [
+                "Cenk İş Makineleri",
+                "Makine Sanayi",
+                "Hızlı İş Makineleri",
+                "İş Bankası",
+            ],
+        },
+    )
+    assert resp_mach.status_code == 200
+    d_mach = resp_mach.json()
+    assert any(
+        cp["canonical_concept_label"] == "İş Makineleri"
+        for cp in d_mach["accepted_paradigms"]
+    )
+    assert any(
+        g["candidate"] == "makineleri" and g["outcome"] == "blocked"
+        for g in d_mach["gate_diagnostics"]
+    )
+    assert any(
+        "İş Makineleri" in g["candidate"] and g["outcome"] == "passed"
+        for g in d_mach["gate_diagnostics"]
+    )
+
+    # 2. 3-Level convergence: "Kemal'in Kumpir Yeri" <-> "Hasan'ın Yeri" & "Kemal" entity slot guard
+    resp_conv = client.post(
+        "/api/components/discovery-gates",
+        json={
+            "source": "manual",
+            "min_support": 2,
+            "pois": [
+                "Kemal'in Kumpir Yeri",
+                "Hasan'ın Yeri",
+                "Kemal'in Oto Yıkama Yeri",
+                "Kumpirci Mehmet Usta",
+                "Karadeniz Kumpircisi",
+                "Dönerci Ahmet Usta",
+            ],
+        },
+    )
+    assert resp_conv.status_code == 200
+    d_conv = resp_conv.json()
+    assert len(d_conv["construction_schemas"]) >= 2
+    pair = next(
+        p
+        for p in d_conv["similarity_convergences"]
+        if {p["poi_a"], p["poi_b"]} == {"Kemal'in Kumpir Yeri", "Hasan'ın Yeri"}
+    )
+    assert pair["surface_similarity"] < pair["grammatical_similarity"]
+    assert pair["grammatical_similarity"] <= pair["semantic_schema_similarity"]
+    assert pair["semantic_schema_similarity"] >= 0.85
+
+    # "Kemal" is recognized in the proper/owner entity slot (never promoted as a venue category)
+    assert all(
+        cp["concept_lemma"] != "kemal" for cp in d_conv["accepted_paradigms"]
+    )
+    assert any(
+        g["gate_name"] == "entity_slot_guard" and g["candidate"] == "Kemal"
+        for g in d_conv["gate_diagnostics"]
+    )
+
