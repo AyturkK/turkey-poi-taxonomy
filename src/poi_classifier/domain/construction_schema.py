@@ -641,12 +641,14 @@ class TurkishConstructionSchemaEngine:
         schemas.sort(key=lambda s: (-s.support, s.schema_id))
 
         # 2. Compute Multi-Level Similarity Pairs (Surface << Grammatical < Semantic)
+        #    Bound pairwise comparison window so large corpora (1000+ POIs) stay O(N) fast.
+        pair_traces = traces[:180]
         pairs: list[MultiLevelSimilarityPair] = []
         seen_pairs: set[tuple[str, str]] = set()
-        for i in range(len(traces)):
-            for j in range(i + 1, len(traces)):
-                a = traces[i]
-                b = traces[j]
+        for i in range(len(pair_traces)):
+            for j in range(i + 1, len(pair_traces)):
+                a = pair_traces[i]
+                b = pair_traces[j]
                 if a.poi_name == b.poi_name:
                     continue
                 pair_key = (

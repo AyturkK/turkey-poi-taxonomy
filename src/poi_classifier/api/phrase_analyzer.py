@@ -887,12 +887,16 @@ def _load_anythingpoi_discovery_names(
     if not selected:
         selected = available
 
-    cache_key = (str(archive.resolve()), tuple(sorted(selected)), per_partition, seed)
+    eff_per_partition = max(
+        per_partition,
+        (max_pois + len(selected) - 1) // len(selected),
+    )
+    cache_key = (str(archive.resolve()), tuple(sorted(selected)), eff_per_partition, seed)
     cached = _DISCOVERY_SAMPLE_CACHE.get(cache_key)
     if cached is None:
         adapter = AnythingPOITurkeyAdapter(archive)
         sampled = adapter.sample_per_partition(
-            per_partition,
+            eff_per_partition,
             seed=seed,
             partitions=selected,
             columns=(),

@@ -1473,12 +1473,12 @@ class DiscoveryGatesLabRequest(BaseModel):
     """Input payload for concept discovery & safety-gate rejection diagnostics."""
 
     source: Literal["manual", "anythingpoi"] = "manual"
-    pois: list[str] = Field(default_factory=list, max_length=300)
-    partitions: list[str] = Field(default_factory=list, max_length=25)
-    per_partition: int = Field(default=8, ge=1, le=50)
-    max_pois: int = Field(default=120, ge=2, le=400)
+    pois: list[str] = Field(default_factory=list)
+    partitions: list[str] = Field(default_factory=list)
+    per_partition: int = Field(default=8, ge=1)
+    max_pois: int = Field(default=120, ge=2)
     seed: int = Field(default=42, ge=0, le=999999)
-    min_support: int = Field(default=2, ge=2, le=10)
+    min_support: int = Field(default=2, ge=2, le=20)
     include_known: bool = False
 
 
@@ -1558,7 +1558,7 @@ def inspect_discovery_gates_module(
             source=payload.source,
             selected_partitions=selected_partitions,
             poi_count=len(cleaned),
-            sample_poi_names=cleaned[:40],
+            sample_poi_names=cleaned,
             elapsed_ms=round((perf_counter() - t0) * 1000.0, 2),
         )
 
@@ -1928,7 +1928,7 @@ def inspect_discovery_gates_module(
         source=payload.source,
         selected_partitions=selected_partitions,
         poi_count=len(cleaned),
-        sample_poi_names=cleaned[:40],
+        sample_poi_names=cleaned,
         elapsed_ms=round((perf_counter() - t0) * 1000.0, 2),
         accepted_paradigms=dto_paradigms,
         accepted_patterns=dto_props,

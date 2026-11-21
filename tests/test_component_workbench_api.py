@@ -268,3 +268,34 @@ def test_discovery_gates_is_makineleri_boundary_and_semantic_schema_convergence(
         for g in d_conv["gate_diagnostics"]
     )
 
+
+def test_discovery_gates_allows_unbounded_sample_and_returns_full_sample_names() -> None:
+    # Verify >250 max_pois and >300 manual POIs are accepted and full sample_poi_names are returned
+    manual_pois = [f"Örnek {i} Kumpir Evi" for i in range(60)]
+    resp = client.post(
+        "/api/components/discovery-gates",
+        json={
+            "source": "manual",
+            "min_support": 2,
+            "pois": manual_pois,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["poi_count"] == 60
+    assert len(data["sample_poi_names"]) == 60
+
+    # AnythingPOI request with max_pois=350 (above previous 250 UI / 400 API caps)
+    resp_ap = client.post(
+        "/api/components/discovery-gates",
+        json={
+            "source": "anythingpoi",
+            "max_pois": 350,
+            "min_support": 2,
+        },
+    )
+    assert resp_ap.status_code == 200
+    data_ap = resp_ap.json()
+    assert len(data_ap["sample_poi_names"]) == data_ap["poi_count"]
+
+

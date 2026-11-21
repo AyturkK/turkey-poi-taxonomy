@@ -305,7 +305,10 @@ export function ComponentWorkbench({
   // --- Module 5 State ---
   const [discSource, setDiscSource] = useState<'manual' | 'anythingpoi'>('manual')
   const [discText, setDiscText] = useState(DISCOVERY_PRESETS[0].pois.join('\n'))
+  const [discSampleText, setDiscSampleText] = useState('')
+  const [discSampleDirty, setDiscSampleDirty] = useState(false)
   const [discMaxPois, setDiscMaxPois] = useState(100)
+  const [discSeed, setDiscSeed] = useState(42)
   const [discMinSupport, setDiscMinSupport] = useState(2)
   const [discIncludeKnown, setDiscIncludeKnown] = useState(false)
   const [discGateFilter, setDiscGateFilter] = useState<
@@ -457,25 +460,38 @@ export function ComponentWorkbench({
   const executeDiscoveryGates = async (override?: {
     source?: 'manual' | 'anythingpoi'
     pois?: string[]
+    maxPois?: number
+    seed?: number
+    useEditedSample?: boolean
   }) => {
     setDiscLoading(true)
     setDiscError(null)
-    const src = override?.source ?? discSource
+    const effectiveSource = override?.useEditedSample
+      ? 'manual'
+      : (override?.source ?? discSource)
+    const rawListText = override?.useEditedSample ? discSampleText : discText
     const poiList =
       override?.pois ??
-      discText
+      rawListText
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean)
+    const maxPoisVal = Math.max(2, override?.maxPois ?? discMaxPois)
+    const seedVal = Math.max(0, override?.seed ?? discSeed)
     try {
       const res = await runDiscoveryGatesLab({
-        source: src,
-        pois: src === 'manual' ? poiList : [],
-        max_pois: discMaxPois,
+        source: effectiveSource,
+        pois: effectiveSource === 'manual' ? poiList : [],
+        max_pois: maxPoisVal,
+        seed: seedVal,
         min_support: discMinSupport,
         include_known: discIncludeKnown,
       })
       setDiscData(res)
+      if (effectiveSource === 'anythingpoi') {
+        setDiscSampleText(res.sample_poi_names.join('\n'))
+        setDiscSampleDirty(false)
+      }
     } catch (err) {
       setDiscError(err instanceof Error ? err.message : 'Keşif isteği başarısız')
     } finally {
@@ -1663,22 +1679,84 @@ export function ComponentWorkbench({
 
               {discSource === 'manual' ? (
                 <textarea
-                  rows={6}
+                  rows={7}
                   value={discText}
                   onChange={(e) => setDiscText(e.target.value)}
                   placeholder="Her satıra bir mekân adı yazın..."
                 />
               ) : (
-                <div className="cw-inline-slider">
-                  <span>Örneklem büyüklüğü: {discMaxPois} POI</span>
-                  <input
-                    type="range"
-                    min={30}
-                    max={250}
-                    step={10}
-                    value={discMaxPois}
-                    onChange={(e) => setDiscMaxPois(Number(e.target.value))}
-                  />
+                <div className="cw-anythingpoi-box">
+                  <div className="cw-num-row">
+                    <label className="cw-num-field">
+                      <span>Örneklem Büyüklüğü (üst sınır yok)</span>
+                      <input
+                        type="number"
+                        min={2}
+                        step={50}
+                        value={discMaxPois}
+                        onChange={(e) => {
+                          const v = Number(e.target.value)
+                          if (Number.isFinite(v) && v >= 2) setDiscMaxPois(Math.floor(v))
+                        }}
+                      />
+                    </label>
+                    <label className="cw-num-field">
+                      <span>Tohum (seed)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={999999}
+                        value={discSeed}
+                        onChange={(e) => {
+                          const v = Number(e.target.value)
+                          if (Number.isFinite(v) && v >= 0) setDiscSeed(Math.floor(v))
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="cw-presets">
+                    {[100, 250, 500, 1000, 2500].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={`cw-chip ${discMaxPois === n ? 'cw-chip--active' : ''}`}
+                        onClick={() => setDiscMaxPois(n)}
+                      >
+                        {n} POI
+                      </button>
+                    ))}
+                  </div>
+                  <div className="cw-sample-editor">
+                    <div className="cw-sample-editor-head">
+                      <span>
+                        Güncel AnythingPOI Örneklemi (
+                        <strong>
+                          {discSampleText
+                            ? discSampleText.split('\n').filter((l) => l.trim()).length
+                            : 0}
+                        </strong>{' '}
+                        kayıt)
+                      </span>
+                      {discSampleDirty && (
+                        <span className="cw-badge cw-badge--warn">
+                          Çalışma kopyası düzenlendi
+                        </span>
+                      )}
+                    </div>
+                    <textarea
+                      rows={7}
+                      value={discSampleText}
+                      onChange={(e) => {
+                        setDiscSampleText(e.target.value)
+                        setDiscSampleDirty(true)
+                      }}
+                      placeholder="AnythingPOI'den örneklem çekildiğinde tüm mekân adları burada kaydırılabilir ve düzenlenebilir olarak görünür..."
+                    />
+                    <small>
+                      Burada yaptığınız ekleme/düzenlemeler yalnızca bu deney içindir; orijinal
+                      AnythingPOI veri dosyasını değiştirmez.
+                    </small>
+                  </div>
                 </div>
               )}
             </div>
@@ -1690,7 +1768,7 @@ export function ComponentWorkbench({
                 <input
                   type="range"
                   min={2}
-                  max={5}
+                  max={10}
                   step={1}
                   value={discMinSupport}
                   onChange={(e) => setDiscMinSupport(Number(e.target.value))}
@@ -1704,14 +1782,34 @@ export function ComponentWorkbench({
                 />
                 <span>Ontolojide zaten kayıtlı bilinen örüntüleri de göster</span>
               </label>
-              <button
-                type="button"
-                className="cw-primary-btn"
-                disabled={discLoading}
-                onClick={() => void executeDiscoveryGates()}
-              >
-                {discLoading ? 'Keşif & Kapı Tanısı Çalışıyor…' : 'Keşif & Güvenlik Kapılarını Çalıştır'}
-              </button>
+              <div className="cw-btn-row">
+                <button
+                  type="button"
+                  className="cw-primary-btn"
+                  disabled={discLoading}
+                  onClick={() => void executeDiscoveryGates()}
+                >
+                  {discLoading
+                    ? 'Keşif & Kapı Tanısı Çalışıyor…'
+                    : discSource === 'anythingpoi'
+                      ? "AnythingPOI'den Yeni Örneklem Çek & Çalıştır"
+                      : 'Keşif & Güvenlik Kapılarını Çalıştır'}
+                </button>
+                {discSource === 'anythingpoi' && discSampleText.trim().length > 0 && (
+                  <button
+                    type="button"
+                    className="cw-secondary-btn"
+                    disabled={discLoading}
+                    onClick={() =>
+                      void executeDiscoveryGates({ useEditedSample: true })
+                    }
+                  >
+                    {discSampleDirty
+                      ? 'Düzenlenmiş Örneklemle Tekrar Çalıştır'
+                      : 'Mevcut Örneklemle Tekrar Çalıştır'}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
