@@ -10,6 +10,23 @@ from poi_classifier.api.calibration import (
     CalibrationRunRequest,
     run_calibration_inspection,
 )
+from poi_classifier.api.component_workbench import (
+    CYKSyntaxLabRequest,
+    CYKSyntaxLabResponse,
+    ContextRolesLabRequest,
+    ContextRolesLabResponse,
+    DiscoveryGatesLabRequest,
+    DiscoveryGatesLabResponse,
+    EvidenceDescentLabRequest,
+    EvidenceDescentLabResponse,
+    MorphologyLabRequest,
+    MorphologyLabResponse,
+    inspect_context_roles_module,
+    inspect_cyk_syntax_module,
+    inspect_discovery_gates_module,
+    inspect_evidence_descent_module,
+    inspect_morphology_module,
+)
 from poi_classifier.api.experiment_lab import (
     LabCatalogResponse,
     LabRunRequest,
@@ -167,3 +184,64 @@ def reset_custom_concepts() -> CustomConceptsStateResponse:
     """Clear all live expert-approved custom concepts and restore base ontology."""
 
     return clear_custom_concepts()
+
+
+@app.post(
+    "/api/components/morphology",
+    response_model=MorphologyLabResponse,
+    tags=["component-workbench"],
+)
+def run_morphology_workbench(payload: MorphologyLabRequest) -> MorphologyLabResponse:
+    """Inspect Layers 0 -> 1 -> 2 -> 4 on a single Turkish word with live parameters."""
+
+    return inspect_morphology_module(payload)
+
+
+@app.post(
+    "/api/components/cyk-syntax",
+    response_model=CYKSyntaxLabResponse,
+    tags=["component-workbench"],
+)
+def run_cyk_syntax_workbench(payload: CYKSyntaxLabRequest) -> CYKSyntaxLabResponse:
+    """Inspect Layer 3A Turkish NP CFG/CYK parse trees and Stage-2 reranking."""
+
+    return inspect_cyk_syntax_module(payload)
+
+
+@app.post(
+    "/api/components/context-roles",
+    response_model=ContextRolesLabResponse,
+    tags=["component-workbench"],
+)
+def run_context_roles_workbench(
+    payload: ContextRolesLabRequest,
+) -> ContextRolesLabResponse:
+    """Inspect Layer-3 contextual WSD shifts and live Layer-3 ON vs OFF ablation."""
+
+    return inspect_context_roles_module(payload)
+
+
+@app.post(
+    "/api/components/evidence-descent",
+    response_model=EvidenceDescentLabResponse,
+    tags=["component-workbench"],
+)
+def run_evidence_descent_workbench(
+    payload: EvidenceDescentLabRequest,
+) -> EvidenceDescentLabResponse:
+    """Inspect multi-source Noisy-OR evidence fusion and step-by-step top-down descent."""
+
+    return inspect_evidence_descent_module(payload)
+
+
+@app.post(
+    "/api/components/discovery-gates",
+    response_model=DiscoveryGatesLabResponse,
+    tags=["component-workbench"],
+)
+def run_discovery_gates_workbench(
+    payload: DiscoveryGatesLabRequest,
+) -> DiscoveryGatesLabResponse:
+    """Inspect concept discovery, paradigm unification, and safety-gate rejections."""
+
+    return inspect_discovery_gates_module(payload)

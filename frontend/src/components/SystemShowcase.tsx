@@ -7,16 +7,22 @@ import {
   discoverCorpusPatterns,
   promoteCustomConcept,
 } from '../api/analyzer'
+import type { WorkbenchModuleId } from './ComponentWorkbench'
 import './SystemShowcase.css'
 
-export type ShowcaseTargetPage = 'lab' | 'analyzer' | 'calibration'
+export type ShowcaseTargetPage = 'components' | 'lab' | 'analyzer' | 'calibration'
 
 interface SystemShowcaseProps {
   apiStatus: 'checking' | 'connected' | 'unavailable'
   statusLabel: string
   onNavigate: (
     page: ShowcaseTargetPage,
-    options?: { phrase?: string; menu?: string; analyzerMode?: 'single' | 'corpus' },
+    options?: {
+      phrase?: string
+      menu?: string
+      analyzerMode?: 'single' | 'corpus'
+      workbenchModule?: WorkbenchModuleId
+    },
   ) => void
 }
 
@@ -836,13 +842,30 @@ export function SystemShowcase({
         <div className="tour-section-head">
           <div>
             <span className="tour-kicker">DERİN İNCELEME ARAÇLARI</span>
-            <h2>Daha yakından incelemek için 3 çalışma alanı</h2>
+            <h2>Daha yakından incelemek için 4 çalışma alanı</h2>
           </div>
         </div>
 
         <div className="tour-pages-grid">
           <article className="tour-page-card">
-            <span className="tour-comp-num">ARAÇ 01</span>
+            <span className="tour-comp-num">ARAÇ 01 · YENİ</span>
+            <h3>Modüler Bileşen Atölyesi</h3>
+            <p>
+              Morfoloji (λ parametresi &amp; yazım onarımı), ikili CYK tamlama ağacı, Katman-3
+              ablasyonu, Noisy-OR karar inişi ve keşif güvenlik kapılarını{' '}
+              <strong>tek tek ve bağımsız olarak</strong> deneyin.
+            </p>
+            <button
+              type="button"
+              className="tour-deep-link"
+              onClick={() => onNavigate('components', { workbenchModule: 'morphology' })}
+            >
+              Bileşen Atölyesini Aç →
+            </button>
+          </article>
+
+          <article className="tour-page-card">
+            <span className="tour-comp-num">ARAÇ 02</span>
             <h3>Metin Çözümleyici &amp; Kavram Keşfi</h3>
             <p>
               Tek bir mekân adının tüm morfoloji katmanlarını ve CYK tamlama ağaçlarını görün;
@@ -859,7 +882,7 @@ export function SystemShowcase({
           </article>
 
           <article className="tour-page-card">
-            <span className="tour-comp-num">ARAÇ 02</span>
+            <span className="tour-comp-num">ARAÇ 03</span>
             <h3>Pipeline Deney Stüdyosu</h3>
             <p>
               Farklı sınıflandırma yöntemlerini (N-gram, Morfoloji, Hibrit Motor) aynı AnythingPOI
@@ -876,7 +899,7 @@ export function SystemShowcase({
           </article>
 
           <article className="tour-page-card">
-            <span className="tour-comp-num">ARAÇ 03</span>
+            <span className="tour-comp-num">ARAÇ 04</span>
             <h3>Uzman &amp; Kalibrasyon</h3>
             <p>
               Türkiye çekirdek kategori ağacını inceleyin, güven eşiklerini ve kanıt kalibrasyonunu

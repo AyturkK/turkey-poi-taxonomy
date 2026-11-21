@@ -1,0 +1,200 @@
+"""Tests for the 5 modular Component Workbench API endpoints (/api/components/*)."""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from poi_classifier.api.app import app
+
+client = TestClient(app)
+
+
+def test_morphology_lab_economy_lambda_and_typo_toggle() -> None:
+    # 1. Economy lambda sensitivity on "dondurmacı"
+    resp_high = client.post(
+        "/api/components/morphology",
+        json={"word": "dondurmacı", "economy_lambda": 0.9, "enable_typo_recovery": True},
+    )
+    assert resp_high.status_code == 200
+    data_high = resp_high.json()
+    assert data_high["normalized_word"] == "dondurmacı"
+    assert len(data_high["layer0_root_hits"]) >= 1
+    assert len(data_high["layer1_segmentations"]) >= 1
+    assert data_high["final_hypotheses"][0]["lemma"] == "dondurma"
+    assert data_high["final_hypotheses"][0]["has_agentive"] is True
+    assert not data_high["layer4_triggered"]
+
+    resp_zero = client.post(
+        "/api/components/morphology",
+        json={"word": "dondurmacı", "economy_lambda": 0.0, "enable_typo_recovery": True},
+    )
+    assert resp_zero.status_code == 200
+    data_zero = resp_zero.json()
+    # With lambda=0.0, economy_prior is 1.0 for every hypothesis
+    assert all(h["economy_prior"] == 1.0 for h in data_zero["final_hypotheses"])
+
+    # 2. Layer-4 Typo Recovery ON vs OFF on "Bsnkası"
+    resp_typo_on = client.post(
+        "/api/components/morphology",
+        json={"word": "Bsnkası", "enable_typo_recovery": True},
+    )
+    assert resp_typo_on.status_code == 200
+    d_on = resp_typo_on.json()
+    assert d_on["layer4_triggered"] is True
+    assert any(h["lemma"] == "banka" and h["is_typo_corrected"] for h in d_on["final_hypotheses"])
+
+    resp_typo_off = client.post(
+        "/api/components/morphology",
+        json={"word": "Bsnkası", "enable_typo_recovery": False},
+    )
+    assert resp_typo_off.status_code == 200
+    d_off = resp_typo_off.json()
+    assert d_off["layer4_triggered"] is False
+    assert all(not h["is_typo_corrected"] for h in d_off["final_hypotheses"])
+
+
+def test_cyk_syntax_lab_recursive_tree_and_strict_vs_relaxed() -> None:
+    # 1. Chained compound with recursive binary tree
+    resp = client.post(
+        "/api/components/cyk-syntax",
+        json={"phrase": "Akköy Park Çay Bahçesi", "grammar_mode": "auto"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["atomic_units"]) == 4
+    assert data["strict_tree_count"] >= 1
+    assert len(data["trees"]) >= 1
+    primary = next(t for t in data["trees"] if t["is_primary_after_stage2"])
+    assert primary["brackets"] == "[[Akköy Park] [Çay Bahçesi]]"
+    # Verify recursive binary tree structure
+    root = primary["tree"]
+    assert root["left"]["raw_text"] == "Akköy Park"
+    assert root["right"]["raw_text"] == "Çay Bahçesi"
+
+    # 2. Colloquial post-possessive loanword head: strict=0 vs relaxed>=1
+    resp_strict = client.post(
+        "/api/components/cyk-syntax",
+        json={"phrase": "Kadıköy Belediyesi Cafe", "grammar_mode": "strict"},
+    )
+    assert resp_strict.status_code == 200
+    d_strict = resp_strict.json()
+    assert d_strict["strict_tree_count"] == 0
+    assert len(d_strict["trees"]) == 0
+
+    resp_auto = client.post(
+        "/api/components/cyk-syntax",
+        json={"phrase": "Kadıköy Belediyesi Cafe", "grammar_mode": "auto"},
+    )
+    assert resp_auto.status_code == 200
+    d_auto = resp_auto.json()
+    assert d_auto["used_relaxed_fallback"] is True
+    assert len(d_auto["trees"]) >= 1
+
+
+def test_context_roles_lab_layer3_ablation_and_wsd_shift() -> None:
+    # 1. Layer-3 ON vs OFF changes "İş Bankası Müzesi"
+    resp = client.post(
+        "/api/components/context-roles",
+        json={"phrase": "İş Bankası Müzesi"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    on_ids = [d["category_id"] for d in data["with_layer3"]["decisions"]]
+    off_ids = [d["category_id"] for d in data["without_layer3"]["decisions"]]
+    assert on_ids == ["culture.heritage.museums"]
+    assert any("banks" in cid for cid in off_ids)
+    assert data["ablation_changed_decision"] is True
+
+    # 2. WSD probability shift on "Soğuk Hava Dondurma Tesisi"
+    resp_wsd = client.post(
+        "/api/components/context-roles",
+        json={"phrase": "Soğuk Hava Dondurma Tesisi"},
+    )
+    assert resp_wsd.status_code == 200
+    d_wsd = resp_wsd.json()
+    dondurma_tok = next(
+        t for t in d_wsd["token_comparisons"] if t["raw_token"].lower() == "dondurma"
+    )
+    assert dondurma_tok["is_polysemous"] is True
+    assert any(abs(sh["delta"]) > 0.05 for sh in dondurma_tok["sense_shifts"])
+
+
+def test_evidence_descent_lab_source_toggle_and_threshold_sensitivity() -> None:
+    # 1. "Hasan'ın Yeri" with menu ON descends to hamsici; with menu OFF stays safe/abstain or shallow
+    resp_on = client.post(
+        "/api/components/evidence-descent",
+        json={
+            "name": "Hasan'ın Yeri",
+            "menu": "Karadeniz tava hamsi, ızgara hamsi, hamsili pilav",
+            "enable_name": True,
+            "enable_menu": True,
+        },
+    )
+    assert resp_on.status_code == 200
+    d_on = resp_on.json()
+    assert d_on["abstained"] is False
+    assert any("seafood" in d["category_id"] or "hamsi" in d["category_id"] or "restaurants" in d["category_id"] for d in d_on["decisions"])
+    assert len(d_on["descent_steps"]) >= 2
+
+    resp_off = client.post(
+        "/api/components/evidence-descent",
+        json={
+            "name": "Hasan'ın Yeri",
+            "menu": "Karadeniz tava hamsi, ızgara hamsi, hamsili pilav",
+            "enable_name": True,
+            "enable_menu": False,
+        },
+    )
+    assert resp_off.status_code == 200
+    d_off = resp_off.json()
+    # Without menu, it must NOT descend to hamsi/seafood
+    assert all("hamsi" not in d["category_id"] and "seafood" not in d["category_id"] for d in d_off["decisions"])
+
+    # 2. Auxiliary governance gating: "Kadıköy Belediyesi" operator must not open competing root
+    resp_aux = client.post(
+        "/api/components/evidence-descent",
+        json={
+            "name": "Sahil Balık Restoranı",
+            "operator": "Kadıköy Belediyesi",
+            "enable_name": True,
+            "enable_operator": True,
+        },
+    )
+    assert resp_aux.status_code == 200
+    d_aux = resp_aux.json()
+    assert d_aux["gated_auxiliary_count"] >= 1
+    assert all(d["category_id"].startswith("food") for d in d_aux["decisions"])
+
+
+def test_discovery_gates_lab_exposes_blocks_warnings_and_passes() -> None:
+    resp = client.post(
+        "/api/components/discovery-gates",
+        json={
+            "source": "manual",
+            "min_support": 2,
+            "pois": [
+                "Karadeniz Kumpircisi",
+                "Sahil Kumpir Evi",
+                "Kumpirci Mehmet Usta",
+                "Akıncı Market",
+                "Demirci Eczanesi",
+                "Çarşı Çay Ocağı",
+                "Belediye Çay Ocağı",
+                "Soğuk Hava Dondurma Tesisi",
+                "Soğuk Ticari Hizmetler",
+                "Meşhur Restoran",
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert any(cp["concept_lemma"] == "kumpir" for cp in data["accepted_paradigms"])
+
+    gate_names = {g["gate_name"] for g in data["gate_diagnostics"]}
+    assert "pre_head_surname_guard" in gate_names
+    assert "common_word_guard" in gate_names
+    assert "paradigm_passed" in gate_names
+    assert any(
+        g["gate_name"] == "pre_head_surname_guard" and "Akıncı" in g["candidate"]
+        for g in data["gate_diagnostics"]
+    )

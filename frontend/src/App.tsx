@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react'
 import { fetchHealth } from './api/health'
 import { CalibrationWorkbench } from './components/CalibrationWorkbench'
+import {
+  ComponentWorkbench,
+  type WorkbenchModuleId,
+} from './components/ComponentWorkbench'
 import { PipelineLab } from './components/PipelineLab'
 import {
   SystemShowcase,
@@ -10,11 +14,15 @@ import { TurkishPhraseAnalyzer } from './components/TurkishPhraseAnalyzer'
 import './App.css'
 
 type ApiStatus = 'checking' | 'connected' | 'unavailable'
-type ActivePage = 'overview' | 'lab' | 'analyzer' | 'calibration'
+type ActivePage = 'overview' | 'components' | 'lab' | 'analyzer' | 'calibration'
 
 function App() {
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
   const [activePage, setActivePage] = useState<ActivePage>('overview')
+  const [workbenchSeed, setWorkbenchSeed] = useState<{
+    module?: WorkbenchModuleId
+    nonce: number
+  }>({ nonce: 0 })
   const [analyzerSeed, setAnalyzerSeed] = useState<{
     phrase?: string
     menu?: string
@@ -24,13 +32,24 @@ function App() {
 
   const handleShowcaseNavigate = (
     page: ShowcaseTargetPage,
-    options?: { phrase?: string; menu?: string; analyzerMode?: 'single' | 'corpus' },
+    options?: {
+      phrase?: string
+      menu?: string
+      analyzerMode?: 'single' | 'corpus'
+      workbenchModule?: WorkbenchModuleId
+    },
   ) => {
     if (page === 'analyzer' && options) {
       setAnalyzerSeed((prev) => ({
         phrase: options.phrase,
         menu: options.menu,
         mode: options.analyzerMode,
+        nonce: prev.nonce + 1,
+      }))
+    }
+    if (page === 'components' && options?.workbenchModule) {
+      setWorkbenchSeed((prev) => ({
+        module: options.workbenchModule,
         nonce: prev.nonce + 1,
       }))
     }
@@ -85,6 +104,13 @@ function App() {
           </button>
           <button
             type="button"
+            className={`nav-link ${activePage === 'components' ? 'nav-link--active' : ''}`}
+            onClick={() => setActivePage('components')}
+          >
+            Bileşen Atölyesi
+          </button>
+          <button
+            type="button"
             className={`nav-link ${activePage === 'analyzer' ? 'nav-link--active' : ''}`}
             onClick={() => setActivePage('analyzer')}
           >
@@ -109,7 +135,12 @@ function App() {
         <span className="project-label">POI TAXONOMY LAB</span>
       </header>
 
-      {activePage === 'lab' ? (
+      {activePage === 'components' ? (
+        <ComponentWorkbench
+          initialModule={workbenchSeed.module}
+          moduleNonce={workbenchSeed.nonce}
+        />
+      ) : activePage === 'lab' ? (
         <PipelineLab />
       ) : activePage === 'analyzer' ? (
         <TurkishPhraseAnalyzer

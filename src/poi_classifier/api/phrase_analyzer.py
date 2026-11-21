@@ -40,6 +40,7 @@ from poi_classifier.hierarchy.evidence_classifier import (
 from poi_classifier.models import AttributeObservation, POI
 
 _SINGLETON_INDUCER: KnowledgeGuidedHybridInducer | None = None
+_SINGLETON_INDUCER_NO_MORPHOSYNTAX: KnowledgeGuidedHybridInducer | None = None
 
 ROLE_LABELS_TR: dict[str, str] = PHRASE_ROLE_LABELS_TR
 
@@ -181,7 +182,8 @@ _CUSTOM_ONTOLOGY_STORE = CustomOntologyStore()
 
 def _rebuild_live_engines() -> None:
     """Rebuild live hybrid inducer & discovery engine whenever expert-approved concepts change."""
-    global _SINGLETON_INDUCER, _SINGLETON_DISCOVERY_ENGINE
+    global _SINGLETON_INDUCER, _SINGLETON_INDUCER_NO_MORPHOSYNTAX, _SINGLETON_DISCOVERY_ENGINE
+    _SINGLETON_INDUCER_NO_MORPHOSYNTAX = None
     custom_list = _CUSTOM_ONTOLOGY_STORE.definitions()
     if not custom_list:
         _SINGLETON_INDUCER = KnowledgeGuidedHybridInducer(
@@ -211,6 +213,20 @@ def _get_inducer() -> KnowledgeGuidedHybridInducer:
         _rebuild_live_engines()
     assert _SINGLETON_INDUCER is not None
     return _SINGLETON_INDUCER
+
+
+def _get_inducer_without_morphosyntax() -> KnowledgeGuidedHybridInducer:
+    """Return a cached ablation inducer with Layer-3 morphosyntax disabled, sharing live specs."""
+    global _SINGLETON_INDUCER_NO_MORPHOSYNTAX
+    if _SINGLETON_INDUCER_NO_MORPHOSYNTAX is None:
+        live = _get_inducer()
+        _SINGLETON_INDUCER_NO_MORPHOSYNTAX = KnowledgeGuidedHybridInducer(
+            specs=tuple(live.specs_by_id.values()),
+            min_dynamic_support=None,
+            calibrate_cues=False,
+            use_morphosyntax_resolver=False,
+        )
+    return _SINGLETON_INDUCER_NO_MORPHOSYNTAX
 
 
 def _concept_path(
