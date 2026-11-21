@@ -968,13 +968,58 @@ class TurkishConceptDiscoveryEngine:
                     for t in l_tokens
                 ):
                     continue
-                # Single-word known ontology domain concepts/modifiers ("Spor", "Eğitim", "Sağlık")
-                # are domain terms, NOT proper_entity_candidate brands!
-                if len(l_words) == 1 and (
-                    (l_words[0],) in self._known_phrases
-                    or l_words[0] in _MODIFIER_SEMANTIC_ROLES
-                ):
+                # Single-word known ontology domain concepts/modifiers ("Spor", "Eğitim", "Sağlık",
+                # "Güzellik", "Rehabilitasyon"), concrete venue heads ("Villa"), and institutional/status
+                # prefixes ("Özel", "Yeni", "Eski", "Büyük", "T.C.") are NOT proper_entity_candidate brands!
+                _STATUS_QUALIFIER_EXCLUSIONS = frozenset(
+                    {
+                        "özel",
+                        "ozel",
+                        "yeni",
+                        "eski",
+                        "büyük",
+                        "buyuk",
+                        "küçük",
+                        "kucuk",
+                        "genel",
+                        "merkez",
+                        "merkezi",
+                        "milli",
+                        "devlet",
+                        "belediye",
+                        "ilçe",
+                        "ilce",
+                        "il",
+                        "new",
+                        "grand",
+                        "tc",
+                        "t c",
+                        "kardeşler",
+                        "kardesler",
+                    }
+                )
+                if l_norm in _STATUS_QUALIFIER_EXCLUSIONS:
                     continue
+                if len(l_words) == 1:
+                    l_sel0 = l_tokens[0].selected_hypothesis
+                    has_non_proper_ont_sense = bool(
+                        l_sel0 is not None
+                        and l_sel0.sense is not None
+                        and l_sel0.sense.concept_id is not None
+                        and not l_sel0.sense.sense_id.startswith("PROPER")
+                    )
+                    is_structural_head_word = bool(
+                        l_sel0 is not None
+                        and l_sel0.effective_head_role
+                        in {"CONCRETE_HEAD", "CONTAINER_HEAD", "ADDRESS_HEAD", "LEGAL_SHELL"}
+                    )
+                    if (
+                        (l_words[0],) in self._known_phrases
+                        or l_words[0] in _MODIFIER_SEMANTIC_ROLES
+                        or has_non_proper_ont_sense
+                        or is_structural_head_word
+                    ):
+                        continue
 
                 r_acc = normalize_label(tokens[l_end].raw_token)
                 r_disp = branch.tamlanan_text or tokens[l_end].raw_token

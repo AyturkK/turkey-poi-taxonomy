@@ -411,15 +411,45 @@ def _inflect_turkish_agentive_plural(lemma: str) -> str:
 
 
 _TURKISH_ACRONYM_HEADS: frozenset[str] = frozenset({"atm", "avm", "asm", "ptt", "sgk", "kyk"})
+# Unadapted foreign concrete head nouns that should NOT be extracted as standalone concept modifiers
+# (e.g. prevent "Car -> Car Care" from "Rent A Car" + "Car Rentals", while keeping "Hair Design", "Beauty").
+_FOREIGN_NON_MODIFIER_HEADS: frozenset[str] = frozenset(
+    {
+        "car",
+        "center",
+        "centre",
+        "studio",
+        "club",
+        "hotel",
+        "shop",
+        "store",
+        "clinic",
+        "cafe",
+        "restaurant",
+        "mall",
+        "plaza",
+        "house",
+        "lounge",
+    }
+)
+_OBLIQUE_CASE_FUNCTIONS: frozenset[str] = frozenset(
+    {"DATIVE", "ABLATIVE", "LOCATIVE", "GENITIVE", "ACCUSATIVE"}
+)
 
 
-def _inflect_turkish_head_plural_possessive(head_lemma: str) -> str:
+def _inflect_turkish_head_plural_possessive(
+    head_lemma: str,
+    *,
+    inverse_harmony: bool = False,
+) -> str:
     """Generate ``head + -lAr + -(s)I`` (e.g. restoran->Restoranları, atölye->Atölyeleri).
 
     Applies TDK orthography & letter-reading vowel harmony for Turkish acronyms (e.g.
-    ``atm`` -> ``ATM'leri``, ``avm`` -> ``AVM'leri``), keeps unadapted foreign English head
-    spellings uninflected (e.g. 'Design', 'Studio', 'Restaurant'), and avoids double-inflecting
-    already plural-possessive forms (e.g. 'Evleri').
+    ``atm`` -> ``ATM'leri``, ``avm`` -> ``AVM'leri``), respects Turkish inverse vowel harmony
+    (palatalized final /l/ loanwords such as ``mamul`` -> ``Mamulleri``, ``saat`` -> ``Saatleri``,
+    ``alkol`` -> ``Alkolleri``), keeps unadapted foreign English head spellings uninflected
+    (e.g. 'Design', 'Studio', 'Restaurant'), and avoids double-inflecting already plural-possessive
+    forms (e.g. 'Evleri').
     """
     norm = normalize_label(head_lemma)
     if not norm:
@@ -430,6 +460,8 @@ def _inflect_turkish_head_plural_possessive(head_lemma: str) -> str:
         return _turkish_capitalize(norm)
     if len(norm) >= 6 and norm.endswith(("ları", "leri")):
         return _turkish_capitalize(norm)
+    if inverse_harmony:
+        return _turkish_capitalize(f"{norm}leri")
     lv = _last_vowel(norm)
     if lv in _BACK_VOWELS:
         return _turkish_capitalize(f"{norm}ları")
@@ -761,7 +793,13 @@ class TurkishConceptInductionEngine:
                 continue
             if h.effective_head_role in {"ADDRESS_HEAD", "LEGAL_SHELL"}:
                 continue
-            h_lem = h.root_entry.lemma
+            # Oblique case-inflected forms without 3sg possessive ("eve" = ev + -e [DATIVE],
+            # "evden" = ev + -den [ABLATIVE]) are adverbials, NEVER right-edge POI venue heads!
+            if not h.has_possessive_3sg and any(
+                a.function in _OBLIQUE_CASE_FUNCTIONS for a in h.applied_suffixes
+            ):
+                continue
+            h_lem = _preserve_derived_concept_lemma(h)
             if _is_toponym_token(token.normalized_token, h):
                 continue
             if not h.has_agentive and self._is_product_specialty_lemma(h_lem):
@@ -775,6 +813,10 @@ class TurkishConceptInductionEngine:
 
         if sel is not None:
             if sel.effective_head_role in {"ADDRESS_HEAD", "LEGAL_SHELL"}:
+                return False, None
+            if not sel.has_possessive_3sg and any(
+                a.function in _OBLIQUE_CASE_FUNCTIONS for a in sel.applied_suffixes
+            ):
                 return False, None
             lemma = _preserve_derived_concept_lemma(sel)
             if _is_toponym_token(token.normalized_token, sel):
@@ -832,6 +874,13 @@ class TurkishConceptInductionEngine:
                 a.function == "PLURAL" for a in sel.applied_suffixes
             ):
                 return False, ""
+            # Oblique case-inflected or pure adverbial tokens ("evden", "eve", "kapıdan", "burada")
+            # are NEVER standalone POI domain concept stems!
+            if sel.effective_pos == "ADV" or (
+                not sel.has_possessive_3sg
+                and any(a.function in _OBLIQUE_CASE_FUNCTIONS for a in sel.applied_suffixes)
+            ):
+                return False, ""
             lemma = _preserve_derived_concept_lemma(sel)
             folded_lem = _ascii_fold(lemma)
             if len(lemma) < min_lemma_len or lemma in CLOSED_CLASS_FUNCTION_WORDS or folded_lem in _CLOSED_CLASS_FOLD:
@@ -841,6 +890,8 @@ class TurkishConceptInductionEngine:
                 or norm in _NON_CONCEPT_GENERIC_MODIFIERS
                 or folded_lem in _NON_CONCEPT_GENERIC_MODIFIERS_FOLD
                 or folded_norm in _NON_CONCEPT_GENERIC_MODIFIERS_FOLD
+                or lemma in _FOREIGN_NON_MODIFIER_HEADS
+                or norm in _FOREIGN_NON_MODIFIER_HEADS
             ):
                 return False, ""
             if sel.effective_head_role in {"CONTAINER_HEAD", "ADDRESS_HEAD", "LEGAL_SHELL"}:
@@ -1453,6 +1504,7 @@ class TurkishConceptInductionEngine:
         lemma: str,
         has_agentive: bool,
         is_dominant_agentive: bool = False,
+        total_concept_pois: int = 0,
         venue_heads: Counter[str],
         siblings: Counter[str],
         idiomatic_concept_id: str | None = None,
@@ -1658,6 +1710,10 @@ class TurkishConceptInductionEngine:
                 )
 
         # Channel 2: Coordinated Sibling Transfer (X ve Y + Head -> Y's parent votes for X!)
+        # Scale by empirical sibling share when rare (< 20% of concept POIs, e.g. 1× "Çay ve Dinlenme"
+        # among 9 Dinlenme POIs) and damp cross-domain pulls when Channel 1 already knows the concept's
+        # own root domain (e.g. "Özel Eğitim ve Rehabilitasyon Merkezi" must NOT move Eğitim from
+        # education into health/Rehabilitasyon Merkezleri!).
         for sib_lemma, sib_count in siblings.most_common(4):
             sib_spec, sib_is_dedicated = self._find_direct_existing_spec(
                 sib_lemma, include_attributes=True, include_labels_and_mods=True
@@ -1685,7 +1741,23 @@ class TurkishConceptInductionEngine:
             else:
                 target_parent_id = self._level2_parent(sib_spec.id)
             if target_parent_id in self.specs_by_id:
-                weight = 0.95 + 0.15 * min(2, sib_count - 1)
+                base_sib_w = 0.95 + 0.15 * min(2, sib_count - 1)
+                sib_share = (
+                    sib_count / total_concept_pois if total_concept_pois > 0 else 1.0
+                )
+                share_factor = (
+                    min(1.0, sib_share / 0.25) if sib_share < 0.20 else 1.0
+                )
+                cross_domain_factor = (
+                    0.45
+                    if (
+                        existing_spec is not None
+                        and self._root_domain(target_parent_id)
+                        != self._root_domain(existing_spec.id)
+                    )
+                    else 1.0
+                )
+                weight = base_sib_w * share_factor * cross_domain_factor
                 parent_scores[target_parent_id] += weight
                 evidence.append(
                     f"Eşgüdümlü kardeş aktarımı: '{_turkish_capitalize(sib_lemma)}' ile birlikte kullanıldı "
@@ -1906,13 +1978,13 @@ class TurkishConceptInductionEngine:
 
         # Unify ASCII-lossy spelling variants with their Turkish-diacritic canonical lemma
         # (e.g. "sac" -> "saç", "kofte" -> "köfte", "doner" -> "döner", "aracilik" -> "aracılık"),
-        # while NEVER merging two distinct Turkish dictionary lemmas that differ in diacritics
-        # (e.g. "dış" [foreign] vs "diş" [tooth], or "acı" vs "açı")!
+        # while NEVER merging two distinct Turkish dictionary lemmas that differ in meaning:
+        #   1. Two distinct diacritic-bearing dictionary words ("dış" vs "diş", "acı" vs "açı") NEVER merge.
+        #   2. An ASCII dictionary word ("cam" [glass] vs "çam" [pine], "sac" [sheet] vs "saç" [hair])
+        #      ONLY merges into a diacritic lemma if they share an ontology concept OR share a concrete
+        #      syntactic context (same venue head, same sibling, or both take -CI agentive)!
         def _is_diacritic_loss_variant(alt: str, canonical: str) -> bool:
             if alt == canonical or len(alt) != len(canonical):
-                return False
-            # Never absorb a distinct Turkish lemma that carries its own diacritics and exists in lexicon
-            if alt != _ascii_fold(alt) and bool(self.resolver.lexicon.get_entries(alt)):
                 return False
             for c_alt, c_can in zip(alt, canonical):
                 if c_alt == c_can:
@@ -1920,7 +1992,45 @@ class TurkishConceptInductionEngine:
                 if c_alt.isascii() and c_alt == _ascii_fold(c_can):
                     continue
                 return False
-            return True
+            alt_entries = self.resolver.lexicon.get_entries(alt)
+            if not alt_entries:
+                return True
+            # Distinct diacritic-bearing dictionary lemma ("dış" != "diş") NEVER merges
+            if alt != _ascii_fold(alt):
+                return False
+            # Pure-ASCII dictionary lemma ("cam" vs "çam", "sac" vs "saç", "doner" vs "döner"):
+            # check ontology concept overlap OR shared syntactic context!
+            can_entries = self.resolver.lexicon.get_entries(canonical)
+            alt_cids = {
+                s.concept_id
+                for e in alt_entries
+                for s in e.senses
+                if s.concept_id and not s.sense_id.startswith("PROPER")
+            }
+            can_cids = {
+                s.concept_id
+                for e in can_entries
+                for s in e.senses
+                if s.concept_id and not s.sense_id.startswith("PROPER")
+            }
+            if alt_cids and (alt_cids & can_cids):
+                return True
+            alt_occs = occ_by_lemma.get(alt, ())
+            can_occs = occ_by_lemma.get(canonical, ())
+            alt_heads = {o.venue_head_lemma for o in alt_occs if o.venue_head_lemma}
+            can_heads = {o.venue_head_lemma for o in can_occs if o.venue_head_lemma}
+            if alt_heads & can_heads:
+                return True
+            alt_sibs = {o.coordinated_sibling for o in alt_occs if o.coordinated_sibling}
+            can_sibs = {o.coordinated_sibling for o in can_occs if o.coordinated_sibling}
+            if alt_sibs & can_sibs:
+                return True
+            ag_frames = {"AGENTIVE_POSSESSIVE_HEAD", "AGENTIVE_PREFIX_TITLE", "AGENTIVE_BARE_HEAD"}
+            if any(o.frame_type in ag_frames for o in alt_occs) and any(
+                o.frame_type in ag_frames for o in can_occs
+            ):
+                return True
+            return False
 
         by_folded: dict[str, list[str]] = defaultdict(list)
         for lem in list(occ_by_lemma):
@@ -2193,6 +2303,7 @@ class TurkishConceptInductionEngine:
                 lemma=lemma,
                 has_agentive=has_agentive,
                 is_dominant_agentive=is_dominant_agentive,
+                total_concept_pois=len(all_poi_ids),
                 venue_heads=venue_heads,
                 siblings=siblings,
                 idiomatic_concept_id=idiomatic_cid,
@@ -2202,6 +2313,13 @@ class TurkishConceptInductionEngine:
             canon_concept = _turkish_title(lemma)
             dominant_head, dominant_head_cnt = (
                 venue_heads.most_common(1)[0] if venue_heads else (None, 0)
+            )
+            dominant_head_inverse_harmony = bool(
+                dominant_head is not None
+                and any(
+                    e.inverse_harmony
+                    for e in self.resolver.lexicon.get_entries(dominant_head)
+                )
             )
             total_vh_cnt = sum(venue_heads.values())
             dominant_head_share = (
@@ -2243,7 +2361,7 @@ class TurkishConceptInductionEngine:
                 and (len(venue_heads) == 1 or dominant_head_share >= 0.50)
             ):
                 proposed_cat_label = (
-                    f"{canon_concept} {_inflect_turkish_head_plural_possessive(dominant_head)}"
+                    f"{canon_concept} {_inflect_turkish_head_plural_possessive(dominant_head, inverse_harmony=dominant_head_inverse_harmony)}"
                 )
                 proposed_slug = (
                     f"{_slugify_concept_id_segment(lemma)}_"
@@ -2261,14 +2379,14 @@ class TurkishConceptInductionEngine:
                 if _ascii_fold(last_stripped) == _ascii_fold(dominant_head):
                     prefix_title = _turkish_title(" ".join(lemma_parts[:-1]))
                     proposed_cat_label = (
-                        f"{prefix_title} {_inflect_turkish_head_plural_possessive(dominant_head)}"
+                        f"{prefix_title} {_inflect_turkish_head_plural_possessive(dominant_head, inverse_harmony=dominant_head_inverse_harmony)}"
                     )
                     proposed_slug = _slugify_concept_id_segment(
                         f"{' '.join(lemma_parts[:-1])} {dominant_head}"
                     )
                 else:
                     proposed_cat_label = (
-                        f"{canon_concept} {_inflect_turkish_head_plural_possessive(dominant_head)}"
+                        f"{canon_concept} {_inflect_turkish_head_plural_possessive(dominant_head, inverse_harmony=dominant_head_inverse_harmony)}"
                     )
                     proposed_slug = _slugify_concept_id_segment(f"{lemma} {dominant_head}")
             elif action == "reinforce_existing_category" and existing_label is not None:

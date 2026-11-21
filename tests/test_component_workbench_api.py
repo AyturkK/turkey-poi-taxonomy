@@ -697,5 +697,91 @@ def test_dominant_agentive_naming_address_guard_brand_protection_and_function_pr
     assert "car oto" not in by_lemma
 
 
+def test_phonology_lenition_inverse_harmony_oblique_case_diacritic_and_sibling_damping() -> None:
+    """Verify the 5 general Turkish NLP laws from the 5,000-POI & multi-seed audit."""
+    resp = client.post(
+        "/api/components/discovery-gates",
+        json={
+            "source": "manual",
+            "min_support": 2,
+            "include_known": True,
+            "pois": [
+                # 1. Context-verified diacritic unification: "cam" (glass) must NOT merge into "çam" (surname)
+                "Kardiyoloji Uzmanı Fatih Çam",
+                "Doktor Mehmet Çam",
+                "Akhisar Lider Cam - Camcı",
+                "Yıldız Cam - Camcı",
+                # 2. Oblique case guard: "evden eve nakliyat" must NEVER emit "Evden Evleri"
+                "Ümraniye Evden Eve Nakliyat",
+                "Amasyalı Evden Eve Nakliyat",
+                "Anadolu Evden Eve Nakliyat",
+                # 3. Cross-domain sibling damping: Eğitim stays under Education despite "Eğitim ve Rehabilitasyon"
+                "Başakşehir Halk Eğitim Merkezi",
+                "Niksar Halk Eğitim Merkezi",
+                "Marmara Mesleki Eğitim Merkezi",
+                "Okyanus Özel Eğitim ve Rehabilitasyon Merkezi",
+                "6. His Özel Eğitim ve Rehabilitasyon Merkezi",
+                # 4. Inverse vowel harmony ("mamul" -> "Mamulleri", NOT "Mamulları")
+                "Balcıoğlu Unlu Mamulleri",
+                "Türkmenler Unlu Mamulleri",
+                "Arslan Unlu Mamulleri",
+                # 5. Regular k -> ğ lenition on Turkish -ik nouns ("Veteriner Kliniği", NOT "Veteriner Kliniki")
+                "Animed Veteriner Kliniği",
+                "Vourla Veteriner Kliniği",
+                "PatiPet Veteriner Kliniği",
+                # 6. Foreign concrete head "car" never becomes standalone "Car Care" concept
+                "Ey&Ez Rent A Car",
+                "Pegasus Car Rentals",
+                "Vega Car Care",
+                # 7. Institutional/status prefixes ("Özel", "Yeni", "Eski") never become proper_entity_candidate
+                "Özel Şifa Hastanesi",
+                "Özel Yıldız Anadolu Lisesi",
+                "Özel Atlas Diş Kliniği",
+                "Yeni Defne Eczanesi",
+                "Yeni Mevlana Camii",
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    by_lemma = {p["concept_lemma"]: p for p in data["accepted_paradigms"]}
+    all_labels = {p["proposed_category_label"] for p in data["accepted_paradigms"]}
+
+    # 1. "çam" never absorbs "Camcı" -> no "Çam Mekanları"
+    assert "çam" not in by_lemma
+    assert "Çam Mekanları" not in all_labels
+
+    # 2. "evden" (oblique case / adverbial) + "eve" (dative) never emits "Evden Evleri"
+    assert "evden" not in by_lemma
+    assert "Evden Evleri" not in all_labels
+
+    # 3. Eğitim stays strictly under Education (NOT Rehabilitasyon Merkezleri)
+    assert "eğitim" in by_lemma
+    assert by_lemma["eğitim"]["suggested_parent_id"] is not None
+    assert by_lemma["eğitim"]["suggested_parent_id"].startswith("education")
+
+    # 4. Inverse vowel harmony: "Unlu Mamulleri" (NOT "Unlu Mamulları")
+    assert "unlu" in by_lemma
+    assert by_lemma["unlu"]["proposed_category_label"] == "Unlu Mamulleri"
+
+    # 5. k -> ğ lenition: "Veteriner Kliniği" (NOT "Veteriner Kliniki")
+    pat_labels = {p["canonical_label"] for p in data["accepted_patterns"]}
+    assert "Veteriner Kliniği" in pat_labels
+    assert "Veteriner Kliniki" not in pat_labels
+
+    # 6. Foreign concrete head "car" never emits standalone "Car Care"
+    assert "car" not in by_lemma
+
+    # 7. Institutional/status prefixes never pollute proper_entity_candidate
+    pe_labels = {
+        p["canonical_label"].lower()
+        for p in data["accepted_patterns"]
+        if p["role"] == "proper_entity_candidate"
+    }
+    assert "özel" not in pe_labels
+    assert "yeni" not in pe_labels
+
+
+
 
 

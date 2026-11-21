@@ -367,7 +367,9 @@ _ABBREVIATION_LEMMAS = frozenset(
 # Monosyllabic roots that undergo consonant lenition (p/ç/t/k -> b/c/d/ğ)
 _MONO_LENITION_ROOTS = frozenset({"yurt", "tat", "kap", "dip", "uç", "renk"})
 
-# Multi-syllabic roots that resist consonant lenition (loanwords / exceptions)
+# Multi-syllabic roots that resist consonant lenition (Arabic/Persian/French -t loanwords
+# and post-consonantal -rk/-nk clusters; Turkish -ik nouns like klinik->kliniği,
+# poliklinik->polikliniği, butik->butiği, müzik->müziği DO undergo regular k->ğ lenition!).
 _LENITION_EXCEPTIONS = frozenset(
     {
         "market",
@@ -385,21 +387,6 @@ _LENITION_EXCEPTIONS = frozenset(
         "spor",
         "park",
         "bank",
-        "klinik",
-        "poliklinik",
-        "optik",
-        "estetik",
-        "butik",
-        "piknik",
-        "elektrik",
-        "elektronik",
-        "lojistik",
-        "teknik",
-        "müzik",
-        "trafik",
-        "turistik",
-        "otomatik",
-        "mekanik",
         "akaryakıt",
         "anıt",
         "konut",
@@ -546,7 +533,7 @@ def _generate_bound_allomorphs(
             should_syncope = (
                 _vowel_count(norm) >= 2
                 and norm not in _LENITION_EXCEPTIONS
-                and not norm.endswith(("lık", "lik", "luk", "lük"))
+                and not norm.endswith(("lık", "lik", "luk", "lük", "ik"))
             )
     if should_syncope:
         dropped = norm[:-2] + norm[-1]
