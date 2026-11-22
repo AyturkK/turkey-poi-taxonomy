@@ -287,3 +287,98 @@ def test_debug_morphology_spatial_nouns_stay_compositional_in_layer0_to_2() -> N
         bitisiginde["layer2"]["hypotheses"][0]["annotated_chain"]
         == "bitişik[NOUN] + -i[POSSESSIVE_3SG] + -nde[LOCATIVE]"
     )
+
+
+def test_debug_cyk_spatial_chart_and_production_parity() -> None:
+    phrase = "Yatağan devlet hastanesi karşısında medikal market"
+    resp = client.post(
+        "/api/debug/cyk",
+        json={
+            "text": phrase,
+            "grammar_mode": "auto",
+            "include_rejected_combinations": True,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    n = len(data["atomic_units"])
+    assert n == 6
+    assert data["active_grammar_used"] == "strict"
+    assert data["used_relaxed_fallback"] is False
+    # Exact triangular chart size n*(n+1)/2
+    assert data["total_chart_cells"] == n * (n + 1) // 2
+    assert data["atomic_units"][3]["categories"] == ["N_SPATIAL_REL"]
+    assert any(
+        ev["source"] == "spatial_relator_rule" and ev["assigned_category"] == "N_SPATIAL_REL"
+        for ev in data["atomic_units"][3]["evidence"]
+    )
+    assert data["complete_trees"]
+    top_tree = data["complete_trees"][0]
+    assert top_tree["root_category"] == "POI_PHRASE"
+    assert top_tree["root_rule"] == "POI_SPATIAL_LEFT"
+    # Verify tier-1 POI_PHRASE selected in root priority trace
+    assert data["root_priority_trace"][0]["tier"] == 1
+    assert data["root_priority_trace"][0]["selected"] is True
+
+    # Verify parity with /api/components/cyk-syntax
+    wb_resp = client.post(
+        "/api/components/cyk-syntax",
+        json={"phrase": phrase, "grammar_mode": "auto"},
+    )
+    assert wb_resp.status_code == 200
+    wb = wb_resp.json()
+    assert data["strict_root_count"] == wb["strict_tree_count"]
+    assert {t["brackets"] for t in data["complete_trees"]} == {
+        t["brackets"] for t in wb["trees"]
+    }
+
+
+def test_debug_cyk_strict_vs_relaxed_and_special_guards() -> None:
+    # 1. "Kadıköy Belediyesi Cafe": strict=0 with available_in_relaxed hints, auto uses relaxed
+    resp_strict = client.post(
+        "/api/debug/cyk",
+        json={"text": "Kadıköy Belediyesi Cafe", "grammar_mode": "strict"},
+    )
+    assert resp_strict.status_code == 200
+    d_strict = resp_strict.json()
+    assert d_strict["strict_root_count"] == 0
+    assert d_strict["relaxed_root_count"] >= 1
+    assert d_strict["complete_trees"] == []
+    top_cell = next(c for c in d_strict["chart_cells"] if c["i"] == 0 and c["j"] == 3)
+    assert any(
+        r["available_in_relaxed"] and r["relaxed_rule"] == "COLLOQUIAL_POST_POSS_HEAD"
+        for r in top_cell["rejected_combinations"]
+    )
+
+    resp_auto = client.post(
+        "/api/debug/cyk",
+        json={"text": "Kadıköy Belediyesi Cafe", "grammar_mode": "auto"},
+    )
+    assert resp_auto.status_code == 200
+    d_auto = resp_auto.json()
+    assert d_auto["used_relaxed_fallback"] is True
+    assert d_auto["active_grammar_used"] == "relaxed"
+    assert len(d_auto["complete_trees"]) >= 1
+
+    # 2. Apostrophe genitive fusion ("Hasan'ın Yeri") & numeral+adjective ("5 Boyutlu Sinema")
+    resp_gen = client.post("/api/debug/cyk", json={"text": "Hasan'ın Yeri"})
+    assert resp_gen.status_code == 200
+    d_gen = resp_gen.json()
+    assert d_gen["atomic_units"][0]["fusion_kind"] == "apostrophe_genitive_fusion"
+    assert d_gen["atomic_units"][0]["categories"] == ["NP_GEN"]
+    assert d_gen["complete_trees"][0]["root_rule"] == "DEFINITE_COMPOUND"
+
+    resp_num = client.post("/api/debug/cyk", json={"text": "5 Boyutlu Sinema"})
+    assert resp_num.status_code == 200
+    d_num = resp_num.json()
+    assert d_num["atomic_units"][0]["is_numeral"] is True
+    assert d_num["complete_trees"]
+
+    # 3. Coordination ("Döner ve İskender Salonu") generates shared-head & multi-venue rules
+    resp_coord = client.post("/api/debug/cyk", json={"text": "Döner ve İskender Salonu"})
+    assert resp_coord.status_code == 200
+    d_coord = resp_coord.json()
+    assert d_coord["atomic_units"][1]["categories"] == ["CONJ"]
+    assert d_coord["complete_trees"]
+    assert "SHARED_HEAD_INDEFINITE" in d_coord["rule_firing_counts"]

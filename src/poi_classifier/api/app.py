@@ -32,8 +32,11 @@ from poi_classifier.api.component_workbench import (
     start_discovery_gates_job,
 )
 from poi_classifier.api.debug_inspector import (
+    CYKDebugRequest,
+    CYKDebugResponse,
     MorphologyDebugRequest,
     MorphologyDebugResponse,
+    inspect_cyk_debug,
     inspect_morphology_debug,
 )
 from poi_classifier.api.experiment_lab import (
@@ -304,3 +307,14 @@ def run_debug_morphology(payload: MorphologyDebugRequest) -> MorphologyDebugResp
     """Developer-grade step-by-step morphology trace (Tokenization -> L0 -> L1 DFS -> L2 -> L4)."""
 
     return inspect_morphology_debug(payload)
+
+
+@app.post(
+    "/api/debug/cyk",
+    response_model=CYKDebugResponse,
+    tags=["developer-debug"],
+)
+def run_debug_cyk(payload: CYKDebugRequest) -> CYKDebugResponse:
+    """Developer-grade Stage 2 Layer-3A CFG/CYK chart, atomic units & derivations trace."""
+
+    return inspect_cyk_debug(payload)

@@ -931,3 +931,244 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Stage 2: Interactive Triangular CYK Chart & Recursive Tree */
+.dbg-cyk-chart-wrap {
+  width: 100%;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.dbg-cyk-grid {
+  border-collapse: separate;
+  border-spacing: 6px;
+  width: 100%;
+  min-width: 620px;
+}
+
+.dbg-cyk-row-head {
+  font-size: 11px;
+  font-weight: 700;
+  color: #466357;
+  padding: 6px 8px;
+  text-align: right;
+  white-space: nowrap;
+  vertical-align: middle;
+  width: 54px;
+}
+
+.dbg-cyk-col-head {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #163b33;
+  background: #edf5ef;
+  border: 1px solid #cfe0d4;
+  border-radius: 7px;
+  padding: 7px 8px;
+  text-align: center;
+}
+
+.dbg-cyk-td {
+  padding: 0;
+  vertical-align: stretch;
+}
+
+.dbg-cyk-spacer {
+  background: transparent;
+}
+
+.dbg-cyk-cell {
+  width: 100%;
+  min-width: 118px;
+  min-height: 74px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  border: 1.5px solid #cde0d3;
+  background: #ffffff;
+  color: #163b33;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.14s, box-shadow 0.14s, background 0.14s;
+}
+
+.dbg-cyk-cell:hover {
+  border-color: #4d8a6d;
+  background: #f3faf6;
+}
+
+.dbg-cyk-cell--empty {
+  background: #f8faf8;
+  border-style: dashed;
+  border-color: #d6e0d9;
+  color: #7c8f85;
+}
+
+.dbg-cyk-cell--top {
+  border-color: #246f55;
+  background: #eef8f2;
+}
+
+.dbg-cyk-cell--selected {
+  border-color: #124839;
+  background: #e1f3e9;
+  box-shadow: 0 0 0 2.5px rgba(27, 94, 74, 0.22);
+}
+
+.dbg-cyk-cell-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10px;
+  color: #557063;
+}
+
+.dbg-cyk-rej-mini {
+  color: #9e3827;
+  font-weight: 700;
+}
+
+.dbg-cyk-cell-span {
+  font-size: 11px;
+  font-weight: 600;
+  color: #1c3f36;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
+}
+
+.dbg-cyk-cell-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dbg-cyk-cat-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: #e3f4ea;
+  color: #145a39;
+  border: 1px solid #b8e0c8;
+}
+
+.dbg-cyk-cat-pill--spatial {
+  background: #e5eff9;
+  color: #184e77;
+  border-color: #bad3ea;
+}
+
+.dbg-cyk-cat-pill--coord {
+  background: #f5ecfa;
+  color: #5b247a;
+  border-color: #d9c0ea;
+}
+
+.dbg-cyk-cat-pill--inst {
+  background: #fef2dc;
+  color: #844e06;
+  border-color: #efd093;
+}
+
+.dbg-cyk-empty-sym {
+  font-size: 12px;
+  color: #98a9a0;
+}
+
+.dbg-cyk-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 15px 16px;
+  border-radius: 11px;
+  background: #f5faf7;
+  border: 1.5px solid #c5dbcd;
+}
+
+/* Recursive Binary Syntax Tree */
+.dbg-cyk-tree-stage {
+  padding: 14px 16px;
+  border-radius: 11px;
+  background: #f6faf7;
+  border: 1px solid #d2e2d7;
+}
+
+.dbg-cyk-tree-scroll {
+  overflow-x: auto;
+  padding: 6px 2px 10px;
+}
+
+.dbg-tree-node {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.dbg-tree-box {
+  min-width: 126px;
+  max-width: 240px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1.5px solid #2b6f56;
+  background: #ffffff;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(16, 48, 39, 0.06);
+}
+
+.dbg-tree-node--leaf .dbg-tree-box {
+  border-color: #88ad9a;
+  background: #f9fcf9;
+}
+
+.dbg-tree-box--spatial {
+  border-color: #2b6aa0;
+  background: #f2f7fc;
+}
+
+.dbg-tree-box--coord {
+  border-color: #7b429d;
+  background: #faf5fd;
+}
+
+.dbg-tree-box--relaxed {
+  border-color: #c77d19;
+  background: #fffaf0;
+}
+
+.dbg-tree-box-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: #174f3c;
+}
+
+.dbg-tree-box-text {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #12332d;
+  margin: 3px 0 2px;
+}
+
+.dbg-tree-box-rule {
+  font-size: 10px;
+  color: #546e62;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dbg-tree-children {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 14px;
+  padding-top: 8px;
+  border-top: 1.5px dashed #b7cfc0;
+}

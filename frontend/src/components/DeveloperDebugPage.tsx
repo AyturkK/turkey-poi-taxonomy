@@ -5,6 +5,7 @@ import {
   type TokenMorphologyDebug,
   runMorphologyDebug,
 } from '../api/debug'
+import { CYKDebugStage } from './CYKDebugStage'
 import './DeveloperDebugPage.css'
 
 type DebugStageId = 'morphology' | 'cyk' | 'semantics' | 'evidence' | 'discovery'
@@ -37,23 +38,18 @@ const DEBUG_STAGES: StageMeta[] = [
     num: 'ADIM 02',
     title: 'CYK Sözdizimi Çizelgesi',
     layerTag: 'Katman 3A · CFG Chart',
-    status: 'next',
-    statusLabel: 'SIRADAKİ',
+    status: 'live',
+    statusLabel: 'AKTİF',
     summary:
-      'Atomik öbek birleştirme, üçgen CYK dinamik programlama tablosu, katı/gevşetilmiş kural ateşlemeleri.',
-    plannedItems: [
-      'Atomik birim sınırları ve terminal kategori atamaları (N_SPATIAL_REL, CONJ, POSTP_INST, NP_POSS, ADJ_MOD)',
-      'Hücre bazlı CYK tablo matrisi chart[i][j] ve elenen/kabul edilen tüm ikili türetimler',
-      'Katı (strict) vs. gevşetilmiş (relaxed) CFG kural karşılaştırması ve yapısal önsel dökümü',
-    ],
+      'Atomik öbek birleştirme, etkileşimli üçgen CYK tablosu chart[i][j], elenen birleşimler ve ikili ağaçlar.',
   },
   {
     id: 'semantics',
     num: 'ADIM 03',
     title: 'Bileşimsel Anlambilim Ağacı',
     layerTag: 'Katman 3B · 5 Operatör',
-    status: 'planned',
-    statusLabel: 'PLANLANDI',
+    status: 'next',
+    statusLabel: 'SIRADAKİ',
     summary:
       'Aşağıdan yukarı (bottom-up) anlam bileşimi, bağlamsal WSD kayması, SubjectEntityFrame ve SpatialAdjunct.',
     plannedItems: [
@@ -310,8 +306,13 @@ export function DeveloperDebugPage() {
         </div>
       </header>
 
-      {/* Planned Stage Preview Slot (Ready for Incremental Expansion) */}
-      {activeStage !== 'morphology' ? (
+      {/* Stage Content Router (Extensible per Pipeline Stage) */}
+      {activeStage === 'cyk' ? (
+        <CYKDebugStage
+          sharedText={inputText}
+          onSharedTextChange={setInputText}
+        />
+      ) : activeStage !== 'morphology' ? (
         <div className="dbg-planned-panel">
           <div className="dbg-flag-row">
             <span className="dbg-step-tag dbg-mono">{activeStageMeta.num}</span>

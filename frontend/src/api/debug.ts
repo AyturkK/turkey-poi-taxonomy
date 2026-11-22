@@ -310,3 +310,210 @@ export async function runMorphologyDebug(
   }
   return (await response.json()) as MorphologyDebugResponse
 }
+
+// ---------------------------------------------------------------------------
+// Stage 2: CYK Syntax Chart & Atomic Unit Debug (Layer 3A)
+// ---------------------------------------------------------------------------
+
+export type CYKGrammarMode = 'auto' | 'strict' | 'relaxed'
+
+export interface CYKDebugRequest {
+  text: string
+  grammar_mode?: CYKGrammarMode
+  clause_index?: number | null
+  max_trees_per_cell?: number
+  max_total_trees?: number
+  include_rejected_combinations?: boolean
+  max_rejected_per_cell?: number
+}
+
+export interface CYKDebugTimings {
+  morphology_ms: number
+  atomic_units_ms: number
+  strict_cyk_ms: number
+  relaxed_cyk_ms: number
+  total_ms: number
+}
+
+export interface CYKClauseOption {
+  clause_index: number
+  start_token: number
+  end_token: number
+  raw_clause_text: string
+  token_count: number
+  is_selected: boolean
+}
+
+export interface LeafCategoryEvidence {
+  source:
+    | 'closed_class_conj'
+    | 'closed_class_ile'
+    | 'spatial_relator_rule'
+    | 'layer2_hypothesis'
+    | 'clause_initial_law'
+    | 'oov_bare_fallback'
+  annotated_chain: string | null
+  morphotactic_prob: number | null
+  combined_word_prob: number | null
+  effective_pos: string | null
+  applied_functions: string[]
+  assigned_category: string | null
+  status: 'licensed' | 'skipped_low_prob' | 'skipped_no_rule'
+  reason_tr: string
+}
+
+export interface AtomicUnitDebug {
+  unit_index: number
+  start_token: number
+  end_token: number
+  raw_text: string
+  fusion_kind:
+    | 'standard_token'
+    | 'titled_person_span'
+    | 'proper_acronym_span'
+    | 'apostrophe_genitive_fusion'
+  fusion_reason_tr: string
+  is_clause_initial: boolean
+  is_adjective_only: boolean
+  is_atomic_entity: boolean
+  is_numeral: boolean
+  categories: string[]
+  lexical_rules: string[]
+  evidence: LeafCategoryEvidence[]
+}
+
+export interface CYKDerivationDebug {
+  category: string
+  rule: string
+  rule_label_tr: string
+  brackets: string
+  structural_prior: number
+  rule_prior: number
+  split: number | null
+  left_category: string | null
+  left_text: string | null
+  left_prior: number | null
+  right_category: string | null
+  right_text: string | null
+  right_prior: number | null
+  is_colloquial_fallback: boolean
+  is_num_adj_modifier: boolean
+  status: 'kept' | 'beam_pruned'
+  formula_string: string
+}
+
+export interface CYKCellCategoryDebug {
+  category: string
+  category_label_tr: string
+  kept_count: number
+  beam_pruned_count: number
+  duplicate_bracket_count: number
+  derivations: CYKDerivationDebug[]
+}
+
+export interface CYKRejectedComboDebug {
+  split: number
+  left_category: string
+  left_text: string
+  right_category: string
+  right_text: string
+  reason_code: 'no_cfg_rule' | 'adjective_head_guard' | 'duplicate_bracket'
+  reason_label_tr: string
+  explanation_tr: string
+  available_in_relaxed: boolean
+  relaxed_rule: string | null
+}
+
+export interface CYKCellDebug {
+  i: number
+  j: number
+  span_len: number
+  span_text: string
+  total_kept_trees: number
+  total_beam_pruned: number
+  total_rejected_combos: number
+  truncated_rejections: boolean
+  categories: CYKCellCategoryDebug[]
+  rejected_combinations: CYKRejectedComboDebug[]
+}
+
+export interface CYKRootPriorityStep {
+  tier: number
+  categories: string[]
+  available_count: number
+  selected: boolean
+  reason_tr: string
+}
+
+export interface SyntaxTreeNodeDebug {
+  category: string
+  category_label_tr: string
+  rule: string
+  rule_label_tr: string
+  start_token: number
+  end_token: number
+  raw_text: string
+  structural_prior: number
+  is_colloquial_fallback: boolean
+  left: SyntaxTreeNodeDebug | null
+  right: SyntaxTreeNodeDebug | null
+}
+
+export interface CYKCompleteTreeDebug {
+  rank: number
+  brackets: string
+  root_category: string
+  root_category_label_tr: string
+  root_rule: string
+  root_rule_label_tr: string
+  structural_prior: number
+  is_colloquial_fallback: boolean
+  tree: SyntaxTreeNodeDebug
+}
+
+export interface CYKDebugResponse {
+  raw_text: string
+  grammar_mode_requested: CYKGrammarMode
+  active_grammar_used: 'strict' | 'relaxed'
+  used_relaxed_fallback: boolean
+  clause_options: CYKClauseOption[]
+  selected_clause_index: number
+  selected_clause_text: string
+  peeled_tail_tokens: string[]
+  effective_beam_width: number
+  truncated_long_span: boolean
+  strict_root_count: number
+  relaxed_root_count: number
+  total_chart_cells: number
+  populated_chart_cells: number
+  total_derivations_kept: number
+  total_beam_pruned: number
+  total_rejected_combos: number
+  rejected_counts_by_reason: Record<string, number>
+  rule_firing_counts: Record<string, number>
+  timings_ms: CYKDebugTimings
+  atomic_units: AtomicUnitDebug[]
+  chart_cells: CYKCellDebug[]
+  root_priority_trace: CYKRootPriorityStep[]
+  complete_trees: CYKCompleteTreeDebug[]
+}
+
+export async function runCYKDebug(
+  payload: CYKDebugRequest,
+  signal?: AbortSignal,
+): Promise<CYKDebugResponse> {
+  const response = await fetch('/api/debug/cyk', {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal,
+  })
+  if (!response.ok) {
+    throw new Error(`CYK Debug API hatası (HTTP ${response.status})`)
+  }
+  return (await response.json()) as CYKDebugResponse
+}

@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections import Counter
 import itertools
 import math
+import re
 from time import perf_counter
 from typing import Literal
 
@@ -39,6 +40,7 @@ from poi_classifier.domain.turkish_morphosyntax import (
     RootEntry,
     RootFirstMorphemeSegmenter,
     RootLexicon,
+    ScoredWordHypothesis,
     SenseHypothesis,
     SuffixFunction,
     SurfaceSuffix,
@@ -49,6 +51,7 @@ from poi_classifier.domain.turkish_morphosyntax import (
     _DERIVATIONAL_FUNCTIONS,
     _HONORIFIC_TITLE_LEMMAS,
     _INFLECTIONAL_FUNCTIONS,
+    _NP_CHART_PARSER,
     _POSSESSIVE_FUNCTIONS,
     _PRONOMINAL_N_CANONICALS,
     _PRONOMINAL_N_PRECEDING_SURFACES,
@@ -61,6 +64,25 @@ from poi_classifier.domain.turkish_morphosyntax import (
     _suffix_transition_prob,
     classify_typo_match_kind,
     diagnose_suffix_phonology,
+)
+from poi_classifier.domain.turkish_np_grammar import (
+    GRAMMAR_RULE_LABELS_TR,
+    SPATIAL_RELATIONAL_ROOTS,
+    AtomicNPUnit,
+    GrammarRuleName,
+    NPCategory,
+    SyntaxTreeNode,
+    TurkishNPChartParser,
+    _APOSTROPHE_GENITIVE_SURFACES,
+    _CASE_SUFFIX_FUNCTIONS,
+    _COORDINATOR_SURFACES,
+    _ILE_SURFACES,
+    _NON_GEN_CASE_FUNCTIONS,
+    _RELAXED_BINARY_RULES_MULTI,
+    _SHORT_ASCII_SPATIAL_SURFACES,
+    _STRICT_BINARY_RULES_MULTI,
+    _has_apostrophe_between,
+    is_spatial_relator_token,
 )
 from poi_classifier.text import normalize_label
 
@@ -1534,4 +1556,1257 @@ def inspect_morphology_debug(payload: MorphologyDebugRequest) -> MorphologyDebug
             total_ms=round(total_ms, 3),
         ),
         tokens=token_dtos,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 2 DTOs & Deep Tracer: CYK Syntax Chart & Atomic Unit Inspector (Layer 3A)
+# ---------------------------------------------------------------------------
+
+CYK_CATEGORY_LABELS_TR: dict[str, str] = {
+    "NP_BARE": "Yalın Ad / Niteleyici Öbeği",
+    "N_POSS3": "3T İyelikli Tamlanan (-(s)I)",
+    "NP_GEN": "İlgi Ekli Tamlayan (-(n)In)",
+    "NP_POSS": "İyelikli İsim Tamlaması",
+    "N_SPATIAL_REL": "Konum İlişki Başı",
+    "ADJP_REL": "Sıfatlaştıran Yer Öbeği (-dAki)",
+    "NP_LOC": "Bulunma Durumlu Ad (-dA)",
+    "PP_SPATIAL": "Konum / Referans Eklentisi (WHERE)",
+    "CONJ": "Eşgüdüm Bağlacı (ve/veya/ile)",
+    "POSTP_INST": "Araç / Birliktelik İlgeci (ile)",
+    "PP_INST": "Araç / Yöntem Eklentisi (-(y)lA / ile)",
+    "COORD_TAIL_BARE": "Bağlaç + Yalın Sağ Dal",
+    "COORD_TAIL_POSS": "Bağlaç + İyelikli Sağ Dal",
+    "NP_COORD_BARE": "Eşgüdümlü Tamlayan Öbeği",
+    "NP_COORD_MULTI": "Çoklu Mekân Eşgüdümü",
+    "POI_PHRASE": "Konum Eklentili Mekân İfadesi",
+}
+
+CYK_REJECTION_LABELS_TR: dict[str, str] = {
+    "no_cfg_rule": "Aktif CFG Tablosunda Kural Yok",
+    "adjective_head_guard": "Sıfat Baş Yasağı (Yalnızca Sıfat Baş Olamaz)",
+    "duplicate_bracket": "Aynı Parantezleme Zaten Üretildi",
+}
+
+
+class CYKDebugRequest(BaseModel):
+    """Developer debug request for Stage 2: Layer-3A CFG/CYK Chart inspection."""
+
+    text: str = Field(
+        default="Yatağan devlet hastanesi karşısında medikal market",
+        max_length=320,
+    )
+    grammar_mode: Literal["auto", "strict", "relaxed"] = "auto"
+    clause_index: int | None = None
+    max_trees_per_cell: int = Field(default=20, ge=2, le=40)
+    max_total_trees: int = Field(default=12, ge=1, le=30)
+    include_rejected_combinations: bool = True
+    max_rejected_per_cell: int = Field(default=60, ge=5, le=200)
+
+
+class CYKDebugTimingsDTO(BaseModel):
+    morphology_ms: float
+    atomic_units_ms: float
+    strict_cyk_ms: float
+    relaxed_cyk_ms: float
+    total_ms: float
+
+
+class CYKClauseOptionDTO(BaseModel):
+    clause_index: int
+    start_token: int
+    end_token: int
+    raw_clause_text: str
+    token_count: int
+    is_selected: bool
+
+
+class LeafCategoryEvidenceDTO(BaseModel):
+    source: Literal[
+        "closed_class_conj",
+        "closed_class_ile",
+        "spatial_relator_rule",
+        "layer2_hypothesis",
+        "clause_initial_law",
+        "oov_bare_fallback",
+    ]
+    annotated_chain: str | None = None
+    morphotactic_prob: float | None = None
+    combined_word_prob: float | None = None
+    effective_pos: str | None = None
+    applied_functions: list[str] = Field(default_factory=list)
+    assigned_category: str | None = None
+    status: Literal["licensed", "skipped_low_prob", "skipped_no_rule"]
+    reason_tr: str
+
+
+class AtomicUnitDebugDTO(BaseModel):
+    unit_index: int
+    start_token: int
+    end_token: int
+    raw_text: str
+    fusion_kind: Literal[
+        "standard_token",
+        "titled_person_span",
+        "proper_acronym_span",
+        "apostrophe_genitive_fusion",
+    ]
+    fusion_reason_tr: str
+    is_clause_initial: bool
+    is_adjective_only: bool
+    is_atomic_entity: bool
+    is_numeral: bool
+    categories: list[str] = Field(default_factory=list)
+    lexical_rules: list[str] = Field(default_factory=list)
+    evidence: list[LeafCategoryEvidenceDTO] = Field(default_factory=list)
+
+
+class CYKDerivationDebugDTO(BaseModel):
+    category: str
+    rule: str
+    rule_label_tr: str
+    brackets: str
+    structural_prior: float
+    rule_prior: float
+    split: int | None = None
+    left_category: str | None = None
+    left_text: str | None = None
+    left_prior: float | None = None
+    right_category: str | None = None
+    right_text: str | None = None
+    right_prior: float | None = None
+    is_colloquial_fallback: bool = False
+    is_num_adj_modifier: bool = False
+    status: Literal["kept", "beam_pruned"] = "kept"
+    formula_string: str
+
+
+class CYKCellCategoryDebugDTO(BaseModel):
+    category: str
+    category_label_tr: str
+    kept_count: int
+    beam_pruned_count: int
+    duplicate_bracket_count: int
+    derivations: list[CYKDerivationDebugDTO] = Field(default_factory=list)
+
+
+class CYKRejectedComboDebugDTO(BaseModel):
+    split: int
+    left_category: str
+    left_text: str
+    right_category: str
+    right_text: str
+    reason_code: Literal["no_cfg_rule", "adjective_head_guard", "duplicate_bracket"]
+    reason_label_tr: str
+    explanation_tr: str
+    available_in_relaxed: bool = False
+    relaxed_rule: str | None = None
+
+
+class CYKCellDebugDTO(BaseModel):
+    i: int
+    j: int
+    span_len: int
+    span_text: str
+    total_kept_trees: int
+    total_beam_pruned: int
+    total_rejected_combos: int
+    truncated_rejections: bool = False
+    categories: list[CYKCellCategoryDebugDTO] = Field(default_factory=list)
+    rejected_combinations: list[CYKRejectedComboDebugDTO] = Field(default_factory=list)
+
+
+class CYKRootPriorityStepDTO(BaseModel):
+    tier: int
+    categories: list[str]
+    available_count: int
+    selected: bool
+    reason_tr: str
+
+
+class SyntaxTreeNodeDebugDTO(BaseModel):
+    category: str
+    category_label_tr: str
+    rule: str
+    rule_label_tr: str
+    start_token: int
+    end_token: int
+    raw_text: str
+    structural_prior: float
+    is_colloquial_fallback: bool = False
+    left: SyntaxTreeNodeDebugDTO | None = None
+    right: SyntaxTreeNodeDebugDTO | None = None
+
+
+SyntaxTreeNodeDebugDTO.model_rebuild()
+
+
+class CYKCompleteTreeDebugDTO(BaseModel):
+    rank: int
+    brackets: str
+    root_category: str
+    root_category_label_tr: str
+    root_rule: str
+    root_rule_label_tr: str
+    structural_prior: float
+    is_colloquial_fallback: bool = False
+    tree: SyntaxTreeNodeDebugDTO
+
+
+class CYKDebugResponse(BaseModel):
+    raw_text: str
+    grammar_mode_requested: Literal["auto", "strict", "relaxed"]
+    active_grammar_used: Literal["strict", "relaxed"]
+    used_relaxed_fallback: bool
+    clause_options: list[CYKClauseOptionDTO] = Field(default_factory=list)
+    selected_clause_index: int = 0
+    selected_clause_text: str = ""
+    peeled_tail_tokens: list[str] = Field(default_factory=list)
+    effective_beam_width: int = 20
+    truncated_long_span: bool = False
+    strict_root_count: int = 0
+    relaxed_root_count: int = 0
+    total_chart_cells: int = 0
+    populated_chart_cells: int = 0
+    total_derivations_kept: int = 0
+    total_beam_pruned: int = 0
+    total_rejected_combos: int = 0
+    rejected_counts_by_reason: dict[str, int] = Field(default_factory=dict)
+    rule_firing_counts: dict[str, int] = Field(default_factory=dict)
+    timings_ms: CYKDebugTimingsDTO
+    atomic_units: list[AtomicUnitDebugDTO] = Field(default_factory=list)
+    chart_cells: list[CYKCellDebugDTO] = Field(default_factory=list)
+    root_priority_trace: list[CYKRootPriorityStepDTO] = Field(default_factory=list)
+    complete_trees: list[CYKCompleteTreeDebugDTO] = Field(default_factory=list)
+
+
+def _serialize_debug_tree(node: SyntaxTreeNode) -> SyntaxTreeNodeDebugDTO:
+    return SyntaxTreeNodeDebugDTO(
+        category=node.category,
+        category_label_tr=CYK_CATEGORY_LABELS_TR.get(node.category, node.category),
+        rule=node.rule,
+        rule_label_tr=GRAMMAR_RULE_LABELS_TR.get(node.rule, node.rule),
+        start_token=node.start_token,
+        end_token=node.end_token,
+        raw_text=node.raw_text,
+        structural_prior=round(node.structural_prior, 4),
+        is_colloquial_fallback=node.is_colloquial_fallback,
+        left=_serialize_debug_tree(node.left) if node.left is not None else None,
+        right=_serialize_debug_tree(node.right) if node.right is not None else None,
+    )
+
+
+def _audit_leaf_categories(
+    *,
+    is_clause_initial: bool,
+    raw_token: str,
+    raw_hyps: list[ScoredWordHypothesis],
+    cond_hyps: list[ScoredWordHypothesis],
+) -> tuple[tuple[NPCategory, ...], bool, list[LeafCategoryEvidenceDTO]]:
+    """Mirror ``_infer_leaf_categories`` while recording exact evidence for every decision."""
+
+    cats: set[NPCategory] = set()
+    bare_pos_set: set[str] = set()
+    evidence: list[LeafCategoryEvidenceDTO] = []
+
+    norm_tok = normalize_label(raw_token)
+    # Deduplicate identical chains while preserving evaluation order (cond_hyps -> raw_hyps)
+    combined_hyps = (*cond_hyps, *raw_hyps)
+
+    if norm_tok in _COORDINATOR_SURFACES:
+        evidence.append(
+            LeafCategoryEvidenceDTO(
+                source="closed_class_conj",
+                assigned_category="CONJ",
+                status="licensed",
+                reason_tr=f"Kapalı-sınıf Türkçe eşgüdüm bağlacı ('{norm_tok}') doğrudan CONJ olarak atandı.",
+            )
+        )
+        return ("CONJ",), False, evidence
+
+    if norm_tok in _ILE_SURFACES:
+        evidence.append(
+            LeafCategoryEvidenceDTO(
+                source="closed_class_ile",
+                assigned_category="CONJ",
+                status="licensed",
+                reason_tr="'ile' çift işlevli kapalı-sınıf sözcüktür: eşgüdüm bağlacı (CONJ) olarak lisanslandı.",
+            )
+        )
+        evidence.append(
+            LeafCategoryEvidenceDTO(
+                source="closed_class_ile",
+                assigned_category="POSTP_INST",
+                status="licensed",
+                reason_tr="'ile' araç/birliktelik ilgeci (POSTP_INST) olarak da lisanslandı.",
+            )
+        )
+        return ("CONJ", "POSTP_INST"), False, evidence
+
+    if raw_token and is_spatial_relator_token(raw_token, combined_hyps):
+        cats.add("N_SPATIAL_REL")
+        if norm_tok in _SHORT_ASCII_SPATIAL_SURFACES:
+            sp_reason = (
+                f"Kısa ASCII yer-yön biçimi ('{norm_tok}') Katman-3A ASCII geri dönüşüyle "
+                "N_SPATIAL_REL olarak atandı."
+            )
+        else:
+            sp_hyp = next(
+                (
+                    h
+                    for h in combined_hyps
+                    if h.morphotactic_prob >= 0.25
+                    and h.combined_word_prob >= 0.05
+                    and h.root_entry.lemma in SPATIAL_RELATIONAL_ROOTS
+                    and (
+                        h.has_possessive_3sg
+                        or "LOCATIVE" in {a.function for a in h.applied_suffixes}
+                        or "RELATIONAL_KI" in {a.function for a in h.applied_suffixes}
+                    )
+                ),
+                None,
+            )
+            sp_reason = (
+                f"Katman-2 analizi '{sp_hyp.format_chain(include_functions=True)}' çekimli "
+                f"yer-yön kökü ('{sp_hyp.root_entry.lemma}') taşıdığı için N_SPATIAL_REL lisanslandı."
+                if sp_hyp is not None
+                else "Çekimli yer-yön ilişkisi olarak N_SPATIAL_REL lisanslandı."
+            )
+        evidence.append(
+            LeafCategoryEvidenceDTO(
+                source="spatial_relator_rule",
+                assigned_category="N_SPATIAL_REL",
+                status="licensed",
+                reason_tr=sp_reason,
+            )
+        )
+        if not is_clause_initial:
+            return ("N_SPATIAL_REL",), False, evidence
+
+    seen_hyp_keys: set[tuple[str, float, float]] = set()
+    for h in combined_hyps:
+        chain_str = h.format_chain(include_functions=True)
+        h_key = (chain_str, h.morphotactic_prob, h.combined_word_prob)
+        if h_key in seen_hyp_keys:
+            continue
+        seen_hyp_keys.add(h_key)
+
+        funcs_list = [a.function for a in h.applied_suffixes]
+        funcs = set(funcs_list)
+
+        if h.morphotactic_prob < 0.25 or h.combined_word_prob < 0.05:
+            evidence.append(
+                LeafCategoryEvidenceDTO(
+                    source="layer2_hypothesis",
+                    annotated_chain=chain_str,
+                    morphotactic_prob=h.morphotactic_prob,
+                    combined_word_prob=h.combined_word_prob,
+                    effective_pos=h.effective_pos,
+                    applied_functions=funcs_list,
+                    assigned_category=None,
+                    status="skipped_low_prob",
+                    reason_tr=(
+                        f"Eşik altı hipotez elendi (P_morph={h.morphotactic_prob:.3f} < 0.25 "
+                        f"veya P={h.combined_word_prob:.3f} < 0.05)."
+                    ),
+                )
+            )
+            continue
+
+        assigned: NPCategory | None = None
+        reason = ""
+        if h.root_entry.pos == "CONJ":
+            cats.add("CONJ")
+            assigned = "CONJ"
+            reason = "Sözlük türü CONJ → eşgüdüm bağlacı."
+        elif h.root_entry.pos == "POSTP" and h.root_entry.lemma == "ile":
+            cats.add("CONJ")
+            cats.add("POSTP_INST")
+            assigned = "POSTP_INST"
+            reason = "POSTP 'ile' → CONJ + POSTP_INST."
+        elif "RELATIONAL_KI" in funcs and (
+            "LOCATIVE" in funcs or "GENITIVE" in funcs or h.has_possessive_3sg
+        ):
+            cats.add("ADJP_REL")
+            assigned = "ADJP_REL"
+            reason = "İlgi zamiri/sıfatı (-ki) + yer/iyelik eki → sıfatlaştıran yer öbeği (ADJP_REL)."
+        elif "INSTRUMENTAL" in funcs:
+            cats.add("PP_INST")
+            assigned = "PP_INST"
+            reason = "Vasıta eki (-(y)lA) → araç/yöntem eklentisi (PP_INST)."
+        elif "GENITIVE" in funcs:
+            cats.add("NP_GEN")
+            assigned = "NP_GEN"
+            reason = "İlgi/tamlayan eki (-(n)In) → belirtili tamlayan (NP_GEN)."
+        elif "LOCATIVE" in funcs and "RELATIONAL_KI" not in funcs:
+            cats.add("NP_LOC")
+            assigned = "NP_LOC"
+            reason = "Bulunma durumu (-DA) → konum öbeği (NP_LOC)."
+        elif h.has_possessive_3sg and not (funcs & _NON_GEN_CASE_FUNCTIONS):
+            cats.add("N_POSS3")
+            assigned = "N_POSS3"
+            reason = "3. tekil iyelik (-(s)I), dış durum eki yok → zorunlu sol tamlayanlı tamlanan (N_POSS3)."
+        elif not h.has_possessive_3sg and not (funcs & _CASE_SUFFIX_FUNCTIONS):
+            cats.add("NP_BARE")
+            bare_pos_set.add(h.effective_pos)
+            assigned = "NP_BARE"
+            reason = f"İyelik/durum eki taşımayan yalın biçim (etkin POS={h.effective_pos}) → NP_BARE."
+        else:
+            reason = "Yaprak sözdizimi kategori kuralına girmedi (ör. yalnızca belirtme/yönelme/ayrılma eki)."
+
+        evidence.append(
+            LeafCategoryEvidenceDTO(
+                source="layer2_hypothesis",
+                annotated_chain=chain_str,
+                morphotactic_prob=h.morphotactic_prob,
+                combined_word_prob=h.combined_word_prob,
+                effective_pos=h.effective_pos,
+                applied_functions=funcs_list,
+                assigned_category=assigned,
+                status="licensed" if assigned is not None else "skipped_no_rule",
+                reason_tr=reason,
+            )
+        )
+
+    if not cats:
+        cats.add("NP_BARE")
+        evidence.append(
+            LeafCategoryEvidenceDTO(
+                source="oov_bare_fallback",
+                assigned_category="NP_BARE",
+                status="licensed",
+                reason_tr="Geçerli Katman-2 kategorisi çıkmadı (OOV / özel ad); varsayılan NP_BARE atandı.",
+            )
+        )
+
+    if (
+        is_clause_initial
+        and "NP_BARE" not in cats
+        and "NP_GEN" not in cats
+        and "CONJ" not in cats
+        and "PP_INST" not in cats
+        and "ADJP_REL" not in cats
+        and "NP_LOC" not in cats
+    ):
+        cats.add("NP_BARE")
+        evidence.append(
+            LeafCategoryEvidenceDTO(
+                source="clause_initial_law",
+                assigned_category="NP_BARE",
+                status="licensed",
+                reason_tr=(
+                    "Tümce başı konumsal yasası (i=0): solda tamlayan olamayacağı için "
+                    "özel ad eşyazımlılarına (ör. 'Hakkı') NP_BARE izni verildi."
+                ),
+            )
+        )
+
+    is_adj_only = bool(bare_pos_set) and bare_pos_set == {"ADJ"} and "N_POSS3" not in cats
+    order: dict[NPCategory, int] = {
+        "NP_BARE": 0,
+        "N_POSS3": 1,
+        "NP_GEN": 2,
+        "NP_POSS": 3,
+        "N_SPATIAL_REL": 4,
+        "ADJP_REL": 5,
+        "NP_LOC": 6,
+        "PP_SPATIAL": 7,
+        "CONJ": 8,
+        "POSTP_INST": 9,
+        "PP_INST": 10,
+        "COORD_TAIL_BARE": 11,
+        "COORD_TAIL_POSS": 12,
+        "NP_COORD_BARE": 13,
+        "NP_COORD_MULTI": 14,
+        "POI_PHRASE": 15,
+    }
+    return tuple(sorted(cats, key=lambda c: order[c])), is_adj_only, evidence
+
+
+def _run_cyk_with_chart_trace(
+    units: list[AtomicNPUnit],
+    *,
+    binary_rules: dict[
+        tuple[NPCategory, NPCategory],
+        tuple[tuple[NPCategory, GrammarRuleName, float], ...],
+    ],
+    max_trees_per_cell: int,
+    is_fallback: bool,
+    include_rejected: bool,
+    max_rejected_per_cell: int,
+) -> tuple[
+    list[SyntaxTreeNode],
+    list[CYKCellDebugDTO],
+    list[CYKRootPriorityStepDTO],
+    int,
+    bool,
+    dict[str, int],
+    dict[str, int],
+    int,
+    int,
+    int,
+]:
+    """Run exact Beam-CYK mirroring ``TurkishNPChartParser._run_cyk`` while capturing full chart trace."""
+
+    n = len(units)
+    if n == 0:
+        return [], [], [], max_trees_per_cell, False, {}, {}, 0, 0, 0
+
+    truncated_long_span = False
+    if n > 14:
+        eff_beam = min(max_trees_per_cell, 4)
+    elif n > 10:
+        eff_beam = min(max_trees_per_cell, 8)
+    elif n > 8:
+        eff_beam = min(max_trees_per_cell, 12)
+    else:
+        eff_beam = max_trees_per_cell
+
+    if n > 24:
+        units = units[-16:]
+        n = len(units)
+        eff_beam = min(eff_beam, 4)
+        truncated_long_span = True
+
+    chart: list[list[dict[NPCategory, list[tuple[SyntaxTreeNode, str]]]]] = [
+        [{} for _ in range(n + 1)] for _ in range(n)
+    ]
+    cell_debug_map: dict[tuple[int, int], CYKCellDebugDTO] = {}
+    rule_firing_counter: Counter[str] = Counter()
+    rejection_reason_counter: Counter[str] = Counter()
+    total_kept = 0
+    total_pruned = 0
+    total_rejected = 0
+
+    # Length-1 lexical leaves
+    for i, unit in enumerate(units):
+        cell = chart[i][i + 1]
+        cat_dtos: list[CYKCellCategoryDebugDTO] = []
+        for cat in unit.categories:
+            rule = TurkishNPChartParser._lexical_rule_for_cat(cat)
+            prior = 1.0 if cat != "N_POSS3" or i == n - 1 else 0.96
+            node = SyntaxTreeNode(
+                category=cat,
+                rule=rule,
+                start_token=unit.start_token,
+                end_token=unit.end_token,
+                raw_text=unit.raw_text,
+                structural_prior=prior,
+                is_colloquial_fallback=is_fallback,
+            )
+            cell.setdefault(cat, []).append((node, unit.raw_text))
+            rule_firing_counter[rule] += 1
+            total_kept += 1
+            cat_dtos.append(
+                CYKCellCategoryDebugDTO(
+                    category=cat,
+                    category_label_tr=CYK_CATEGORY_LABELS_TR.get(cat, cat),
+                    kept_count=1,
+                    beam_pruned_count=0,
+                    duplicate_bracket_count=0,
+                    derivations=[
+                        CYKDerivationDebugDTO(
+                            category=cat,
+                            rule=rule,
+                            rule_label_tr=GRAMMAR_RULE_LABELS_TR.get(rule, rule),
+                            brackets=unit.raw_text,
+                            structural_prior=prior,
+                            rule_prior=prior,
+                            is_colloquial_fallback=is_fallback,
+                            status="kept",
+                            formula_string=f"Yaprak {rule}({cat}) = {prior:.4f}",
+                        )
+                    ],
+                )
+            )
+
+        cell_debug_map[(i, i + 1)] = CYKCellDebugDTO(
+            i=i,
+            j=i + 1,
+            span_len=1,
+            span_text=unit.raw_text,
+            total_kept_trees=len(cat_dtos),
+            total_beam_pruned=0,
+            total_rejected_combos=0,
+            categories=cat_dtos,
+            rejected_combinations=[],
+        )
+
+    # Bottom-up CYK over span lengths 2..n
+    for span_len in range(2, n + 1):
+        for i in range(0, n - span_len + 1):
+            j = i + span_len
+            cell = chart[i][j]
+            seen_brackets: dict[NPCategory, set[str]] = {}
+            derivations_by_cat: dict[NPCategory, list[tuple[SyntaxTreeNode, str, CYKDerivationDebugDTO]]] = {}
+            dup_counts: Counter[NPCategory] = Counter()
+            rejected_list: list[CYKRejectedComboDebugDTO] = []
+            cell_rejected_total = 0
+            truncated_rej = False
+
+            def _record_rejection(item: CYKRejectedComboDebugDTO) -> None:
+                nonlocal cell_rejected_total, total_rejected, truncated_rej
+                cell_rejected_total += 1
+                total_rejected += 1
+                rejection_reason_counter[item.reason_code] += 1
+                if include_rejected:
+                    if len(rejected_list) < max_rejected_per_cell:
+                        rejected_list.append(item)
+                    else:
+                        truncated_rej = True
+
+            for split in range(i + 1, j):
+                left_cell = chart[i][split]
+                right_cell = chart[split][j]
+                if not left_cell or not right_cell:
+                    continue
+
+                left_span_txt = " ".join(u.raw_text for u in units[i:split])
+                right_span_txt = " ".join(u.raw_text for u in units[split:j])
+
+                for l_cat, l_trees in left_cell.items():
+                    for r_cat, r_trees in right_cell.items():
+                        prods = binary_rules.get((l_cat, r_cat))
+                        if not prods:
+                            relaxed_alt = (
+                                _RELAXED_BINARY_RULES_MULTI.get((l_cat, r_cat))
+                                if not is_fallback
+                                else None
+                            )
+                            rel_rule_name = relaxed_alt[0][1] if relaxed_alt else None
+                            _record_rejection(
+                                CYKRejectedComboDebugDTO(
+                                    split=split,
+                                    left_category=l_cat,
+                                    left_text=left_span_txt,
+                                    right_category=r_cat,
+                                    right_text=right_span_txt,
+                                    reason_code="no_cfg_rule",
+                                    reason_label_tr=CYK_REJECTION_LABELS_TR["no_cfg_rule"],
+                                    explanation_tr=(
+                                        f"({l_cat}, {r_cat}) çifti için aktif CFG kuralı yok."
+                                        + (
+                                            f" (Gevşetilmiş modda '{rel_rule_name}' kuralı mevcut.)"
+                                            if rel_rule_name
+                                            else ""
+                                        )
+                                    ),
+                                    available_in_relaxed=bool(rel_rule_name),
+                                    relaxed_rule=rel_rule_name,
+                                )
+                            )
+                            continue
+
+                        for res_cat, rule_name, rule_prior in prods:
+                            is_num_adj_modifier = (
+                                rule_name == "BARE_MODIFICATION"
+                                and j - split == 1
+                                and units[split].is_adjective_only
+                                and split - i == 1
+                                and units[i].is_numeral
+                                and j < n
+                            )
+                            if (
+                                rule_name == "BARE_MODIFICATION"
+                                and j - split == 1
+                                and units[split].is_adjective_only
+                                and not is_num_adj_modifier
+                            ):
+                                _record_rejection(
+                                    CYKRejectedComboDebugDTO(
+                                        split=split,
+                                        left_category=l_cat,
+                                        left_text=left_span_txt,
+                                        right_category=r_cat,
+                                        right_text=right_span_txt,
+                                        reason_code="adjective_head_guard",
+                                        reason_label_tr=CYK_REJECTION_LABELS_TR[
+                                            "adjective_head_guard"
+                                        ],
+                                        explanation_tr=(
+                                            f"Sağdaki '{right_span_txt}' yalnızca sıfat (ADJ) olduğu için "
+                                            "BARE_MODIFICATION nominal başı olamaz."
+                                        ),
+                                    )
+                                )
+                                continue
+
+                            eff_rule_prior = 0.95 if is_num_adj_modifier else rule_prior
+                            cat_seen = seen_brackets.setdefault(res_cat, set())
+                            cat_list = cell.setdefault(res_cat, [])
+                            deriv_bucket = derivations_by_cat.setdefault(res_cat, [])
+
+                            for lt, lt_br in l_trees:
+                                for rt, rt_br in r_trees:
+                                    br = f"[{lt_br} {rt_br}]"
+                                    if br in cat_seen:
+                                        dup_counts[res_cat] += 1
+                                        _record_rejection(
+                                            CYKRejectedComboDebugDTO(
+                                                split=split,
+                                                left_category=l_cat,
+                                                left_text=lt.raw_text,
+                                                right_category=r_cat,
+                                                right_text=rt.raw_text,
+                                                reason_code="duplicate_bracket",
+                                                reason_label_tr=CYK_REJECTION_LABELS_TR[
+                                                    "duplicate_bracket"
+                                                ],
+                                                explanation_tr=(
+                                                    f"'{br}' parantezlemesi {res_cat} için "
+                                                    "hücrede zaten üretilmişti."
+                                                ),
+                                            )
+                                        )
+                                        continue
+
+                                    cat_seen.add(br)
+                                    node_prior = round(
+                                        lt.structural_prior
+                                        * rt.structural_prior
+                                        * eff_rule_prior,
+                                        4,
+                                    )
+                                    node = SyntaxTreeNode(
+                                        category=res_cat,
+                                        rule=rule_name,
+                                        start_token=lt.start_token,
+                                        end_token=rt.end_token,
+                                        raw_text=f"{lt.raw_text} {rt.raw_text}",
+                                        structural_prior=node_prior,
+                                        left=lt,
+                                        right=rt,
+                                        is_colloquial_fallback=(
+                                            is_fallback
+                                            or rule_name == "COLLOQUIAL_POST_POSS_HEAD"
+                                        ),
+                                    )
+                                    cat_list.append((node, br))
+                                    rule_firing_counter[rule_name] += 1
+                                    formula = (
+                                        f"{lt.structural_prior:.4f} ({l_cat}) × "
+                                        f"{rt.structural_prior:.4f} ({r_cat}) × "
+                                        f"{eff_rule_prior:.4f} ({rule_name}) = {node_prior:.4f}"
+                                    )
+                                    deriv_bucket.append(
+                                        (
+                                            node,
+                                            br,
+                                            CYKDerivationDebugDTO(
+                                                category=res_cat,
+                                                rule=rule_name,
+                                                rule_label_tr=GRAMMAR_RULE_LABELS_TR.get(
+                                                    rule_name, rule_name
+                                                ),
+                                                brackets=br,
+                                                structural_prior=node_prior,
+                                                rule_prior=eff_rule_prior,
+                                                split=split,
+                                                left_category=l_cat,
+                                                left_text=lt.raw_text,
+                                                left_prior=lt.structural_prior,
+                                                right_category=r_cat,
+                                                right_text=rt.raw_text,
+                                                right_prior=rt.structural_prior,
+                                                is_colloquial_fallback=node.is_colloquial_fallback,
+                                                is_num_adj_modifier=is_num_adj_modifier,
+                                                status="kept",
+                                                formula_string=formula,
+                                            ),
+                                        )
+                                    )
+
+            # Beam prune per category mirroring _run_cyk exact sort & cutoff
+            cell_cat_dtos: list[CYKCellCategoryDebugDTO] = []
+            cell_kept_sum = 0
+            cell_pruned_sum = 0
+
+            for cat, trees in cell.items():
+                all_derivs = derivations_by_cat.get(cat, [])
+                pruned_count = 0
+                if len(trees) > eff_beam:
+                    trees.sort(key=lambda item: (-item[0].structural_prior, item[1]))
+                    kept_brackets = {br for _, br in trees[:eff_beam]}
+                    pruned_count = len(trees) - eff_beam
+                    del trees[eff_beam:]
+                    sorted_derivs = sorted(
+                        all_derivs, key=lambda item: (-item[0].structural_prior, item[1])
+                    )
+                    final_deriv_dtos = [
+                        dto.model_copy(
+                            update={
+                                "status": "kept" if br in kept_brackets else "beam_pruned"
+                            }
+                        )
+                        for _, br, dto in sorted_derivs
+                    ]
+                else:
+                    sorted_derivs = sorted(
+                        all_derivs, key=lambda item: (-item[0].structural_prior, item[1])
+                    )
+                    final_deriv_dtos = [dto for _, _, dto in sorted_derivs]
+
+                kept_n = len(trees)
+                cell_kept_sum += kept_n
+                cell_pruned_sum += pruned_count
+                total_kept += kept_n
+                total_pruned += pruned_count
+
+                cell_cat_dtos.append(
+                    CYKCellCategoryDebugDTO(
+                        category=cat,
+                        category_label_tr=CYK_CATEGORY_LABELS_TR.get(cat, cat),
+                        kept_count=kept_n,
+                        beam_pruned_count=pruned_count,
+                        duplicate_bracket_count=dup_counts.get(cat, 0),
+                        derivations=final_deriv_dtos,
+                    )
+                )
+
+            cell_debug_map[(i, j)] = CYKCellDebugDTO(
+                i=i,
+                j=j,
+                span_len=span_len,
+                span_text=" ".join(u.raw_text for u in units[i:j]),
+                total_kept_trees=cell_kept_sum,
+                total_beam_pruned=cell_pruned_sum,
+                total_rejected_combos=cell_rejected_total,
+                truncated_rejections=truncated_rej,
+                categories=cell_cat_dtos,
+                rejected_combinations=rejected_list,
+            )
+
+    # Exact 7-tier root priority waterfall on top cell chart[0][n]
+    top_cell = chart[0][n]
+    root_pairs: list[tuple[SyntaxTreeNode, str]] = []
+    priority_trace: list[CYKRootPriorityStepDTO] = []
+
+    tiers: list[tuple[int, list[NPCategory], str, bool]] = [
+        (1, ["POI_PHRASE"], "Konum eklentili tam mekân ifadesi (PP_SPATIAL + Subject NP)", True),
+        (
+            2,
+            ["NP_POSS", "NP_COORD_MULTI"],
+            "İyelikli isim tamlaması veya çoklu mekân eşgüdümü (Katman 3B anlam ayrımı için birlikte tutulur)",
+            True,
+        ),
+        (3, ["NP_BARE"], "Yalın / takısız ad öbeği", True),
+        (
+            4,
+            ["PP_SPATIAL"],
+            "Yalnızca konum referansı ('Adalet Sarayı Karşısı' / 'Belediye Yanı')",
+            True,
+        ),
+        (5, ["NP_COORD_BARE"], "Bağımsız eşgüdümlü yalın ad öbeği", True),
+        (6, ["N_POSS3"], "Tek sözcüklü iyelikli çekim (yalnızca n = 1)", n == 1),
+        (7, ["NP_GEN"], "Yalnızca ilgi ekli tamlayan parçası", True),
+    ]
+
+    for tier_num, tier_cats, desc, eligible in tiers:
+        avail_pairs: list[tuple[SyntaxTreeNode, str]] = []
+        if eligible:
+            for c in tier_cats:
+                if c in top_cell:
+                    avail_pairs.extend(top_cell[c])
+        selected_now = False
+        if avail_pairs and not root_pairs:
+            root_pairs.extend(avail_pairs)
+            selected_now = True
+            reason = f"Seçildi: {len(avail_pairs)} tam kök ağacı bulundu."
+        elif not eligible:
+            reason = f"Uygulanmaz ({desc})."
+        elif root_pairs:
+            reason = (
+                f"Atlandı: üst öncelik kademesi zaten kök seçti (bu kademede {len(avail_pairs)} aday vardı)."
+            )
+        else:
+            reason = f"Bu kademede tam kapsayan ağaç yok ({desc})."
+
+        priority_trace.append(
+            CYKRootPriorityStepDTO(
+                tier=tier_num,
+                categories=list(tier_cats),
+                available_count=len(avail_pairs),
+                selected=selected_now,
+                reason_tr=reason,
+            )
+        )
+
+    root_pairs.sort(key=lambda item: (-item[0].structural_prior, item[1]))
+    ordered_cells = [
+        cell_debug_map[(i, i + span_len)]
+        for span_len in range(1, n + 1)
+        for i in range(0, n - span_len + 1)
+    ]
+    return (
+        [item[0] for item in root_pairs],
+        ordered_cells,
+        priority_trace,
+        eff_beam,
+        truncated_long_span,
+        dict(rule_firing_counter.most_common()),
+        dict(rejection_reason_counter.most_common()),
+        total_kept,
+        total_pruned,
+        total_rejected,
+    )
+
+
+def inspect_cyk_debug(payload: CYKDebugRequest) -> CYKDebugResponse:
+    """Run deep developer trace of Stage 2 (Layer 3A: Atomic Units + Full CYK Chart)."""
+
+    t_start = perf_counter()
+    inducer = _get_inducer()
+    resolver = inducer.morphosyntax
+    assert resolver is not None
+
+    text = payload.text.strip()
+    if not text:
+        return CYKDebugResponse(
+            raw_text="",
+            grammar_mode_requested=payload.grammar_mode,
+            active_grammar_used="strict" if payload.grammar_mode != "relaxed" else "relaxed",
+            used_relaxed_fallback=False,
+            timings_ms=CYKDebugTimingsDTO(
+                morphology_ms=0.0,
+                atomic_units_ms=0.0,
+                strict_cyk_ms=0.0,
+                relaxed_cyk_ms=0.0,
+                total_ms=round((perf_counter() - t_start) * 1000.0, 3),
+            ),
+        )
+
+    # Step 1: Run Layer 1-2 (+ phrase analysis constituents for atomic spans & clauses)
+    t_morph = perf_counter()
+    analysis = resolver.analyze_phrase(text)
+    raw_tokens = [t.raw_token for t in analysis.tokens]
+    raw_hyps_per_token = [
+        resolver.wrapper.process_word_with_fallback(tok) for tok in raw_tokens
+    ]
+    hyps_per_token = [list(t.hypotheses) for t in analysis.tokens]
+    morph_ms = (perf_counter() - t_morph) * 1000.0
+
+    if not raw_tokens:
+        return CYKDebugResponse(
+            raw_text=text,
+            grammar_mode_requested=payload.grammar_mode,
+            active_grammar_used="strict" if payload.grammar_mode != "relaxed" else "relaxed",
+            used_relaxed_fallback=False,
+            timings_ms=CYKDebugTimingsDTO(
+                morphology_ms=round(morph_ms, 3),
+                atomic_units_ms=0.0,
+                strict_cyk_ms=0.0,
+                relaxed_cyk_ms=0.0,
+                total_ms=round((perf_counter() - t_start) * 1000.0, 3),
+            ),
+        )
+
+    clauses = analysis.clause_boundaries or ((0, len(raw_tokens)),)
+    sel_clause_idx = (
+        payload.clause_index
+        if (payload.clause_index is not None and 0 <= payload.clause_index < len(clauses))
+        else len(clauses) - 1
+    )
+    clause_options = [
+        CYKClauseOptionDTO(
+            clause_index=idx,
+            start_token=cs,
+            end_token=ce,
+            raw_clause_text=" ".join(raw_tokens[cs:ce]),
+            token_count=ce - cs,
+            is_selected=(idx == sel_clause_idx),
+        )
+        for idx, (cs, ce) in enumerate(clauses)
+    ]
+
+    c_start, c_end = clauses[sel_clause_idx]
+    eff_idx = c_end - 1
+    while (
+        eff_idx >= c_start
+        and analysis.tokens[eff_idx].phrase_role == "PEELED_LEGAL_SHELL"
+    ):
+        eff_idx -= 1
+    if eff_idx < c_start:
+        eff_idx = c_end - 1
+
+    peeled_tail = [
+        analysis.tokens[k].raw_token
+        for k in range(eff_idx + 1, c_end)
+        if analysis.tokens[k].phrase_role == "PEELED_LEGAL_SHELL"
+    ]
+
+    # Step 2.1: Build atomic units with full leaf-category audit
+    t_atom = perf_counter()
+    units: list[AtomicNPUnit] = []
+    unit_dtos: list[AtomicUnitDebugDTO] = []
+    cursor = c_start
+
+    while cursor <= eff_idx:
+        u_idx = len(units)
+        matched_atom = next(
+            (
+                c
+                for c in analysis.constituents
+                if c.start_token_index == cursor
+                and c.end_token_index <= eff_idx
+                and c.constituent_role in {"TITLED_PERSON", "PROPER_ACRONYM"}
+            ),
+            None,
+        )
+        if matched_atom is not None:
+            unit = AtomicNPUnit(
+                start_token=matched_atom.start_token_index,
+                end_token=matched_atom.end_token_index,
+                raw_text=matched_atom.raw_text,
+                categories=("NP_BARE",),
+                is_atomic_entity=True,
+            )
+            units.append(unit)
+            f_kind: Literal[
+                "standard_token",
+                "titled_person_span",
+                "proper_acronym_span",
+                "apostrophe_genitive_fusion",
+            ] = (
+                "titled_person_span"
+                if matched_atom.constituent_role == "TITLED_PERSON"
+                else "proper_acronym_span"
+            )
+            f_reason = (
+                f"Ünvanlı kişi adı öbeği ('{matched_atom.raw_text}') bölünmez tek atomik birim olarak korundu."
+                if f_kind == "titled_person_span"
+                else f"Noktalı kısaltma ('{matched_atom.raw_text}') bölünmez tek atomik birim olarak korundu."
+            )
+            unit_dtos.append(
+                AtomicUnitDebugDTO(
+                    unit_index=u_idx,
+                    start_token=unit.start_token,
+                    end_token=unit.end_token,
+                    raw_text=unit.raw_text,
+                    fusion_kind=f_kind,
+                    fusion_reason_tr=f_reason,
+                    is_clause_initial=(cursor == c_start),
+                    is_adjective_only=False,
+                    is_atomic_entity=True,
+                    is_numeral=False,
+                    categories=list(unit.categories),
+                    lexical_rules=[TurkishNPChartParser._lexical_rule_for_cat("NP_BARE")],
+                    evidence=[
+                        LeafCategoryEvidenceDTO(
+                            source="oov_bare_fallback",
+                            assigned_category="NP_BARE",
+                            status="licensed",
+                            reason_tr=f_reason,
+                        )
+                    ],
+                )
+            )
+            cursor = matched_atom.end_token_index
+            continue
+
+        if cursor + 1 <= eff_idx:
+            nxt_norm = normalize_label(raw_tokens[cursor + 1])
+            if nxt_norm in _APOSTROPHE_GENITIVE_SURFACES and _has_apostrophe_between(
+                text, raw_tokens[cursor], raw_tokens[cursor + 1]
+            ):
+                fused_text = f"{raw_tokens[cursor]}'{raw_tokens[cursor + 1]}"
+                unit = AtomicNPUnit(
+                    start_token=cursor,
+                    end_token=cursor + 2,
+                    raw_text=fused_text,
+                    categories=("NP_GEN",),
+                    is_atomic_entity=True,
+                )
+                units.append(unit)
+                f_reason = (
+                    f"Kesme işaretiyle ayrılmış ilgi eki ('{raw_tokens[cursor]}' + '{raw_tokens[cursor + 1]}') "
+                    "tek NP_GEN tamlayan birimi olarak birleştirildi."
+                )
+                unit_dtos.append(
+                    AtomicUnitDebugDTO(
+                        unit_index=u_idx,
+                        start_token=unit.start_token,
+                        end_token=unit.end_token,
+                        raw_text=unit.raw_text,
+                        fusion_kind="apostrophe_genitive_fusion",
+                        fusion_reason_tr=f_reason,
+                        is_clause_initial=(cursor == c_start),
+                        is_adjective_only=False,
+                        is_atomic_entity=True,
+                        is_numeral=False,
+                        categories=list(unit.categories),
+                        lexical_rules=[TurkishNPChartParser._lexical_rule_for_cat("NP_GEN")],
+                        evidence=[
+                            LeafCategoryEvidenceDTO(
+                                source="layer2_hypothesis",
+                                annotated_chain=f"{raw_tokens[cursor]} + -{raw_tokens[cursor + 1]}[GENITIVE]",
+                                assigned_category="NP_GEN",
+                                status="licensed",
+                                reason_tr=f_reason,
+                            )
+                        ],
+                    )
+                )
+                cursor += 2
+                continue
+
+        cats, is_adj_only, ev_list = _audit_leaf_categories(
+            is_clause_initial=(cursor == c_start),
+            raw_token=raw_tokens[cursor],
+            raw_hyps=raw_hyps_per_token[cursor],
+            cond_hyps=hyps_per_token[cursor],
+        )
+        tok_norm = normalize_label(raw_tokens[cursor])
+        is_numeral = tok_norm.isdigit() or bool(
+            re.fullmatch(r"\d+[a-zçğıöşü]?", tok_norm)
+        )
+        unit = AtomicNPUnit(
+            start_token=cursor,
+            end_token=cursor + 1,
+            raw_text=raw_tokens[cursor],
+            categories=cats,
+            is_adjective_only=is_adj_only,
+            is_numeral=is_numeral,
+        )
+        units.append(unit)
+        unit_dtos.append(
+            AtomicUnitDebugDTO(
+                unit_index=u_idx,
+                start_token=unit.start_token,
+                end_token=unit.end_token,
+                raw_text=unit.raw_text,
+                fusion_kind="standard_token",
+                fusion_reason_tr="Tek belirteç (Katman-2 biçimbilim çıktısından yaprak kategorisi çıkarıldı).",
+                is_clause_initial=(cursor == c_start),
+                is_adjective_only=is_adj_only,
+                is_atomic_entity=False,
+                is_numeral=is_numeral,
+                categories=list(cats),
+                lexical_rules=[
+                    TurkishNPChartParser._lexical_rule_for_cat(c) for c in cats
+                ],
+                evidence=ev_list,
+            )
+        )
+        cursor += 1
+    atom_ms = (perf_counter() - t_atom) * 1000.0
+
+    # Step 2.2: Run Strict & Relaxed CYK traces according to requested grammar_mode
+    t_strict = perf_counter()
+    strict_res = _run_cyk_with_chart_trace(
+        units,
+        binary_rules=_STRICT_BINARY_RULES_MULTI,
+        max_trees_per_cell=payload.max_trees_per_cell,
+        is_fallback=False,
+        include_rejected=payload.include_rejected_combinations,
+        max_rejected_per_cell=payload.max_rejected_per_cell,
+    )
+    strict_ms = (perf_counter() - t_strict) * 1000.0
+    strict_roots = strict_res[0]
+
+    t_relaxed = perf_counter()
+    if payload.grammar_mode == "relaxed" or (
+        payload.grammar_mode == "auto" and not strict_roots
+    ):
+        relaxed_res = _run_cyk_with_chart_trace(
+            units,
+            binary_rules=_RELAXED_BINARY_RULES_MULTI,
+            max_trees_per_cell=payload.max_trees_per_cell,
+            is_fallback=True,
+            include_rejected=payload.include_rejected_combinations,
+            max_rejected_per_cell=payload.max_rejected_per_cell,
+        )
+        relaxed_roots = relaxed_res[0]
+    else:
+        relaxed_roots = _NP_CHART_PARSER._run_cyk(
+            units,
+            binary_rules=_RELAXED_BINARY_RULES_MULTI,
+            max_trees_per_cell=payload.max_trees_per_cell,
+            is_fallback=True,
+        )
+        relaxed_res = None
+    relaxed_ms = (perf_counter() - t_relaxed) * 1000.0
+
+    used_relaxed = False
+    if payload.grammar_mode == "strict":
+        active_grammar: Literal["strict", "relaxed"] = "strict"
+        chosen = strict_res
+    elif payload.grammar_mode == "relaxed":
+        active_grammar = "relaxed"
+        assert relaxed_res is not None
+        chosen = relaxed_res
+        used_relaxed = True
+    else:
+        if strict_roots:
+            active_grammar = "strict"
+            chosen = strict_res
+        else:
+            active_grammar = "relaxed"
+            assert relaxed_res is not None
+            chosen = relaxed_res
+            used_relaxed = bool(relaxed_roots)
+
+    (
+        chosen_roots,
+        chart_cells,
+        root_priority_trace,
+        eff_beam,
+        truncated_long,
+        rule_counts,
+        rej_counts,
+        total_kept,
+        total_pruned,
+        total_rejected,
+    ) = chosen
+
+    complete_trees = [
+        CYKCompleteTreeDebugDTO(
+            rank=idx + 1,
+            brackets=root.format_brackets(),
+            root_category=root.category,
+            root_category_label_tr=CYK_CATEGORY_LABELS_TR.get(
+                root.category, root.category
+            ),
+            root_rule=root.rule,
+            root_rule_label_tr=GRAMMAR_RULE_LABELS_TR.get(root.rule, root.rule),
+            structural_prior=round(root.structural_prior, 4),
+            is_colloquial_fallback=root.is_colloquial_fallback,
+            tree=_serialize_debug_tree(root),
+        )
+        for idx, root in enumerate(chosen_roots[: payload.max_total_trees])
+    ]
+
+    populated_cells = sum(1 for c in chart_cells if c.total_kept_trees > 0)
+    total_ms = (perf_counter() - t_start) * 1000.0
+
+    return CYKDebugResponse(
+        raw_text=text,
+        grammar_mode_requested=payload.grammar_mode,
+        active_grammar_used=active_grammar,
+        used_relaxed_fallback=used_relaxed,
+        clause_options=clause_options,
+        selected_clause_index=sel_clause_idx,
+        selected_clause_text=" ".join(raw_tokens[c_start : eff_idx + 1]),
+        peeled_tail_tokens=peeled_tail,
+        effective_beam_width=eff_beam,
+        truncated_long_span=truncated_long,
+        strict_root_count=len(strict_roots),
+        relaxed_root_count=len(relaxed_roots),
+        total_chart_cells=len(chart_cells),
+        populated_chart_cells=populated_cells,
+        total_derivations_kept=total_kept,
+        total_beam_pruned=total_pruned,
+        total_rejected_combos=total_rejected,
+        rejected_counts_by_reason=rej_counts,
+        rule_firing_counts=rule_counts,
+        timings_ms=CYKDebugTimingsDTO(
+            morphology_ms=round(morph_ms, 3),
+            atomic_units_ms=round(atom_ms, 3),
+            strict_cyk_ms=round(strict_ms, 3),
+            relaxed_cyk_ms=round(relaxed_ms, 3),
+            total_ms=round(total_ms, 3),
+        ),
+        atomic_units=unit_dtos,
+        chart_cells=chart_cells,
+        root_priority_trace=root_priority_trace,
+        complete_trees=complete_trees,
     )
