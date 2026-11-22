@@ -155,171 +155,54 @@ _APOSTROPHE_GENITIVE_SURFACES: frozenset[str] = frozenset(
 )
 _APOSTROPHE_RE_TEMPLATE = r"{host}\s*['’`´]\s*{suffix}"
 
-# Turkish spatial relational nouns (yer-yön adları) that form postpositional
-# spatial adjuncts ONLY when carrying spatial inflection (POSS3 / LOCATIVE / RELATIONAL_KI)
-# or as lexicalized inflected spatial stems. Bare forms ("iç giyim", "dış ticaret",
-# "üst geçit", "yan sanayi", "ön büro") remain ordinary NP_BARE modifiers!
+# Pure uninflected Turkish spatial relational base lemmas (yer-yön adları).
+# Owned strictly by Layer 3A (syntax): Layer 0-1-2 perform pure Turkish morphology
+# (e.g. "karşısında" -> karşı + -sı[POSSESSIVE_3SG] + -nda[LOCATIVE],
+# "bitişiğinde" -> bitişik + -i[POSSESSIVE_3SG] + -nde[LOCATIVE]), and Layer 3A
+# classifies a token as N_SPATIAL_REL ONLY when its base lemma belongs here AND
+# it carries spatial inflection (POSSESSIVE_3SG / LOCATIVE / RELATIONAL_KI).
+# Bare forms ("iç giyim", "dış ticaret", "üst geçit", "yan sanayi", "ön büro")
+# remain ordinary NP_BARE modifiers!
 SPATIAL_RELATIONAL_ROOTS: frozenset[str] = frozenset(
     {
         "karşı",
-        "karsi",
         "yan",
         "arka",
         "ön",
-        "on",
         "iç",
-        "ic",
         "dış",
-        "dis",
         "üst",
-        "ust",
         "üzer",
-        "uzer",
-        "üzeri",
-        "uzeri",
         "alt",
         "kenar",
         "köşe",
-        "kose",
         "yakın",
-        "yakin",
         "civar",
         "çevre",
-        "cevre",
         "giriş",
-        "giris",
         "çıkış",
-        "cikis",
         "çapraz",
-        "capraz",
         "bitişik",
-        "bitisik",
         "hiza",
-        "karşısı",
-        "karşısında",
-        "yanında",
-        "arkasında",
-        "önünde",
-        "içinde",
-        "dışında",
-        "üstünde",
-        "üzerinde",
-        "altında",
-        "yakınında",
-        "civarında",
-        "çevresinde",
-        "girişinde",
-        "çıkışında",
-        "çaprazında",
-        "bitişiğinde",
     }
 )
 
-# Lexicalized inflected spatial surface forms (handles ASCII & Zemberek pre-inflected roots)
-LEXICALIZED_SPATIAL_REL_SURFACES: frozenset[str] = frozenset(
+# Layer-3A-only ASCII fallback for 2-3 char non-ASCII spatial roots ("ön", "iç", "dış", "üst")
+# whose roots are below Layer-0's 4-char ASCII-Trie threshold.
+_SHORT_ASCII_SPATIAL_SURFACES: frozenset[str] = frozenset(
     {
-        "karşısı",
-        "karsisi",
-        "karşısında",
-        "karsisinda",
-        "karşısındaki",
-        "karsisindaki",
-        "yanı",
-        "yani",
-        "yanında",
-        "yaninda",
-        "yanındaki",
-        "yanindaki",
-        "arkası",
-        "arkasi",
-        "arkasında",
-        "arkasinda",
-        "arkasındaki",
-        "arkasindaki",
-        "önü",
         "onu",
-        "önünde",
         "onunde",
-        "önündeki",
         "onundeki",
-        "içi",
         "ici",
-        "içinde",
         "icinde",
-        "içindeki",
         "icindeki",
-        "dışı",
         "disi",
-        "dışında",
         "disinda",
-        "dışındaki",
         "disindaki",
-        "üstü",
         "ustu",
-        "üstünde",
         "ustunde",
-        "üstündeki",
         "ustundeki",
-        "üzeri",
-        "uzeri",
-        "üzerinde",
-        "uzerinde",
-        "üzerindeki",
-        "uzerindeki",
-        "altı",
-        "alti",
-        "altında",
-        "altinda",
-        "altındaki",
-        "altindaki",
-        "kenarı",
-        "kenari",
-        "kenarında",
-        "kenarinda",
-        "kenarındaki",
-        "kenarindaki",
-        "yakını",
-        "yakini",
-        "yakınında",
-        "yakininda",
-        "yakınındaki",
-        "yakinindaki",
-        "civarı",
-        "civari",
-        "civarında",
-        "civarinda",
-        "civarındaki",
-        "civarindaki",
-        "çevresi",
-        "cevresi",
-        "çevresinde",
-        "cevresinde",
-        "girişi",
-        "girisi",
-        "girişinde",
-        "girisinde",
-        "girişindeki",
-        "girisindeki",
-        "çıkışı",
-        "cikisi",
-        "çıkışında",
-        "cikisinda",
-        "çaprazı",
-        "caprazi",
-        "çaprazında",
-        "caprazinda",
-        "çaprazındaki",
-        "caprazindaki",
-        "bitişiği",
-        "bitisigi",
-        "bitişiğinde",
-        "bitisiginde",
-        "bitişiğindeki",
-        "bitisigindeki",
-        "hizası",
-        "hizasi",
-        "hizasında",
-        "hizasinda",
     }
 )
 
@@ -331,25 +214,21 @@ def is_spatial_relator_token(
     raw_token: str,
     hyps: Sequence[ScoredWordHypothesis],
 ) -> bool:
-    """Return True if token is an inflected Turkish spatial postpositional relator."""
+    """Layer-3A check: True iff Layer-2 morphology parses token as an inflected spatial noun."""
     norm = normalize_label(raw_token)
-    if norm in LEXICALIZED_SPATIAL_REL_SURFACES:
+    if norm in _SHORT_ASCII_SPATIAL_SURFACES:
         return True
     for h in hyps:
         if h.morphotactic_prob < 0.25 or h.combined_word_prob < 0.05:
             continue
         lem = h.root_entry.lemma
+        if lem not in SPATIAL_RELATIONAL_ROOTS:
+            continue
         funcs = {a.function for a in h.applied_suffixes}
-        if h.effective_head_role == "SPATIAL_REL_HEAD" or lem in SPATIAL_RELATIONAL_ROOTS:
-            # Must carry spatial inflection (POSS3 / LOCATIVE / RELATIONAL_KI) or already be
-            # a lexicalized inflected spatial noun (e.g. "karşısında", "yanında", "içinde").
-            if (
-                h.has_possessive_3sg
-                or "LOCATIVE" in funcs
-                or "RELATIONAL_KI" in funcs
-                or lem in LEXICALIZED_SPATIAL_REL_SURFACES
-            ):
-                return True
+        # Must carry spatial inflection (POSS3 / LOCATIVE / RELATIONAL_KI);
+        # bare roots ("iç giyim", "ön büro", "üst geçit") are NOT spatial relators.
+        if h.has_possessive_3sg or "LOCATIVE" in funcs or "RELATIONAL_KI" in funcs:
+            return True
     return False
 
 

@@ -243,3 +243,47 @@ def test_debug_morphology_full_turkish_possessive_paradigm() -> None:
         toks[3]["layer2"]["hypotheses"][0]["annotated_chain"]
         == "araba[NOUN] + -m[POSSESSIVE_1SG] + -ı[ACCUSATIVE]"
     )
+
+
+def test_debug_morphology_spatial_nouns_stay_compositional_in_layer0_to_2() -> None:
+    """Layer 0 must NEVER contain pre-inflected spatial roots like 'karşısında'."""
+
+    resp = client.post(
+        "/api/debug/morphology",
+        json={"text": "karşısında karşısındaki arkasında bitişiğinde"},
+    )
+    assert resp.status_code == 200
+    toks = resp.json()["tokens"]
+
+    # 1. "karşısında": NOT a root in Layer 0; decomposed as karşı + -sı + -nda
+    karsisinda = toks[0]
+    assert all(
+        h["lemma"] not in {"karşısında", "karşısı"} for h in karsisinda["layer0_hits"]
+    )
+    assert (
+        karsisinda["layer2"]["hypotheses"][0]["annotated_chain"]
+        == "karşı[NOUN] + -sı[POSSESSIVE_3SG] + -nda[LOCATIVE]"
+    )
+
+    # 2. "karşısındaki": karşı + -sı + -nda + -ki
+    karsisindaki = toks[1]
+    assert (
+        karsisindaki["layer2"]["hypotheses"][0]["annotated_chain"]
+        == "karşı[NOUN] + -sı[POSSESSIVE_3SG] + -nda[LOCATIVE] + -ki[RELATIONAL_KI]"
+    )
+
+    # 3. "arkasında": arka + -sı + -nda
+    arkasinda = toks[2]
+    assert all(h["lemma"] != "arkasında" for h in arkasinda["layer0_hits"])
+    assert (
+        arkasinda["layer2"]["hypotheses"][0]["annotated_chain"]
+        == "arka[NOUN] + -sı[POSSESSIVE_3SG] + -nda[LOCATIVE]"
+    )
+
+    # 4. "bitişiğinde": bitişik (k->ğ lenition) + -i + -nde
+    bitisiginde = toks[3]
+    assert all(h["lemma"] != "bitişiğinde" for h in bitisiginde["layer0_hits"])
+    assert (
+        bitisiginde["layer2"]["hypotheses"][0]["annotated_chain"]
+        == "bitişik[NOUN] + -i[POSSESSIVE_3SG] + -nde[LOCATIVE]"
+    )

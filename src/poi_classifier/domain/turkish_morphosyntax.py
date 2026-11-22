@@ -45,7 +45,6 @@ from poi_classifier.domain.turkish_compositional_semantics import (
 )
 from poi_classifier.domain.turkish_np_grammar import (
     GRAMMAR_RULE_LABELS_TR,
-    SPATIAL_RELATIONAL_ROOTS,
     SyntaxTreeNode,
     TurkishNPChartParser,
     is_spatial_relator_token,
@@ -898,8 +897,18 @@ SURFACE_CANONICAL_TO_FUNCTIONS: dict[str, tuple[SuffixFunctionSpec, ...]] = {
         SuffixFunctionSpec("GENITIVE", frozenset({"NOUN", "PROPER"}), "NOUN"),
     ),
     "-(I)n": (
-        SuffixFunctionSpec("POSSESSIVE_2SG", frozenset({"NOUN", "ADJ"}), "NOUN"),
-        SuffixFunctionSpec("GENITIVE", frozenset({"NOUN", "PROPER"}), "NOUN"),
+        SuffixFunctionSpec(
+            "GENITIVE",
+            frozenset({"NOUN", "PROPER"}),
+            "NOUN",
+            function_prior=0.65,
+        ),
+        SuffixFunctionSpec(
+            "POSSESSIVE_2SG",
+            frozenset({"NOUN", "ADJ"}),
+            "NOUN",
+            function_prior=0.35,
+        ),
     ),
     "-DA": (
         SuffixFunctionSpec("LOCATIVE", frozenset({"NOUN", "PROPER"}), "NOUN"),
@@ -6008,17 +6017,19 @@ def _register_core_linguistic_entries(lexicon: RootLexicon) -> None:
             )
         )
 
-    # 4D. Turkish spatial relational heads (karşı, yan, arka, ön, iç, üzeri, alt, yakın, civar...)
-    for srel in SPATIAL_RELATIONAL_ROOTS:
-        if len(srel) >= 2 and srel.islower():
-            lexicon.register_root(
-                RootEntry(
-                    surface=srel,
-                    lemma=srel,
-                    pos="NOUN",
-                    head_role="SPATIAL_REL_HEAD",
-                )
-            )
+    # 4D. Bound relational base stem "üzer" (Zemberek indexes only "üzeri [Roots:üzer]").
+    # Note: Inflected spatial surfaces ("karşısında", "arkasında", "bitişiğinde", ...)
+    # are NEVER registered as roots in Layer 0; Layer 1-2 analyze them compositionally
+    # from pure Turkish roots, and Layer 3A (turkish_np_grammar.is_spatial_relator_token)
+    # handles syntactic N_SPATIAL_REL classification.
+    lexicon.register_root(
+        RootEntry(
+            surface="üzer",
+            lemma="üzer",
+            pos="NOUN",
+            head_role="DOMAIN_MODIFIER",
+        )
+    )
 
     # 5. Address heads
     for addr in _ADDRESS_HEAD_LEMMAS:
