@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import math
 from typing import TYPE_CHECKING, Literal
 
 from poi_classifier.domain.turkish_np_grammar import SyntaxTreeNode
@@ -238,6 +239,50 @@ class StructuredSemanticInterpretation:
 
 
 @dataclass(frozen=True)
+class SemanticTreeNodeTrace:
+    """Recursive bottom-up semantic evaluation node attached to each CYK syntax node."""
+
+    category: str
+    rule: str
+    start_token: int
+    end_token: int
+    raw_text: str
+    operator: CompositionOperator
+    head_lemma: str | None
+    head_behavior: str
+    semantic_role_label_tr: str
+    concept_ids: tuple[str, ...]
+    suppressed_default_cid: str | None
+    is_complete_venue: bool
+    is_location_only: bool
+    structural_prior: float
+    local_bonus: float
+    cumulative_bonus: float
+    step_explanation: str
+    supporting_chains: tuple[str, ...] = ()
+    left: SemanticTreeNodeTrace | None = None
+    right: SemanticTreeNodeTrace | None = None
+
+
+@dataclass(frozen=True)
+class EvaluatedSemanticCandidate:
+    """One fully evaluated CYK tree candidate with posterior probability and semantic tree trace."""
+
+    rank: int
+    interpretation: StructuredSemanticInterpretation
+    semantic_tree: SemanticTreeNodeTrace
+    structural_prior: float
+    semantic_bonus: float
+    entity_cohesion_bonus: float
+    total_score: float
+    posterior_prob: float
+    semantic_pattern_tr: str
+    discovery_candidates: tuple[str, ...] = ()
+    cohesion_notes: tuple[str, ...] = ()
+    is_colloquial_fallback: bool = False
+
+
+@dataclass(frozen=True)
 class _EvalState:
     """Internal bottom-up semantic evaluation state for one SyntaxTreeNode."""
 
@@ -263,6 +308,7 @@ class _EvalState:
     role_overrides: tuple[TokenRoleOverride, ...] = ()
     trace: tuple[str, ...] = ()
     semantic_bonus: float = 0.0
+    node_trace: SemanticTreeNodeTrace | None = None
 
 
 class TurkishCompositionalSemanticsEngine:
@@ -335,6 +381,341 @@ class TurkishCompositionalSemanticsEngine:
                 f"→ varsayılan '{head_default_cid or 'genel'}' bastırıldı, alan '{mod_cid}' baskın oldu",
             )
         return head_default_cid, ""
+
+    def _classify_span_semantic_role_tr(
+        self,
+        state: _EvalState,
+        *,
+        title_indices: set[int],
+        titled_person_indices: set[int],
+        toponym_indices: set[int],
+    ) -> str:
+        """Derive a human-readable Turkish syntactic-semantic role label for any tree span."""
+        idxs = range(state.start_token, state.end_token)
+        if state.is_location_only or state.head_behavior == "SPATIAL_REL":
+            return "Konum Referansı (WHERE)"
+        if state.head_behavior == "INSTRUMENTAL":
+            return "Araç / Yöntem Eklentisi"
+        if state.head_behavior == "CONJ":
+            return "Eşgüdüm Bağlacı"
+        if state.head_behavior == "POSTP_INST":
+            return "Araç İlgeci (ile)"
+        if state.operator == "MULTI_VENUE_COORDINATION":
+            return "Çoklu Mekân Eşgüdümü"
+        if state.operator == "SHARED_HEAD_COORDINATION":
+            return "Ortak Başlı Eşgüdümlü Mekân" if state.is_complete_venue else "Eşgüdümlü Alan Tamlayanı"
+        if state.operator == "ATTACH_SPATIAL":
+            return "Konum Eklentili Mekân"
+        if state.operator == "ATTACH_INSTRUMENTAL":
+            return "Araç Niteleyicili Mekân"
+        if state.operator == "SPECIALIZE_POLYMORPHIC":
+            return "Özelleşmiş Ticari Mekân"
+        if state.operator == "COMPOUND_TEMPLATE":
+            return "Yerleşik Bileşik Mekân"
+        if state.operator == "GOVERN_CONTAINER":
+            return "Alan Yönetimli Hizmet Mekânı"
+        if state.operator == "ADDRESS_PROTECT":
+            return "Adres / Konum Başı"
+        if all(i in title_indices or i in titled_person_indices for i in idxs) and any(
+            i in title_indices for i in idxs
+        ):
+            return "Ünvanlı Kişi / Özel Ad"
+        if all(i in toponym_indices for i in idxs):
+            return "Yer / Toponim Belirteci"
+        if state.head_behavior == "CONCRETE_HEAD":
+            return "Özelleşmiş Hizmet Mekânı" if (state.end_token - state.start_token) >= 2 else "Somut Hizmet Mekânı"
+        if state.head_behavior == "POLYMORPHIC_COMMERCIAL":
+            return "Çok-Biçimli Ticari Baş"
+        if state.head_behavior == "CONTAINER_HEAD":
+            return "Taşıyıcı / Saydam Baş"
+        if state.head_behavior == "ADDRESS_HEAD":
+            return "Adres Başı"
+        if state.head_behavior == "DOMAIN_MODIFIER":
+            return "Alan / Tür Tamlayanı" if state.concept_ids else "Niteleyici / Ad Öbeği"
+        return "Özel Ad / Belirsiz Öbek"
+
+    def _build_node_trace(
+        self,
+        node: SyntaxTreeNode,
+        state: _EvalState,
+        *,
+        left_state: _EvalState | None,
+        right_state: _EvalState | None,
+        title_indices: set[int],
+        titled_person_indices: set[int],
+        toponym_indices: set[int],
+    ) -> SemanticTreeNodeTrace:
+        prev_bonus = (left_state.semantic_bonus if left_state else 0.0) + (
+            right_state.semantic_bonus if right_state else 0.0
+        )
+        local_bonus = round(state.semantic_bonus - prev_bonus, 4)
+        step_expl = (
+            state.trace[-1]
+            if state.trace
+            else (
+                f"Yaprak '{node.raw_text}' ({node.category}) → "
+                f"{state.head_behavior}"
+                + (f" [{', '.join(state.concept_ids)}]" if state.concept_ids else "")
+            )
+        )
+        role_lbl = self._classify_span_semantic_role_tr(
+            state,
+            title_indices=title_indices,
+            titled_person_indices=titled_person_indices,
+            toponym_indices=toponym_indices,
+        )
+        return SemanticTreeNodeTrace(
+            category=node.category,
+            rule=node.rule,
+            start_token=node.start_token,
+            end_token=node.end_token,
+            raw_text=node.raw_text,
+            operator=state.operator,
+            head_lemma=state.head_lemma,
+            head_behavior=state.head_behavior,
+            semantic_role_label_tr=role_lbl,
+            concept_ids=state.concept_ids,
+            suppressed_default_cid=state.suppressed_default_cid,
+            is_complete_venue=state.is_complete_venue,
+            is_location_only=state.is_location_only,
+            structural_prior=round(node.structural_prior, 4),
+            local_bonus=local_bonus,
+            cumulative_bonus=round(state.semantic_bonus, 4),
+            step_explanation=step_expl,
+            supporting_chains=node.supporting_chains,
+            left=left_state.node_trace if left_state else None,
+            right=right_state.node_trace if right_state else None,
+        )
+
+    def _summarize_semantic_pattern_tr(
+        self,
+        root_trace: SemanticTreeNodeTrace,
+    ) -> str:
+        if root_trace.left is not None and root_trace.right is not None:
+            return (
+                f"[{root_trace.left.semantic_role_label_tr}: \"{root_trace.left.raw_text}\"] + "
+                f"[{root_trace.right.semantic_role_label_tr}: \"{root_trace.right.raw_text}\"]"
+            )
+        return f"[{root_trace.semantic_role_label_tr}: \"{root_trace.raw_text}\"]"
+
+    def _extract_discovery_candidates(
+        self,
+        root_trace: SemanticTreeNodeTrace,
+        interp: StructuredSemanticInterpretation,
+    ) -> tuple[str, ...]:
+        """Extract candidate concept phrase(s) this interpretation offers to Discovery."""
+        if interp.is_location_only_reference:
+            return ()
+        cands: list[str] = []
+
+        def _add(text: str) -> None:
+            norm = normalize_label(text)
+            if norm and norm not in cands:
+                cands.append(norm)
+
+        # Look at top-level right-side nominal subtree (the candidate concept head / compound)
+        if root_trace.right is not None and root_trace.operator not in {
+            "ATTACH_SPATIAL",
+            "MULTI_VENUE_COORDINATION",
+            "LOCATION_ONLY_REF",
+        }:
+            if root_trace.right.head_behavior not in {"SPATIAL_REL", "CONJ", "POSTP_INST"}:
+                _add(root_trace.right.raw_text)
+        for subj in interp.subject_entities:
+            _add(subj.raw_text)
+        if not cands and root_trace.head_lemma:
+            _add(root_trace.head_lemma)
+        return tuple(cands[:4])
+
+    def evaluate_all_trees(
+        self,
+        trees: Sequence[SyntaxTreeNode],
+        *,
+        clause_start: int,
+        clause_end: int,
+        raw_tokens: Sequence[str],
+        norm_tokens: Sequence[str],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+        title_indices: set[int],
+        titled_person_indices: set[int],
+        toponym_indices: set[int],
+        softmax_temperature: float = 0.25,
+    ) -> list[EvaluatedSemanticCandidate]:
+        """Evaluate ALL candidate CYK trees bottom-up and return a normalized posterior distribution.
+
+        Preserves competing interpretations (e.g. intact '[Dr Behçet Uz] [Çocuk Hastanesi]'
+        alongside lower-probability '[Dr Behçet] [Uz [Çocuk Hastanesi]]') so Layer 3B
+        debugging and downstream distributional discovery never lose structural hypotheses.
+        """
+        if not trees:
+            return []
+
+        raw_candidates: list[
+            tuple[
+                float,
+                StructuredSemanticInterpretation,
+                SemanticTreeNodeTrace,
+                float,
+                float,
+                float,
+                tuple[str, ...],
+                bool,
+            ]
+        ] = []
+
+        for tree in trees:
+            state = self._eval_node(
+                tree,
+                raw_tokens=raw_tokens,
+                norm_tokens=norm_tokens,
+                selected_per_token=selected_per_token,
+                title_indices=title_indices,
+                titled_person_indices=titled_person_indices,
+                toponym_indices=toponym_indices,
+                build_trace=True,
+            )
+
+            # Finalize subject entities if not already materialized (single-subject tree)
+            if state.is_location_only:
+                subjects: tuple[SubjectEntityFrame, ...] = ()
+            elif state.subject_entities:
+                subjects = state.subject_entities
+            else:
+                subjects = (
+                    SubjectEntityFrame(
+                        start_token=state.start_token,
+                        end_token=state.end_token,
+                        raw_text=state.raw_text,
+                        head_token_index=state.head_token_index,
+                        head_lemma=state.head_lemma,
+                        head_behavior=state.head_behavior,
+                        composed_concept_ids=state.concept_ids,
+                        suppressed_default_concept_id=state.suppressed_default_cid,
+                        specializing_modifier_index=state.specializing_mod_idx,
+                        specializing_modifier_lemma=state.specializing_mod_lemma,
+                        coordinated_modifier_indices=state.coord_mod_indices,
+                        composition_operator=state.operator,
+                        explanation=state.trace[-1] if state.trace else "",
+                    ),
+                )
+
+            override_map: dict[int, TokenRoleOverride] = {}
+            for ov in state.role_overrides:
+                override_map[ov.token_index] = ov
+            ordered_overrides = tuple(
+                override_map[k] for k in sorted(override_map)
+            )
+
+            # Layer-3B multi-word titled-person entity cohesion scoring
+            entity_cohesion_bonus = 0.0
+            cohesion_notes: list[str] = []
+            if title_indices and titled_person_indices:
+                all_nodes = tree.collect_all_nodes()
+                node_span_set = {(n.start_token, n.end_token) for n in all_nodes}
+                sorted_titles = sorted(
+                    i for i in title_indices if clause_start <= i < clause_end
+                )
+                visited_p: set[int] = set()
+                for t_idx in sorted_titles:
+                    if t_idx in visited_p:
+                        continue
+                    t_end = t_idx + 1
+                    while t_end in title_indices:
+                        visited_p.add(t_end)
+                        t_end += 1
+                    p_end = t_end
+                    while p_end in titled_person_indices:
+                        visited_p.add(p_end)
+                        p_end += 1
+                    if p_end - t_idx >= 2:
+                        span_txt = " ".join(raw_tokens[t_idx:p_end])
+                        if (t_idx, p_end) in node_span_set:
+                            entity_cohesion_bonus += 0.16
+                            cohesion_notes.append(
+                                f"Ünvanlı kişi öbeği '{span_txt}' bütün olarak korundu (+0.16)."
+                            )
+                        elif any(
+                            t_idx < n.start_token < p_end < n.end_token
+                            for n in all_nodes
+                        ):
+                            entity_cohesion_bonus -= 0.16
+                            cohesion_notes.append(
+                                f"Ünvanlı kişi öbeği '{span_txt}' sınırı bölündü ve soyadı sağdaki öbeğe taşındı (-0.16)."
+                            )
+
+            total_score = round(
+                tree.structural_prior + state.semantic_bonus + entity_cohesion_bonus, 4
+            )
+            interp = StructuredSemanticInterpretation(
+                clause_start=clause_start,
+                clause_end=clause_end,
+                winning_tree_brackets=tree.format_brackets(),
+                winning_root_category=tree.category,
+                winning_root_rule=tree.rule,
+                is_location_only_reference=state.is_location_only,
+                spatial_adjuncts=state.spatial_adjuncts,
+                instrumental_adjuncts=state.instrumental_adjuncts,
+                subject_entities=subjects,
+                coordinated_modifier_pairs=state.coordinated_pairs,
+                token_role_overrides=ordered_overrides,
+                composition_trace=state.trace,
+                semantic_score=total_score,
+            )
+            assert state.node_trace is not None
+            raw_candidates.append(
+                (
+                    total_score,
+                    interp,
+                    state.node_trace,
+                    round(tree.structural_prior, 4),
+                    round(state.semantic_bonus, 4),
+                    round(entity_cohesion_bonus, 4),
+                    tuple(cohesion_notes),
+                    tree.is_colloquial_fallback,
+                )
+            )
+
+        raw_candidates.sort(
+            key=lambda item: (-item[0], -item[3], item[1].winning_tree_brackets)
+        )
+
+        # Compute softmax posterior distribution over ALL evaluated candidate trees
+        temp = max(softmax_temperature, 0.05)
+        max_sc = raw_candidates[0][0]
+        exp_weights = [math.exp((item[0] - max_sc) / temp) for item in raw_candidates]
+        z_sum = sum(exp_weights) or 1.0
+
+        results: list[EvaluatedSemanticCandidate] = []
+        for idx, (item, ew) in enumerate(zip(raw_candidates, exp_weights)):
+            (
+                total_sc,
+                interp,
+                sem_tree,
+                st_prior,
+                sem_bonus,
+                ent_bonus,
+                c_notes,
+                is_colloq,
+            ) = item
+            results.append(
+                EvaluatedSemanticCandidate(
+                    rank=idx + 1,
+                    interpretation=interp,
+                    semantic_tree=sem_tree,
+                    structural_prior=st_prior,
+                    semantic_bonus=sem_bonus,
+                    entity_cohesion_bonus=ent_bonus,
+                    total_score=total_sc,
+                    posterior_prob=round(ew / z_sum, 4),
+                    semantic_pattern_tr=self._summarize_semantic_pattern_tr(sem_tree),
+                    discovery_candidates=self._extract_discovery_candidates(
+                        sem_tree, interp
+                    ),
+                    cohesion_notes=c_notes,
+                    is_colloquial_fallback=is_colloq,
+                )
+            )
+        return results
 
     def evaluate_trees(
         self,
@@ -465,9 +846,104 @@ class TurkishCompositionalSemanticsEngine:
         title_indices: set[int],
         titled_person_indices: set[int],
         toponym_indices: set[int],
+        build_trace: bool = False,
+    ) -> _EvalState:
+        left_s: _EvalState | None = None
+        right_s: _EvalState | None = None
+        if node.is_leaf:
+            state = self._eval_leaf(
+                node,
+                raw_tokens=raw_tokens,
+                norm_tokens=norm_tokens,
+                selected_per_token=selected_per_token,
+                title_indices=title_indices,
+                titled_person_indices=titled_person_indices,
+                toponym_indices=toponym_indices,
+            )
+        else:
+            assert node.left is not None and node.right is not None
+            left_s = self._eval_node(
+                node.left,
+                raw_tokens=raw_tokens,
+                norm_tokens=norm_tokens,
+                selected_per_token=selected_per_token,
+                title_indices=title_indices,
+                titled_person_indices=titled_person_indices,
+                toponym_indices=toponym_indices,
+                build_trace=build_trace,
+            )
+            right_s = self._eval_node(
+                node.right,
+                raw_tokens=raw_tokens,
+                norm_tokens=norm_tokens,
+                selected_per_token=selected_per_token,
+                title_indices=title_indices,
+                titled_person_indices=titled_person_indices,
+                toponym_indices=toponym_indices,
+                build_trace=build_trace,
+            )
+            state = self._eval_binary(
+                node,
+                left_s,
+                right_s,
+                raw_tokens=raw_tokens,
+                norm_tokens=norm_tokens,
+                selected_per_token=selected_per_token,
+                title_indices=title_indices,
+                titled_person_indices=titled_person_indices,
+                toponym_indices=toponym_indices,
+            )
+
+        if not build_trace:
+            return state
+        nt = self._build_node_trace(
+            node,
+            state,
+            left_state=left_s,
+            right_state=right_s,
+            title_indices=title_indices,
+            titled_person_indices=titled_person_indices,
+            toponym_indices=toponym_indices,
+        )
+        return _EvalState(
+            start_token=state.start_token,
+            end_token=state.end_token,
+            raw_text=state.raw_text,
+            head_token_index=state.head_token_index,
+            head_lemma=state.head_lemma,
+            head_behavior=state.head_behavior,
+            concept_ids=state.concept_ids,
+            suppressed_default_cid=state.suppressed_default_cid,
+            specializing_mod_idx=state.specializing_mod_idx,
+            specializing_mod_lemma=state.specializing_mod_lemma,
+            is_location_only=state.is_location_only,
+            is_complete_venue=state.is_complete_venue,
+            spatial_adjuncts=state.spatial_adjuncts,
+            instrumental_adjuncts=state.instrumental_adjuncts,
+            subject_entities=state.subject_entities,
+            coordinated_pairs=state.coordinated_pairs,
+            coord_mod_indices=state.coord_mod_indices,
+            connector_surface=state.connector_surface,
+            operator=state.operator,
+            role_overrides=state.role_overrides,
+            trace=state.trace,
+            semantic_bonus=state.semantic_bonus,
+            node_trace=nt,
+        )
+
+    def _eval_leaf(
+        self,
+        node: SyntaxTreeNode,
+        *,
+        raw_tokens: Sequence[str],
+        norm_tokens: Sequence[str],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+        title_indices: set[int],
+        titled_person_indices: set[int],
+        toponym_indices: set[int],
     ) -> _EvalState:
         # --- Base case: Leaf node ---
-        if node.is_leaf:
+        if True:
             idx = node.start_token
             sel = selected_per_token[idx] if idx < len(selected_per_token) else None
             norm = norm_tokens[idx] if idx < len(norm_tokens) else normalize_label(node.raw_text)
@@ -597,25 +1073,19 @@ class TurkishCompositionalSemanticsEngine:
             )
 
         # --- Recursive evaluation of binary children ---
-        assert node.left is not None and node.right is not None
-        left = self._eval_node(
-            node.left,
-            raw_tokens=raw_tokens,
-            norm_tokens=norm_tokens,
-            selected_per_token=selected_per_token,
-            title_indices=title_indices,
-            titled_person_indices=titled_person_indices,
-            toponym_indices=toponym_indices,
-        )
-        right = self._eval_node(
-            node.right,
-            raw_tokens=raw_tokens,
-            norm_tokens=norm_tokens,
-            selected_per_token=selected_per_token,
-            title_indices=title_indices,
-            titled_person_indices=titled_person_indices,
-            toponym_indices=toponym_indices,
-        )
+    def _eval_binary(
+        self,
+        node: SyntaxTreeNode,
+        left: _EvalState,
+        right: _EvalState,
+        *,
+        raw_tokens: Sequence[str],
+        norm_tokens: Sequence[str],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+        title_indices: set[int],
+        titled_person_indices: set[int],
+        toponym_indices: set[int],
+    ) -> _EvalState:
 
         # --- Operator 1: Spatial Adjunct Construction (PP_SPATIAL) ---
         if node.rule in {"SPATIAL_PP", "SPATIAL_REL_MOD"}:
@@ -1184,6 +1654,8 @@ class TurkishCompositionalSemanticsEngine:
 
             # Otherwise keep right's existing composed/default sense (e.g. "Yıldız Market" -> Süpermarketler,
             # or "Yatağan [Medikal Market]" preserving inner specialization of "Medikal Market"!)
+            # Do not grant a stacking bonus per proper/sponsor attachment (prevents right-branching spine bias).
+            poly_fallback_bonus = 0.08 if (right.end_token - right.start_token == 1) else 0.0
             return _EvalState(
                 start_token=node.start_token,
                 end_token=node.end_token,
@@ -1201,7 +1673,9 @@ class TurkishCompositionalSemanticsEngine:
                 operator=right.operator if right.specializing_mod_idx is not None else "ATOMIC_HEAD",
                 role_overrides=(*left.role_overrides, *right.role_overrides),
                 trace=(*left.trace, *right.trace),
-                semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.12, 4),
+                semantic_bonus=round(
+                    left.semantic_bonus + right.semantic_bonus + poly_fallback_bonus, 4
+                ),
             )
 
         # 4D. GOVERN_CONTAINER (strictly scoped to local subject subtree!)
@@ -1268,6 +1742,14 @@ class TurkishCompositionalSemanticsEngine:
                     trace=(*left.trace, *right.trace),
                     semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.20, 4),
                 )
+            # Grant local subtype bonus ONLY when directly combining a non-proper domain modifier
+            # with a bare concrete head (e.g. "Çocuk + Hastanesi"); attaching outer proper/sponsor
+            # tokens onto an already-composed head stays 0.0 so right-branching spines cannot stack free bonuses!
+            is_direct_domain_subtype = (
+                right.end_token - right.start_token == 1
+                and left.head_behavior == "DOMAIN_MODIFIER"
+            )
+            sponsor_bonus = 0.16 if is_direct_domain_subtype else 0.0
             return _EvalState(
                 start_token=node.start_token,
                 end_token=node.end_token,
@@ -1281,7 +1763,9 @@ class TurkishCompositionalSemanticsEngine:
                 operator="SUBTYPE_OR_SPONSOR",
                 role_overrides=(*left.role_overrides, *right.role_overrides),
                 trace=(*left.trace, *right.trace),
-                semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.12, 4),
+                semantic_bonus=round(
+                    left.semantic_bonus + right.semantic_bonus + sponsor_bonus, 4
+                ),
             )
 
         # Default fallback propagation

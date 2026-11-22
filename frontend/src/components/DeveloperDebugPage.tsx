@@ -6,6 +6,7 @@ import {
   runMorphologyDebug,
 } from '../api/debug'
 import { CYKDebugStage } from './CYKDebugStage'
+import { SemanticsDebugStage } from './SemanticsDebugStage'
 import './DeveloperDebugPage.css'
 
 type DebugStageId = 'morphology' | 'cyk' | 'semantics' | 'evidence' | 'discovery'
@@ -48,23 +49,18 @@ const DEBUG_STAGES: StageMeta[] = [
     num: 'ADIM 03',
     title: 'Bileşimsel Anlambilim Ağacı',
     layerTag: 'Katman 3B · 5 Operatör',
-    status: 'next',
-    statusLabel: 'SIRADAKİ',
+    status: 'live',
+    statusLabel: 'AKTİF',
     summary:
-      'Aşağıdan yukarı (bottom-up) anlam bileşimi, bağlamsal WSD kayması, SubjectEntityFrame ve SpatialAdjunct.',
-    plannedItems: [
-      'Her sözdizimi düğümünde tetiklenen operatör (ATTACH_SPATIAL, SPECIALIZE_POLYMORPHIC, GOVERN_CONTAINER, SUBTYPE_OR_SPONSOR, COMPOSE_COORDINATION)',
-      'Çok-biçimli başların (market, salon, merkez) soldaki niteleyiciye göre canlı özelleşme izi',
-      'Çıkarılan SubjectEntityFrame (WHAT) ve SpatialAdjunct (WHERE) yapılarının JSON dökümü',
-    ],
+      'Tüm aday CYK ağaçlarının olasılıksal anlamsal puanlaması, WSD kaymaları, WHAT/WHERE çerçeveleri ve keşif adayları.',
   },
   {
     id: 'evidence',
     num: 'ADIM 04',
     title: 'Kanıt İnişi & Noisy-OR',
     layerTag: 'Hiyerarşik Sınıflandırıcı',
-    status: 'planned',
-    statusLabel: 'PLANLANDI',
+    status: 'next',
+    statusLabel: 'SIRADAKİ',
     summary:
       'İsim + menü + nitelik kanıt vektörleri, Noisy-OR birleşim matematiği ve ağaç inişi durma marjları.',
     plannedItems: [
@@ -309,6 +305,11 @@ export function DeveloperDebugPage() {
       {/* Stage Content Router (Extensible per Pipeline Stage) */}
       {activeStage === 'cyk' ? (
         <CYKDebugStage
+          sharedText={inputText}
+          onSharedTextChange={setInputText}
+        />
+      ) : activeStage === 'semantics' ? (
+        <SemanticsDebugStage
           sharedText={inputText}
           onSharedTextChange={setInputText}
         />

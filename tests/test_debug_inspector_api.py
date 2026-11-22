@@ -447,3 +447,71 @@ def test_debug_cyk_strict_layer_separation_and_joint_morphosyntactic_disambiguat
     assert "NP_DAT" in d_ev["atomic_units"][1]["categories"]
     assert d_ev["complete_trees"][0]["root_rule"] == "DIR_RANGE_MOD"
     assert d_ev["complete_trees"][0]["brackets"] == "[[Evden eve] nakliyat]"
+
+
+def test_debug_semantics_nbest_distribution_and_compositional_operators() -> None:
+    # 1. "Dr Behçet Uz Çocuk Hastanesi": preserves ALL candidate interpretations with
+    #    normalized posterior distribution (intact titled person ranks above split "Uz Çocuk Hastanesi",
+    #    while split candidate stays alive with lower posterior & surfaces "uz çocuk hastanesi" for discovery!)
+    resp_dr = client.post(
+        "/api/debug/semantics",
+        json={"text": "Dr Behçet Uz Çocuk Hastanesi", "max_candidate_trees": 14},
+    )
+    assert resp_dr.status_code == 200
+    d_dr = resp_dr.json()
+    assert len(d_dr["candidates"]) >= 2
+    assert math.isclose(
+        sum(c["posterior_prob"] for c in d_dr["candidates"]), 1.0, abs_tol=0.02
+    )
+    winner = d_dr["candidates"][0]
+    assert winner["is_winner"] is True
+    assert winner["entity_cohesion_bonus"] > 0.0
+    assert "çocuk hastanesi" in winner["discovery_candidates"]
+
+    split_cands = [
+        c
+        for c in d_dr["candidates"]
+        if c["brackets"] == "[[Dr Behçet] [Uz [Çocuk Hastanesi]]]"
+    ]
+    assert split_cands
+    assert split_cands[0]["entity_cohesion_bonus"] < 0.0
+    assert split_cands[0]["posterior_prob"] < winner["posterior_prob"]
+    assert "uz çocuk hastanesi" in split_cands[0]["discovery_candidates"]
+
+    # 2. "Yatağan devlet hastanesi karşısında medikal market":
+    #    ATTACH_SPATIAL (WHERE) + SPECIALIZE_POLYMORPHIC (WHAT -> health.pharmacy_medical, suppressing supermarkets)
+    resp_med = client.post(
+        "/api/debug/semantics",
+        json={"text": "Yatağan devlet hastanesi karşısında medikal market"},
+    )
+    assert resp_med.status_code == 200
+    d_med = resp_med.json()
+    w_med = d_med["candidates"][0]
+    assert w_med["spatial_adjuncts"]
+    assert w_med["spatial_adjuncts"][0]["relation_lemma"] == "karşı"
+    assert "health.pharmacy_medical" in w_med["composed_concept_ids"]
+    assert any(
+        s["suppressed_default_concept_id"] == "retail.grocery.supermarkets"
+        for s in w_med["subject_entities"]
+    )
+
+    # 3. "Kemal İn Yeri": both [[Kemal İn] Yeri] and [Kemal [İn Yeri]] evaluated & preserved
+    resp_kem = client.post("/api/debug/semantics", json={"text": "Kemal İn Yeri"})
+    assert resp_kem.status_code == 200
+    d_kem = resp_kem.json()
+    kem_brackets = {c["brackets"] for c in d_kem["candidates"]}
+    assert "[[Kemal İn] Yeri]" in kem_brackets
+    assert "[Kemal [İn Yeri]]" in kem_brackets
+
+    # 4. "Adalet Sarayı Karşısı": flagged as location-only reference (safe abstention)
+    resp_loc = client.post("/api/debug/semantics", json={"text": "Adalet Sarayı Karşısı"})
+    assert resp_loc.status_code == 200
+    d_loc = resp_loc.json()
+    assert d_loc["candidates"][0]["is_location_only_reference"] is True
+
+    # 5. Provenance visibility on Layer-4 typo correction ("Bsnkası Müzesi")
+    resp_typo = client.post("/api/debug/semantics", json={"text": "Bsnkası Müzesi"})
+    assert resp_typo.status_code == 200
+    d_typo = resp_typo.json()
+    assert d_typo["has_typo_corrected_tokens"] is True
+    assert d_typo["token_provenance_and_wsd"][0]["is_typo_corrected"] is True

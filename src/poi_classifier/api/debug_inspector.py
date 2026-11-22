@@ -2908,3 +2908,582 @@ def inspect_cyk_debug(payload: CYKDebugRequest) -> CYKDebugResponse:
         root_priority_trace=root_priority_trace,
         complete_trees=complete_trees,
     )
+
+
+# ---------------------------------------------------------------------------
+# Stage 3 DTOs & Deep Tracer: Compositional Semantics Tree & N-Best Distribution (Layer 3B)
+# ---------------------------------------------------------------------------
+
+COMPOSITION_OPERATOR_LABELS_TR: dict[str, str] = {
+    "ATOMIC_HEAD": "Atomik Kök / Baş",
+    "ATTACH_SPATIAL": "Konum Eklentisi Ayrıştırma (WHERE → WHAT)",
+    "LOCATION_ONLY_REF": "Yalnızca Konum Referansı (Güvenli Çekinme)",
+    "SPECIALIZE_POLYMORPHIC": "Çok-Biçimli Ticari Baş Özelleştirmesi",
+    "GOVERN_CONTAINER": "Saydam / Taşıyıcı Baş Yönetimi",
+    "SUBTYPE_OR_SPONSOR": "Somut Baş Alt-Tür / Kurum Tamlayanı",
+    "COMPOUND_TEMPLATE": "Kayıtlı Bileşik Kavram Şablonu",
+    "SHARED_HEAD_COORDINATION": "Ortak Başlı Eşgüdüm Dağıtımı (ve/ile)",
+    "MULTI_VENUE_COORDINATION": "Çoklu Mekân Eşgüdümü (Çok-Etiketli)",
+    "ATTACH_INSTRUMENTAL": "Araç / Yöntem Eklentisi (ile / -(y)lA)",
+    "ADDRESS_PROTECT": "Adres Başı Koruması",
+    "PROPER_OR_UNRESOLVED": "Özel Ad / Belirsiz Öbek",
+}
+
+
+class SemanticsDebugRequest(BaseModel):
+    """Developer debug request for Stage 3: Layer-3B Compositional Semantics & N-Best Ranking."""
+
+    text: str = Field(
+        default="Dr Behçet Uz Çocuk Hastanesi",
+        max_length=320,
+    )
+    grammar_mode: Literal["auto", "strict", "relaxed"] = "auto"
+    clause_index: int | None = None
+    max_candidate_trees: int = Field(default=12, ge=1, le=24)
+    softmax_temperature: float = Field(default=0.25, ge=0.05, le=2.0)
+
+
+class SemanticsDebugTimingsDTO(BaseModel):
+    morphology_ms: float
+    cyk_ms: float
+    semantics_eval_ms: float
+    total_ms: float
+
+
+class TokenProvenanceAndWSDDTO(BaseModel):
+    token_index: int
+    raw_token: str
+    normalized: str
+    is_typo_corrected: bool
+    typo_original_surface: str | None = None
+    raw_top_chain: str | None = None
+    raw_top_sense_label: str | None = None
+    raw_top_concept_id: str | None = None
+    raw_top_prob: float | None = None
+    cond_top_sense_label: str | None = None
+    cond_top_concept_id: str | None = None
+    cond_top_prob: float | None = None
+    wsd_shifted: bool = False
+    is_honorific_title: bool = False
+    is_titled_person_member: bool = False
+    is_toponym: bool = False
+    final_phrase_role: str
+    final_role_multiplier: float
+    final_role_reason: str
+
+
+class SemanticTreeNodeDebugDTO(BaseModel):
+    category: str
+    rule: str
+    rule_label_tr: str
+    start_token: int
+    end_token: int
+    raw_text: str
+    operator: str
+    operator_label_tr: str
+    head_lemma: str | None = None
+    head_behavior: str
+    semantic_role_label_tr: str
+    concept_ids: list[str] = Field(default_factory=list)
+    suppressed_default_cid: str | None = None
+    is_complete_venue: bool = False
+    is_location_only: bool = False
+    structural_prior: float
+    local_bonus: float
+    cumulative_bonus: float
+    step_explanation: str
+    supporting_chains: list[str] = Field(default_factory=list)
+    left: SemanticTreeNodeDebugDTO | None = None
+    right: SemanticTreeNodeDebugDTO | None = None
+
+
+SemanticTreeNodeDebugDTO.model_rebuild()
+
+
+class SubjectEntityDebugDTO(BaseModel):
+    start_token: int
+    end_token: int
+    raw_text: str
+    head_token_index: int | None = None
+    head_lemma: str | None = None
+    head_behavior: str
+    composed_concept_ids: list[str] = Field(default_factory=list)
+    suppressed_default_concept_id: str | None = None
+    specializing_modifier_index: int | None = None
+    specializing_modifier_lemma: str | None = None
+    coordinated_modifier_indices: list[int] = Field(default_factory=list)
+    composition_operator: str
+    composition_operator_label_tr: str
+    explanation: str = ""
+
+
+class SpatialAdjunctDebugDTO(BaseModel):
+    start_token: int
+    end_token: int
+    raw_text: str
+    landmark_text: str
+    landmark_concept_id: str | None = None
+    relation_lemma: str
+    relation_surface: str
+    relator_token_index: int | None = None
+
+
+class InstrumentalAdjunctDebugDTO(BaseModel):
+    start_token: int
+    end_token: int
+    raw_text: str
+    instrument_text: str
+
+
+class CoordinatedPairDebugDTO(BaseModel):
+    left_token_index: int
+    right_token_index: int
+    left_lemma: str
+    right_lemma: str
+    head_token_index: int
+    head_lemma: str
+    connector_surface: str
+
+
+class TokenRoleOverrideDebugDTO(BaseModel):
+    token_index: int
+    raw_token: str
+    phrase_role: str
+    role_weight_multiplier: float
+    role_explanation: str
+
+
+class SemanticCandidateDebugDTO(BaseModel):
+    rank: int
+    is_winner: bool
+    brackets: str
+    root_category: str
+    root_rule: str
+    root_rule_label_tr: str
+    semantic_pattern_tr: str
+    structural_prior: float
+    semantic_bonus: float
+    entity_cohesion_bonus: float
+    total_score: float
+    posterior_prob: float
+    is_location_only_reference: bool
+    is_colloquial_fallback: bool
+    composed_concept_ids: list[str] = Field(default_factory=list)
+    discovery_candidates: list[str] = Field(default_factory=list)
+    cohesion_notes: list[str] = Field(default_factory=list)
+    composition_trace: list[str] = Field(default_factory=list)
+    subject_entities: list[SubjectEntityDebugDTO] = Field(default_factory=list)
+    spatial_adjuncts: list[SpatialAdjunctDebugDTO] = Field(default_factory=list)
+    instrumental_adjuncts: list[InstrumentalAdjunctDebugDTO] = Field(default_factory=list)
+    coordinated_pairs: list[CoordinatedPairDebugDTO] = Field(default_factory=list)
+    token_role_overrides: list[TokenRoleOverrideDebugDTO] = Field(default_factory=list)
+    semantic_tree: SemanticTreeNodeDebugDTO
+
+
+class SemanticsDebugResponse(BaseModel):
+    raw_text: str
+    grammar_mode_requested: Literal["auto", "strict", "relaxed"]
+    active_grammar_used: Literal["strict", "relaxed"]
+    used_relaxed_fallback: bool
+    softmax_temperature: float
+    clause_options: list[CYKClauseOptionDTO] = Field(default_factory=list)
+    selected_clause_index: int = 0
+    selected_clause_text: str = ""
+    peeled_tail_tokens: list[str] = Field(default_factory=list)
+    has_typo_corrected_tokens: bool = False
+    wsd_shifted_count: int = 0
+    total_cyk_trees_evaluated: int = 0
+    operator_counts_winner: dict[str, int] = Field(default_factory=dict)
+    timings_ms: SemanticsDebugTimingsDTO
+    token_provenance_and_wsd: list[TokenProvenanceAndWSDDTO] = Field(default_factory=list)
+    candidates: list[SemanticCandidateDebugDTO] = Field(default_factory=list)
+
+
+def _serialize_semantic_tree(node: object) -> SemanticTreeNodeDebugDTO:
+    from poi_classifier.domain.turkish_compositional_semantics import SemanticTreeNodeTrace
+
+    assert isinstance(node, SemanticTreeNodeTrace)
+    return SemanticTreeNodeDebugDTO(
+        category=node.category,
+        rule=node.rule,
+        rule_label_tr=GRAMMAR_RULE_LABELS_TR.get(node.rule, node.rule),  # type: ignore[arg-type]
+        start_token=node.start_token,
+        end_token=node.end_token,
+        raw_text=node.raw_text,
+        operator=node.operator,
+        operator_label_tr=COMPOSITION_OPERATOR_LABELS_TR.get(
+            node.operator, node.operator
+        ),
+        head_lemma=node.head_lemma,
+        head_behavior=node.head_behavior,
+        semantic_role_label_tr=node.semantic_role_label_tr,
+        concept_ids=list(node.concept_ids),
+        suppressed_default_cid=node.suppressed_default_cid,
+        is_complete_venue=node.is_complete_venue,
+        is_location_only=node.is_location_only,
+        structural_prior=node.structural_prior,
+        local_bonus=node.local_bonus,
+        cumulative_bonus=node.cumulative_bonus,
+        step_explanation=node.step_explanation,
+        supporting_chains=list(node.supporting_chains),
+        left=_serialize_semantic_tree(node.left) if node.left is not None else None,
+        right=_serialize_semantic_tree(node.right) if node.right is not None else None,
+    )
+
+
+def _count_tree_operators(node: SemanticTreeNodeDebugDTO, counter: Counter[str]) -> None:
+    counter[node.operator] += 1
+    if node.left is not None:
+        _count_tree_operators(node.left, counter)
+    if node.right is not None:
+        _count_tree_operators(node.right, counter)
+
+
+def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugResponse:
+    """Run deep Stage-3 developer trace: Layer-3B compositional semantics over ALL candidate CYK trees."""
+
+    from poi_classifier.domain.turkish_morphosyntax import _is_toponym_token
+
+    t_start = perf_counter()
+    inducer = _get_inducer()
+    resolver = inducer.morphosyntax
+    assert resolver is not None
+
+    text = payload.text.strip()
+    if not text:
+        return SemanticsDebugResponse(
+            raw_text="",
+            grammar_mode_requested=payload.grammar_mode,
+            active_grammar_used="strict" if payload.grammar_mode != "relaxed" else "relaxed",
+            used_relaxed_fallback=False,
+            softmax_temperature=payload.softmax_temperature,
+            timings_ms=SemanticsDebugTimingsDTO(
+                morphology_ms=0.0,
+                cyk_ms=0.0,
+                semantics_eval_ms=0.0,
+                total_ms=round((perf_counter() - t_start) * 1000.0, 3),
+            ),
+        )
+
+    t_morph = perf_counter()
+    analysis = resolver.analyze_phrase(text)
+    raw_tokens = [t.raw_token for t in analysis.tokens]
+    norm_tokens = [t.normalized_token for t in analysis.tokens]
+    raw_hyps_per_token = [
+        resolver.wrapper.process_word_with_fallback(tok) for tok in raw_tokens
+    ]
+    selected_per_token = [t.selected_hypothesis for t in analysis.tokens]
+    morph_ms = (perf_counter() - t_morph) * 1000.0
+
+    if not raw_tokens:
+        return SemanticsDebugResponse(
+            raw_text=text,
+            grammar_mode_requested=payload.grammar_mode,
+            active_grammar_used="strict" if payload.grammar_mode != "relaxed" else "relaxed",
+            used_relaxed_fallback=False,
+            softmax_temperature=payload.softmax_temperature,
+            timings_ms=SemanticsDebugTimingsDTO(
+                morphology_ms=round(morph_ms, 3),
+                cyk_ms=0.0,
+                semantics_eval_ms=0.0,
+                total_ms=round((perf_counter() - t_start) * 1000.0, 3),
+            ),
+        )
+
+    clauses = analysis.clause_boundaries or ((0, len(raw_tokens)),)
+    sel_clause_idx = (
+        payload.clause_index
+        if (payload.clause_index is not None and 0 <= payload.clause_index < len(clauses))
+        else len(clauses) - 1
+    )
+    clause_options = [
+        CYKClauseOptionDTO(
+            clause_index=idx,
+            start_token=cs,
+            end_token=ce,
+            raw_clause_text=" ".join(raw_tokens[cs:ce]),
+            token_count=ce - cs,
+            is_selected=(idx == sel_clause_idx),
+        )
+        for idx, (cs, ce) in enumerate(clauses)
+    ]
+
+    c_start, c_end = clauses[sel_clause_idx]
+    eff_idx = c_end - 1
+    while (
+        eff_idx >= c_start
+        and analysis.tokens[eff_idx].phrase_role == "PEELED_LEGAL_SHELL"
+    ):
+        eff_idx -= 1
+    if eff_idx < c_start:
+        eff_idx = c_end - 1
+
+    peeled_tail = [
+        analysis.tokens[k].raw_token
+        for k in range(eff_idx + 1, c_end)
+        if analysis.tokens[k].phrase_role == "PEELED_LEGAL_SHELL"
+    ]
+
+    # Identify honorific titles, titled-person spans, and toponyms (strictly Layer-3B knowledge!)
+    title_indices, person_indices = resolver._identify_honorific_and_person_indices(
+        c_start=c_start,
+        eff_idx=eff_idx,
+        c_end=c_end,
+        norm_tokens=norm_tokens,
+        selected_per_token=selected_per_token,
+        include_head_as_person=False,
+    )
+    toponym_indices = {
+        idx
+        for idx in range(len(raw_tokens))
+        if _is_toponym_token(norm_tokens[idx], selected_per_token[idx])
+    }
+
+    # Run pure Layer-3A CYK to enumerate ALL candidate syntax trees
+    t_cyk = perf_counter()
+    units = _NP_CHART_PARSER.build_atomic_units(
+        raw_text=text,
+        raw_tokens=raw_tokens,
+        raw_hyps_per_token=raw_hyps_per_token,
+        c_start=c_start,
+        eff_idx=eff_idx,
+    )
+    strict_trees = _NP_CHART_PARSER._run_cyk(
+        units,
+        binary_rules=_STRICT_BINARY_RULES_MULTI,
+        max_trees_per_cell=20,
+        is_fallback=False,
+    )
+    used_relaxed = False
+    if payload.grammar_mode == "strict":
+        active_grammar: Literal["strict", "relaxed"] = "strict"
+        chosen_trees = strict_trees[: payload.max_candidate_trees]
+    elif payload.grammar_mode == "relaxed":
+        active_grammar = "relaxed"
+        relaxed_trees = _NP_CHART_PARSER._run_cyk(
+            units,
+            binary_rules=_RELAXED_BINARY_RULES_MULTI,
+            max_trees_per_cell=20,
+            is_fallback=True,
+        )
+        chosen_trees = relaxed_trees[: payload.max_candidate_trees]
+        used_relaxed = True
+    else:
+        if strict_trees:
+            active_grammar = "strict"
+            chosen_trees = strict_trees[: payload.max_candidate_trees]
+        else:
+            active_grammar = "relaxed"
+            relaxed_trees = _NP_CHART_PARSER._run_cyk(
+                units,
+                binary_rules=_RELAXED_BINARY_RULES_MULTI,
+                max_trees_per_cell=20,
+                is_fallback=True,
+            )
+            chosen_trees = relaxed_trees[: payload.max_candidate_trees]
+            used_relaxed = bool(relaxed_trees)
+    cyk_ms = (perf_counter() - t_cyk) * 1000.0
+
+    # Run Layer-3B compositional semantics over ALL candidate trees (no premature deletion!)
+    t_sem = perf_counter()
+    evaluated = resolver.semantics_engine.evaluate_all_trees(
+        chosen_trees,
+        clause_start=c_start,
+        clause_end=c_end,
+        raw_tokens=raw_tokens,
+        norm_tokens=norm_tokens,
+        selected_per_token=selected_per_token,
+        title_indices=title_indices,
+        titled_person_indices=person_indices,
+        toponym_indices=toponym_indices,
+        softmax_temperature=payload.softmax_temperature,
+    )
+    sem_ms = (perf_counter() - t_sem) * 1000.0
+
+    # Token-level Provenance & WSD shift audit (Layer 2 raw vs Layer 3 contextual)
+    token_wsd_dtos: list[TokenProvenanceAndWSDDTO] = []
+    has_any_typo = False
+    wsd_shifted_count = 0
+    for idx in range(c_start, c_end):
+        tok_an = analysis.tokens[idx]
+        raw_top = raw_hyps_per_token[idx][0] if raw_hyps_per_token[idx] else None
+        cond_top = tok_an.selected_hypothesis
+        is_typo = bool(
+            (raw_top is not None and raw_top.segmentation.is_typo_corrected)
+            or (cond_top is not None and cond_top.segmentation.is_typo_corrected)
+        )
+        if is_typo:
+            has_any_typo = True
+        raw_cid = raw_top.sense.concept_id if (raw_top and raw_top.sense) else None
+        cond_cid = cond_top.sense.concept_id if (cond_top and cond_top.sense) else None
+        raw_lbl = raw_top.sense.label if (raw_top and raw_top.sense) else None
+        cond_lbl = cond_top.sense.label if (cond_top and cond_top.sense) else None
+        raw_p = raw_top.combined_word_prob if raw_top else None
+        cond_p = cond_top.combined_word_prob if cond_top else None
+        shifted = (
+            raw_cid != cond_cid
+            or raw_lbl != cond_lbl
+            or (raw_p is not None and cond_p is not None and abs(raw_p - cond_p) >= 0.05)
+        )
+        if shifted:
+            wsd_shifted_count += 1
+        token_wsd_dtos.append(
+            TokenProvenanceAndWSDDTO(
+                token_index=idx,
+                raw_token=tok_an.raw_token,
+                normalized=tok_an.normalized_token,
+                is_typo_corrected=is_typo,
+                typo_original_surface=(
+                    raw_top.segmentation.original_surface
+                    if (raw_top and raw_top.segmentation.is_typo_corrected)
+                    else None
+                ),
+                raw_top_chain=raw_top.format_chain(include_functions=True) if raw_top else None,
+                raw_top_sense_label=raw_lbl,
+                raw_top_concept_id=raw_cid,
+                raw_top_prob=raw_p,
+                cond_top_sense_label=cond_lbl,
+                cond_top_concept_id=cond_cid,
+                cond_top_prob=cond_p,
+                wsd_shifted=shifted,
+                is_honorific_title=(idx in title_indices),
+                is_titled_person_member=(idx in person_indices),
+                is_toponym=(idx in toponym_indices),
+                final_phrase_role=tok_an.phrase_role,
+                final_role_multiplier=tok_an.role_weight_multiplier,
+                final_role_reason=tok_an.role_explanation,
+            )
+        )
+
+    candidate_dtos: list[SemanticCandidateDebugDTO] = []
+    for cand in evaluated:
+        interp = cand.interpretation
+        sem_tree_dto = _serialize_semantic_tree(cand.semantic_tree)
+        all_cids: list[str] = []
+        for s in interp.subject_entities:
+            for cid in s.composed_concept_ids:
+                if cid not in all_cids:
+                    all_cids.append(cid)
+        candidate_dtos.append(
+            SemanticCandidateDebugDTO(
+                rank=cand.rank,
+                is_winner=(cand.rank == 1),
+                brackets=interp.winning_tree_brackets,
+                root_category=interp.winning_root_category,
+                root_rule=interp.winning_root_rule,
+                root_rule_label_tr=GRAMMAR_RULE_LABELS_TR.get(
+                    interp.winning_root_rule, interp.winning_root_rule  # type: ignore[arg-type]
+                ),
+                semantic_pattern_tr=cand.semantic_pattern_tr,
+                structural_prior=cand.structural_prior,
+                semantic_bonus=cand.semantic_bonus,
+                entity_cohesion_bonus=cand.entity_cohesion_bonus,
+                total_score=cand.total_score,
+                posterior_prob=cand.posterior_prob,
+                is_location_only_reference=interp.is_location_only_reference,
+                is_colloquial_fallback=cand.is_colloquial_fallback,
+                composed_concept_ids=all_cids,
+                discovery_candidates=list(cand.discovery_candidates),
+                cohesion_notes=list(cand.cohesion_notes),
+                composition_trace=list(interp.composition_trace),
+                subject_entities=[
+                    SubjectEntityDebugDTO(
+                        start_token=s.start_token,
+                        end_token=s.end_token,
+                        raw_text=s.raw_text,
+                        head_token_index=s.head_token_index,
+                        head_lemma=s.head_lemma,
+                        head_behavior=s.head_behavior,
+                        composed_concept_ids=list(s.composed_concept_ids),
+                        suppressed_default_concept_id=s.suppressed_default_concept_id,
+                        specializing_modifier_index=s.specializing_modifier_index,
+                        specializing_modifier_lemma=s.specializing_modifier_lemma,
+                        coordinated_modifier_indices=list(s.coordinated_modifier_indices),
+                        composition_operator=s.composition_operator,
+                        composition_operator_label_tr=COMPOSITION_OPERATOR_LABELS_TR.get(
+                            s.composition_operator, s.composition_operator
+                        ),
+                        explanation=s.explanation,
+                    )
+                    for s in interp.subject_entities
+                ],
+                spatial_adjuncts=[
+                    SpatialAdjunctDebugDTO(
+                        start_token=a.start_token,
+                        end_token=a.end_token,
+                        raw_text=a.raw_text,
+                        landmark_text=a.landmark_text,
+                        landmark_concept_id=a.landmark_concept_id,
+                        relation_lemma=a.relation_lemma,
+                        relation_surface=a.relation_surface,
+                        relator_token_index=a.relator_token_index,
+                    )
+                    for a in interp.spatial_adjuncts
+                ],
+                instrumental_adjuncts=[
+                    InstrumentalAdjunctDebugDTO(
+                        start_token=inst.start_token,
+                        end_token=inst.end_token,
+                        raw_text=inst.raw_text,
+                        instrument_text=inst.instrument_text,
+                    )
+                    for inst in interp.instrumental_adjuncts
+                ],
+                coordinated_pairs=[
+                    CoordinatedPairDebugDTO(
+                        left_token_index=p.left_token_index,
+                        right_token_index=p.right_token_index,
+                        left_lemma=p.left_lemma,
+                        right_lemma=p.right_lemma,
+                        head_token_index=p.head_token_index,
+                        head_lemma=p.head_lemma,
+                        connector_surface=p.connector_surface,
+                    )
+                    for p in interp.coordinated_modifier_pairs
+                ],
+                token_role_overrides=[
+                    TokenRoleOverrideDebugDTO(
+                        token_index=ov.token_index,
+                        raw_token=(
+                            raw_tokens[ov.token_index]
+                            if 0 <= ov.token_index < len(raw_tokens)
+                            else ""
+                        ),
+                        phrase_role=ov.phrase_role,
+                        role_weight_multiplier=ov.role_weight_multiplier,
+                        role_explanation=ov.role_explanation,
+                    )
+                    for ov in interp.token_role_overrides
+                ],
+                semantic_tree=sem_tree_dto,
+            )
+        )
+
+    op_counter: Counter[str] = Counter()
+    if candidate_dtos:
+        _count_tree_operators(candidate_dtos[0].semantic_tree, op_counter)
+
+    total_ms = (perf_counter() - t_start) * 1000.0
+    return SemanticsDebugResponse(
+        raw_text=text,
+        grammar_mode_requested=payload.grammar_mode,
+        active_grammar_used=active_grammar,
+        used_relaxed_fallback=used_relaxed,
+        softmax_temperature=payload.softmax_temperature,
+        clause_options=clause_options,
+        selected_clause_index=sel_clause_idx,
+        selected_clause_text=" ".join(raw_tokens[c_start : eff_idx + 1]),
+        peeled_tail_tokens=peeled_tail,
+        has_typo_corrected_tokens=has_any_typo,
+        wsd_shifted_count=wsd_shifted_count,
+        total_cyk_trees_evaluated=len(candidate_dtos),
+        operator_counts_winner=dict(op_counter.most_common()),
+        timings_ms=SemanticsDebugTimingsDTO(
+            morphology_ms=round(morph_ms, 3),
+            cyk_ms=round(cyk_ms, 3),
+            semantics_eval_ms=round(sem_ms, 3),
+            total_ms=round(total_ms, 3),
+        ),
+        token_provenance_and_wsd=token_wsd_dtos,
+        candidates=candidate_dtos,
+    )

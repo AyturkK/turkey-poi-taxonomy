@@ -36,8 +36,11 @@ from poi_classifier.api.debug_inspector import (
     CYKDebugResponse,
     MorphologyDebugRequest,
     MorphologyDebugResponse,
+    SemanticsDebugRequest,
+    SemanticsDebugResponse,
     inspect_cyk_debug,
     inspect_morphology_debug,
+    inspect_semantics_debug,
 )
 from poi_classifier.api.experiment_lab import (
     LabCatalogResponse,
@@ -318,3 +321,14 @@ def run_debug_cyk(payload: CYKDebugRequest) -> CYKDebugResponse:
     """Developer-grade Stage 2 Layer-3A CFG/CYK chart, atomic units & derivations trace."""
 
     return inspect_cyk_debug(payload)
+
+
+@app.post(
+    "/api/debug/semantics",
+    response_model=SemanticsDebugResponse,
+    tags=["developer-debug"],
+)
+def run_debug_semantics(payload: SemanticsDebugRequest) -> SemanticsDebugResponse:
+    """Developer-grade Stage 3 Layer-3B compositional semantics tree, N-best distribution & WSD trace."""
+
+    return inspect_semantics_debug(payload)

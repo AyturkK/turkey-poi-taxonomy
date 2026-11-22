@@ -1185,3 +1185,85 @@
   padding-top: 8px;
   border-top: 1.5px dashed #b7cfc0;
 }
+
+/* Stage 3: Compositional Semantics Frames & Tree Nodes */
+.dbg-sem-frames-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dbg-sem-frame-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f5faf7;
+  border: 1px solid #d2e2d7;
+}
+
+.dbg-sem-frame-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #1c5542;
+  letter-spacing: 0.4px;
+}
+
+.dbg-sem-frame-item {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #d9e6dd;
+}
+
+.dbg-sem-node-btn {
+  cursor: pointer;
+  transition: transform 0.12s, box-shadow 0.14s, border-color 0.14s;
+}
+
+.dbg-sem-node-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 8px rgba(19, 53, 47, 0.12);
+}
+
+.dbg-sem-node-btn--selected {
+  border-color: #124839 !important;
+  box-shadow: 0 0 0 2.5px rgba(27, 94, 74, 0.25) !important;
+}
+
+.dbg-sem-node-btn--spec {
+  border-color: #1e7a56;
+  background: #edf9f2;
+}
+
+.dbg-sem-role-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #365c4d;
+  margin-top: 2px;
+}
+
+.dbg-sem-suppressed {
+  margin-top: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #fdeae7;
+  color: #932e1e;
+  font-size: 9.5px;
+  text-decoration: line-through;
+}
+
+.dbg-sem-node-inspector {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: #ffffff;
+  border: 1px solid #cbe0d2;
+}
+
+@media (max-width: 780px) {
+  .dbg-sem-frames-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -519,3 +519,188 @@ export async function runCYKDebug(
   }
   return (await response.json()) as CYKDebugResponse
 }
+
+// ---------------------------------------------------------------------------
+// Stage 3: Compositional Semantics Tree & N-Best Distribution (Layer 3B)
+// ---------------------------------------------------------------------------
+
+export interface SemanticsDebugRequest {
+  text: string
+  grammar_mode?: CYKGrammarMode
+  clause_index?: number | null
+  max_candidate_trees?: number
+  softmax_temperature?: number
+}
+
+export interface SemanticsDebugTimings {
+  morphology_ms: number
+  cyk_ms: number
+  semantics_eval_ms: number
+  total_ms: number
+}
+
+export interface TokenProvenanceAndWSD {
+  token_index: number
+  raw_token: string
+  normalized: string
+  is_typo_corrected: boolean
+  typo_original_surface: string | null
+  raw_top_chain: string | null
+  raw_top_sense_label: string | null
+  raw_top_concept_id: string | null
+  raw_top_prob: number | null
+  cond_top_sense_label: string | null
+  cond_top_concept_id: string | null
+  cond_top_prob: number | null
+  wsd_shifted: boolean
+  is_honorific_title: boolean
+  is_titled_person_member: boolean
+  is_toponym: boolean
+  final_phrase_role: string
+  final_role_multiplier: number
+  final_role_reason: string
+}
+
+export interface SemanticTreeNodeDebug {
+  category: string
+  rule: string
+  rule_label_tr: string
+  start_token: number
+  end_token: number
+  raw_text: string
+  operator: string
+  operator_label_tr: string
+  head_lemma: string | null
+  head_behavior: string
+  semantic_role_label_tr: string
+  concept_ids: string[]
+  suppressed_default_cid: string | null
+  is_complete_venue: boolean
+  is_location_only: boolean
+  structural_prior: number
+  local_bonus: number
+  cumulative_bonus: number
+  step_explanation: string
+  supporting_chains: string[]
+  left: SemanticTreeNodeDebug | null
+  right: SemanticTreeNodeDebug | null
+}
+
+export interface SubjectEntityDebug {
+  start_token: number
+  end_token: number
+  raw_text: string
+  head_token_index: number | null
+  head_lemma: string | null
+  head_behavior: string
+  composed_concept_ids: string[]
+  suppressed_default_concept_id: string | null
+  specializing_modifier_index: number | null
+  specializing_modifier_lemma: string | null
+  coordinated_modifier_indices: number[]
+  composition_operator: string
+  composition_operator_label_tr: string
+  explanation: string
+}
+
+export interface SpatialAdjunctDebug {
+  start_token: number
+  end_token: number
+  raw_text: string
+  landmark_text: string
+  landmark_concept_id: string | null
+  relation_lemma: string
+  relation_surface: string
+  relator_token_index: number | null
+}
+
+export interface InstrumentalAdjunctDebug {
+  start_token: number
+  end_token: number
+  raw_text: string
+  instrument_text: string
+}
+
+export interface CoordinatedPairDebug {
+  left_token_index: number
+  right_token_index: number
+  left_lemma: string
+  right_lemma: string
+  head_token_index: number
+  head_lemma: string
+  connector_surface: string
+}
+
+export interface TokenRoleOverrideDebug {
+  token_index: number
+  raw_token: string
+  phrase_role: string
+  role_weight_multiplier: number
+  role_explanation: string
+}
+
+export interface SemanticCandidateDebug {
+  rank: number
+  is_winner: boolean
+  brackets: string
+  root_category: string
+  root_rule: string
+  root_rule_label_tr: string
+  semantic_pattern_tr: string
+  structural_prior: number
+  semantic_bonus: number
+  entity_cohesion_bonus: number
+  total_score: number
+  posterior_prob: number
+  is_location_only_reference: boolean
+  is_colloquial_fallback: boolean
+  composed_concept_ids: string[]
+  discovery_candidates: string[]
+  cohesion_notes: string[]
+  composition_trace: string[]
+  subject_entities: SubjectEntityDebug[]
+  spatial_adjuncts: SpatialAdjunctDebug[]
+  instrumental_adjuncts: InstrumentalAdjunctDebug[]
+  coordinated_pairs: CoordinatedPairDebug[]
+  token_role_overrides: TokenRoleOverrideDebug[]
+  semantic_tree: SemanticTreeNodeDebug
+}
+
+export interface SemanticsDebugResponse {
+  raw_text: string
+  grammar_mode_requested: CYKGrammarMode
+  active_grammar_used: 'strict' | 'relaxed'
+  used_relaxed_fallback: boolean
+  softmax_temperature: number
+  clause_options: CYKClauseOption[]
+  selected_clause_index: number
+  selected_clause_text: string
+  peeled_tail_tokens: string[]
+  has_typo_corrected_tokens: boolean
+  wsd_shifted_count: number
+  total_cyk_trees_evaluated: number
+  operator_counts_winner: Record<string, number>
+  timings_ms: SemanticsDebugTimings
+  token_provenance_and_wsd: TokenProvenanceAndWSD[]
+  candidates: SemanticCandidateDebug[]
+}
+
+export async function runSemanticsDebug(
+  payload: SemanticsDebugRequest,
+  signal?: AbortSignal,
+): Promise<SemanticsDebugResponse> {
+  const response = await fetch('/api/debug/semantics', {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal,
+  })
+  if (!response.ok) {
+    throw new Error(`Semantics Debug API hatası (HTTP ${response.status})`)
+  }
+  return (await response.json()) as SemanticsDebugResponse
+}
