@@ -49,6 +49,7 @@ from poi_classifier.domain.turkish_morphosyntax import (
     _DERIVATIONAL_FUNCTIONS,
     _HONORIFIC_TITLE_LEMMAS,
     _INFLECTIONAL_FUNCTIONS,
+    _POSSESSIVE_FUNCTIONS,
     _PRONOMINAL_N_CANONICALS,
     _PRONOMINAL_N_PRECEDING_SURFACES,
     _TRANSITION_PROBS,
@@ -74,6 +75,7 @@ PHONOLOGY_RULE_LABELS_TR: dict[str, str] = {
     "bound_prevocalic_mismatch": "Bağlı Gövde Ünlüyle Başlayan Ek İster",
     "bound_pre_loc_abl_mismatch": "Yön Gövdesi Yalnızca -DA/-DAn Alır",
     "buffer_consonant_requires_vowel": "Kaynaştırma Ünsüzü İçin Ünlü Bitiş Gerekli",
+    "requires_vowel_final_stem": "Ünlü-Sonrası Allomorf İçin Ünlü Bitiş Gerekli",
     "vowel_hiatus": "İki Ünlü Yan Yana Gelemez (Hiatus)",
     "consonant_assimilation_voiceless": "Fıstıkçı Şahap Benzeşmesi (Sertleşme)",
     "consonant_assimilation_voiced": "Ünsüz Benzeşmesi (Yumuşak Gövde)",
@@ -108,6 +110,8 @@ def _describe_transition_rule(prev: SuffixFunction, nxt: SuffixFunction) -> tupl
         return prob, "explicit_table", f"Açık geçiş tablosu ({prev} → {nxt})"
     if prev == nxt and prev in _INFLECTIONAL_FUNCTIONS:
         return prob, "same_inflectional_repeat", "Aynı çekim eki tekrar edemez"
+    if prev in _POSSESSIVE_FUNCTIONS and nxt in _POSSESSIVE_FUNCTIONS:
+        return prob, "possessive_stack_forbidden", "İki iyelik eki arka arkaya gelemez"
     if prev in _INFLECTIONAL_FUNCTIONS and nxt in _DERIVATIONAL_FUNCTIONS:
         return (
             prob,
@@ -116,7 +120,7 @@ def _describe_transition_rule(prev: SuffixFunction, nxt: SuffixFunction) -> tupl
         )
     if prev in _CASE_FUNCTIONS and nxt != "RELATIONAL_KI":
         return prob, "case_outermost", "Durum eki en dıştadır (yalnızca -ki izleyebilir)"
-    if prev == "POSSESSIVE_3SG" and nxt == "PLURAL":
+    if prev in _POSSESSIVE_FUNCTIONS and nxt == "PLURAL":
         return prob, "possessive_before_plural", "İyelik eki sonrası çoğul eki gelemez"
     return prob, "default_allowed", "Standart geçerli morfotaktik geçiş"
 
@@ -215,6 +219,7 @@ class SurfaceSuffixDebugDTO(BaseModel):
     canonical: str
     harmony_type: str
     buffer_consonant: str | None = None
+    requires_vowel_final_stem: bool = False
     subject_to_consonant_assimilation: bool
     requires_preceding_possessive_surface: bool
     is_bound_suffix: bool
@@ -764,6 +769,7 @@ def _trace_layer1_dfs(
                         canonical=s.canonical,
                         harmony_type=s.harmony_type,
                         buffer_consonant=s.buffer_consonant,
+                        requires_vowel_final_stem=s.requires_vowel_final_stem,
                         subject_to_consonant_assimilation=s.subject_to_consonant_assimilation,
                         requires_preceding_possessive_surface=s.requires_preceding_possessive_surface,
                         is_bound_suffix=s.is_bound_suffix,

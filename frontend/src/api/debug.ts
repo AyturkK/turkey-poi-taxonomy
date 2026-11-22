@@ -81,6 +81,7 @@ export interface SurfaceSuffixDebug {
   canonical: string
   harmony_type: string
   buffer_consonant: string | null
+  requires_vowel_final_stem: boolean
   subject_to_consonant_assimilation: boolean
   requires_preceding_possessive_surface: boolean
   is_bound_suffix: boolean

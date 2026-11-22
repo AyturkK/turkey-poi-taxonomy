@@ -189,3 +189,57 @@ def test_debug_morphology_layer4_typo_and_clause_split() -> None:
     assert restorant["layer4"]["loanword_hit"] == "restoran"
     assert any(c["match_kind"] == "loanword_map" for c in restorant["layer4"]["candidates"])
     assert restorant["top_lemma"] == "restoran"
+
+
+def test_debug_morphology_full_turkish_possessive_paradigm() -> None:
+    # 1. "kırmızının" must include both kırmızı + -nın (GENITIVE) and kırmızı + -n + -ın (POSSESSIVE_2SG + GENITIVE)
+    resp = client.post(
+        "/api/debug/morphology",
+        json={"text": "kırmızının", "include_rejected_dfs": True},
+    )
+    assert resp.status_code == 200
+    tok = resp.json()["tokens"][0]
+    l1_chains = {s["chain"] for s in tok["layer1"]["accepted_segmentations"]}
+    assert "kırmızı + -nın" in l1_chains
+    assert "kırmızı + -n + -ın" in l1_chains
+    assert "kırmız + -ın + -ın" in l1_chains
+
+    l2_annotated = {
+        h["annotated_chain"]: h for h in tok["layer2"]["hypotheses"]
+    }
+    assert "kırmızı[NOUN] + -nın[GENITIVE]" in l2_annotated
+    assert "kırmızı[NOUN] + -n[POSSESSIVE_2SG] + -ın[GENITIVE]" in l2_annotated
+    assert (
+        l2_annotated["kırmızı[NOUN] + -n[POSSESSIVE_2SG] + -ın[GENITIVE]"][
+            "morphotactic_prob"
+        ]
+        >= 0.90
+    )
+    # Consonant-final root "kır" trying "-mız" must be rejected by requires_vowel_final_stem
+    assert "requires_vowel_final_stem" in tok["layer1"]["rejection_counts_by_rule"]
+
+    # 2. 1SG, 1PL, 2PL possessives + lenition + accusative disambiguation
+    resp2 = client.post(
+        "/api/debug/morphology",
+        json={"text": "kırmızımın kırmızımızın kliniğimizde arabamı"},
+    )
+    assert resp2.status_code == 200
+    toks = resp2.json()["tokens"]
+    assert any(
+        h["annotated_chain"] == "kırmızı[NOUN] + -m[POSSESSIVE_1SG] + -ın[GENITIVE]"
+        and h["morphotactic_prob"] >= 0.90
+        for h in toks[0]["layer2"]["hypotheses"]
+    )
+    assert any(
+        h["annotated_chain"] == "kırmızı[NOUN] + -mız[POSSESSIVE_1PL] + -ın[GENITIVE]"
+        and h["morphotactic_prob"] >= 0.90
+        for h in toks[1]["layer2"]["hypotheses"]
+    )
+    assert (
+        toks[2]["layer2"]["hypotheses"][0]["annotated_chain"]
+        == "klinik[NOUN] + -imiz[POSSESSIVE_1PL] + -de[LOCATIVE]"
+    )
+    assert (
+        toks[3]["layer2"]["hypotheses"][0]["annotated_chain"]
+        == "araba[NOUN] + -m[POSSESSIVE_1SG] + -ı[ACCUSATIVE]"
+    )

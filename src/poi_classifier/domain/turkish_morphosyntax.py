@@ -86,8 +86,11 @@ SuffixFunction = Literal[
     "WITH_ATTR",
     "WITHOUT_ATTR",
     "PLURAL",
+    "POSSESSIVE_1SG",
     "POSSESSIVE_2SG",
     "POSSESSIVE_3SG",
+    "POSSESSIVE_1PL",
+    "POSSESSIVE_2PL",
     "ACCUSATIVE",
     "LOCATIVE",
     "ABLATIVE",
@@ -179,6 +182,7 @@ class SurfaceSuffix:
     requires_vowel_harmony: bool = True
     harmony_type: Literal["2way", "4way", "none"] = "4way"
     buffer_consonant: str | None = None
+    requires_vowel_final_stem: bool = False
     requires_preceding_possessive_surface: bool = False
     is_bound_suffix: bool = False
     subject_to_consonant_assimilation: bool = False
@@ -464,12 +468,25 @@ _DERIVATIONAL_FUNCTIONS: frozenset[SuffixFunction] = frozenset(
     }
 )
 
+_POSSESSIVE_FUNCTIONS: frozenset[SuffixFunction] = frozenset(
+    {
+        "POSSESSIVE_1SG",
+        "POSSESSIVE_2SG",
+        "POSSESSIVE_3SG",
+        "POSSESSIVE_1PL",
+        "POSSESSIVE_2PL",
+    }
+)
+
 _INFLECTIONAL_FUNCTIONS: frozenset[SuffixFunction] = frozenset(
     {
         "NECESSITATIVE",
         "PLURAL",
+        "POSSESSIVE_1SG",
         "POSSESSIVE_2SG",
         "POSSESSIVE_3SG",
+        "POSSESSIVE_1PL",
+        "POSSESSIVE_2PL",
         "ACCUSATIVE",
         "LOCATIVE",
         "ABLATIVE",
@@ -617,6 +634,7 @@ def _build_default_surface_suffix_inventory() -> tuple[SurfaceSuffix, ...]:
         harmony_type: Literal["2way", "4way", "none"] = "4way",
         requires_vowel_harmony: bool = True,
         buffer_consonant: str | None = None,
+        requires_vowel_final_stem: bool = False,
         requires_preceding_possessive_surface: bool = False,
         is_bound_suffix: bool = False,
         subject_to_consonant_assimilation: bool = False,
@@ -635,6 +653,7 @@ def _build_default_surface_suffix_inventory() -> tuple[SurfaceSuffix, ...]:
                     requires_vowel_harmony=requires_vowel_harmony,
                     harmony_type=harmony_type,
                     buffer_consonant=buffer_consonant,
+                    requires_vowel_final_stem=requires_vowel_final_stem,
                     requires_preceding_possessive_surface=requires_preceding_possessive_surface,
                     is_bound_suffix=is_bound_suffix,
                     subject_to_consonant_assimilation=subject_to_consonant_assimilation,
@@ -693,6 +712,36 @@ def _build_default_surface_suffix_inventory() -> tuple[SurfaceSuffix, ...]:
         requires_preceding_possessive_surface=True,
     )
     add_group(("ı", "i", "u", "ü"), "-I", harmony_type="4way")
+    # Turkish possessive paradigm (vowel-final vs. consonant-final allomorphs)
+    add_group(
+        ("m",),
+        "-m",
+        harmony_type="none",
+        requires_vowel_harmony=False,
+        requires_vowel_final_stem=True,
+    )
+    add_group(("ım", "im", "um", "üm"), "-(I)m", harmony_type="4way")
+    add_group(
+        ("n",),
+        "-n",
+        harmony_type="none",
+        requires_vowel_harmony=False,
+        requires_vowel_final_stem=True,
+    )
+    add_group(
+        ("mız", "miz", "muz", "müz"),
+        "-mIz",
+        harmony_type="4way",
+        requires_vowel_final_stem=True,
+    )
+    add_group(("ımız", "imiz", "umuz", "ümüz"), "-(I)mIz", harmony_type="4way")
+    add_group(
+        ("nız", "niz", "nuz", "nüz"),
+        "-nIz",
+        harmony_type="4way",
+        requires_vowel_final_stem=True,
+    )
+    add_group(("ınız", "iniz", "unuz", "ünüz"), "-(I)nIz", harmony_type="4way")
     add_group(
         ("nın", "nin", "nun", "nün"),
         "-nIn",
@@ -823,6 +872,27 @@ SURFACE_CANONICAL_TO_FUNCTIONS: dict[str, tuple[SuffixFunctionSpec, ...]] = {
             "NOUN",
             function_prior=0.25,
         ),
+    ),
+    "-m": (
+        SuffixFunctionSpec("POSSESSIVE_1SG", frozenset({"NOUN", "ADJ"}), "NOUN"),
+    ),
+    "-(I)m": (
+        SuffixFunctionSpec("POSSESSIVE_1SG", frozenset({"NOUN", "ADJ"}), "NOUN"),
+    ),
+    "-n": (
+        SuffixFunctionSpec("POSSESSIVE_2SG", frozenset({"NOUN", "ADJ"}), "NOUN"),
+    ),
+    "-mIz": (
+        SuffixFunctionSpec("POSSESSIVE_1PL", frozenset({"NOUN", "ADJ"}), "NOUN"),
+    ),
+    "-(I)mIz": (
+        SuffixFunctionSpec("POSSESSIVE_1PL", frozenset({"NOUN", "ADJ"}), "NOUN"),
+    ),
+    "-nIz": (
+        SuffixFunctionSpec("POSSESSIVE_2PL", frozenset({"NOUN", "ADJ"}), "NOUN"),
+    ),
+    "-(I)nIz": (
+        SuffixFunctionSpec("POSSESSIVE_2PL", frozenset({"NOUN", "ADJ"}), "NOUN"),
     ),
     "-nIn": (
         SuffixFunctionSpec("GENITIVE", frozenset({"NOUN", "PROPER"}), "NOUN"),
@@ -1212,8 +1282,11 @@ def _is_phonologically_compatible(
     ):
         return False
 
-    # Buffer consonant alignment (s, y, n)
+    # Buffer consonant & vowel-final stem alignment (s, y, n; vowel-dropped -m/-n/-mIz/-nIz)
     if sfx.buffer_consonant is not None:
+        if not ends_with_vowel:
+            return False
+    elif sfx.requires_vowel_final_stem:
         if not ends_with_vowel:
             return False
     else:
@@ -1368,6 +1441,13 @@ def diagnose_suffix_phonology(
                 False,
                 "buffer_consonant_requires_vowel",
                 f"Kaynaştırma ünsüzlü '-{sfx.surface}' (kaynaştırma '{sfx.buffer_consonant}') ünlüyle biten gövde ister; '{stem}' ünsüz ('{stem_last_char}') ile bitiyor.",
+            )
+    elif sfx.requires_vowel_final_stem:
+        if not ends_with_vowel:
+            return _result(
+                False,
+                "requires_vowel_final_stem",
+                f"Ünlü-sonrası allomorf '-{sfx.surface}' ({sfx.canonical}) yalnızca ünlüyle biten gövdeye eklenebilir; '{stem}' ünsüz ('{stem_last_char}') ile bitiyor.",
             )
     else:
         if suffix_starts_with_vowel and ends_with_vowel:
@@ -1618,8 +1698,11 @@ _TRANSITION_PROBS: dict[tuple[SuffixFunction, SuffixFunction], float] = {
     # Forbidden / near-impossible transitions
     ("NEGATION", "NEGATION"): 0.001,
     ("NEGATION", "AGENTIVE"): 0.005,
+    ("NEGATION", "POSSESSIVE_1SG"): 0.005,
     ("NEGATION", "POSSESSIVE_2SG"): 0.005,
     ("NEGATION", "POSSESSIVE_3SG"): 0.005,
+    ("NEGATION", "POSSESSIVE_1PL"): 0.005,
+    ("NEGATION", "POSSESSIVE_2PL"): 0.005,
     ("NEGATION", "ACCUSATIVE"): 0.005,
     ("NEGATION", "PLURAL"): 0.005,
     ("NEGATION", "LOCATIVE"): 0.005,
@@ -1652,24 +1735,33 @@ _TRANSITION_PROBS: dict[tuple[SuffixFunction, SuffixFunction], float] = {
     ("CAUSATIVE", "NECESSITATIVE"): 0.92,
     ("NEGATION", "NECESSITATIVE"): 0.95,
     ("VERBAL_NOUN", "AGENTIVE"): 0.85,
+    ("VERBAL_NOUN", "POSSESSIVE_1SG"): 0.90,
     ("VERBAL_NOUN", "POSSESSIVE_2SG"): 0.90,
     ("VERBAL_NOUN", "POSSESSIVE_3SG"): 0.92,
+    ("VERBAL_NOUN", "POSSESSIVE_1PL"): 0.90,
+    ("VERBAL_NOUN", "POSSESSIVE_2PL"): 0.90,
     ("VERBAL_NOUN", "ACCUSATIVE"): 0.90,
     ("VERBAL_NOUN", "PLURAL"): 0.90,
     ("VERBAL_NOUN", "LOCATIVE"): 0.90,
     ("VERBAL_NOUN", "DATIVE"): 0.90,
     ("VERBAL_NOUN", "GENITIVE"): 0.90,
     ("AGENTIVE", "PLURAL"): 0.98,
+    ("AGENTIVE", "POSSESSIVE_1SG"): 0.95,
     ("AGENTIVE", "POSSESSIVE_2SG"): 0.95,
     ("AGENTIVE", "POSSESSIVE_3SG"): 0.98,
+    ("AGENTIVE", "POSSESSIVE_1PL"): 0.95,
+    ("AGENTIVE", "POSSESSIVE_2PL"): 0.95,
     ("AGENTIVE", "NESS_ABSTRACTION"): 0.96,
     ("AGENTIVE", "ACCUSATIVE"): 0.95,
     ("AGENTIVE", "GENITIVE"): 0.95,
     ("AGENTIVE", "LOCATIVE"): 0.95,
     ("AGENTIVE", "ABLATIVE"): 0.95,
     ("AGENTIVE", "DATIVE"): 0.95,
+    ("NESS_ABSTRACTION", "POSSESSIVE_1SG"): 0.95,
     ("NESS_ABSTRACTION", "POSSESSIVE_2SG"): 0.95,
     ("NESS_ABSTRACTION", "POSSESSIVE_3SG"): 0.98,
+    ("NESS_ABSTRACTION", "POSSESSIVE_1PL"): 0.95,
+    ("NESS_ABSTRACTION", "POSSESSIVE_2PL"): 0.95,
     ("NESS_ABSTRACTION", "ACCUSATIVE"): 0.95,
     ("NESS_ABSTRACTION", "PLURAL"): 0.96,
     ("NESS_ABSTRACTION", "LOCATIVE"): 0.95,
@@ -1677,16 +1769,29 @@ _TRANSITION_PROBS: dict[tuple[SuffixFunction, SuffixFunction], float] = {
     ("NESS_ABSTRACTION", "DATIVE"): 0.95,
     ("NESS_ABSTRACTION", "GENITIVE"): 0.95,
     ("WITH_ATTR", "NESS_ABSTRACTION"): 0.92,
+    ("WITH_ATTR", "POSSESSIVE_1SG"): 0.86,
+    ("WITH_ATTR", "POSSESSIVE_2SG"): 0.86,
     ("WITH_ATTR", "POSSESSIVE_3SG"): 0.88,
+    ("WITH_ATTR", "POSSESSIVE_1PL"): 0.86,
+    ("WITH_ATTR", "POSSESSIVE_2PL"): 0.86,
     ("WITHOUT_ATTR", "NESS_ABSTRACTION"): 0.92,
-    # Inflectional ordering: PLURAL -> POSSESSIVE_{2SG,3SG} -> CASE -> RELATIONAL_KI
+    # Inflectional ordering: PLURAL -> POSSESSIVE_{1SG,2SG,3SG,1PL,2PL} -> CASE -> RELATIONAL_KI
+    ("PLURAL", "POSSESSIVE_1SG"): 0.96,
     ("PLURAL", "POSSESSIVE_2SG"): 0.96,
     ("PLURAL", "POSSESSIVE_3SG"): 0.98,
+    ("PLURAL", "POSSESSIVE_1PL"): 0.96,
+    ("PLURAL", "POSSESSIVE_2PL"): 0.96,
     ("PLURAL", "ACCUSATIVE"): 0.96,
     ("PLURAL", "LOCATIVE"): 0.96,
     ("PLURAL", "ABLATIVE"): 0.96,
     ("PLURAL", "DATIVE"): 0.96,
     ("PLURAL", "GENITIVE"): 0.96,
+    ("POSSESSIVE_1SG", "LOCATIVE"): 0.96,
+    ("POSSESSIVE_1SG", "ABLATIVE"): 0.96,
+    ("POSSESSIVE_1SG", "DATIVE"): 0.96,
+    ("POSSESSIVE_1SG", "GENITIVE"): 0.96,
+    ("POSSESSIVE_1SG", "ACCUSATIVE"): 0.96,
+    ("POSSESSIVE_1SG", "INSTRUMENTAL"): 0.94,
     ("POSSESSIVE_2SG", "LOCATIVE"): 0.96,
     ("POSSESSIVE_2SG", "ABLATIVE"): 0.96,
     ("POSSESSIVE_2SG", "DATIVE"): 0.96,
@@ -1699,6 +1804,18 @@ _TRANSITION_PROBS: dict[tuple[SuffixFunction, SuffixFunction], float] = {
     ("POSSESSIVE_3SG", "ACCUSATIVE"): 0.98,
     ("POSSESSIVE_3SG", "INSTRUMENTAL"): 0.96,
     ("POSSESSIVE_2SG", "INSTRUMENTAL"): 0.94,
+    ("POSSESSIVE_1PL", "LOCATIVE"): 0.96,
+    ("POSSESSIVE_1PL", "ABLATIVE"): 0.96,
+    ("POSSESSIVE_1PL", "DATIVE"): 0.96,
+    ("POSSESSIVE_1PL", "GENITIVE"): 0.96,
+    ("POSSESSIVE_1PL", "ACCUSATIVE"): 0.96,
+    ("POSSESSIVE_1PL", "INSTRUMENTAL"): 0.94,
+    ("POSSESSIVE_2PL", "LOCATIVE"): 0.96,
+    ("POSSESSIVE_2PL", "ABLATIVE"): 0.96,
+    ("POSSESSIVE_2PL", "DATIVE"): 0.96,
+    ("POSSESSIVE_2PL", "GENITIVE"): 0.96,
+    ("POSSESSIVE_2PL", "ACCUSATIVE"): 0.96,
+    ("POSSESSIVE_2PL", "INSTRUMENTAL"): 0.94,
     ("PLURAL", "INSTRUMENTAL"): 0.94,
     ("VERBAL_NOUN", "INSTRUMENTAL"): 0.90,
     ("NESS_ABSTRACTION", "INSTRUMENTAL"): 0.92,
@@ -1714,6 +1831,9 @@ def _suffix_transition_prob(prev: SuffixFunction, nxt: SuffixFunction) -> float:
     # Same inflectional category cannot repeat
     if prev == nxt and prev in _INFLECTIONAL_FUNCTIONS:
         return 0.001
+    # Two possessive suffixes cannot stack on the same noun in Turkish
+    if prev in _POSSESSIVE_FUNCTIONS and nxt in _POSSESSIVE_FUNCTIONS:
+        return 0.005
     # Inflectional -> Derivational is forbidden in Turkish
     if prev in _INFLECTIONAL_FUNCTIONS and nxt in _DERIVATIONAL_FUNCTIONS:
         return 0.005
@@ -1721,7 +1841,7 @@ def _suffix_transition_prob(prev: SuffixFunction, nxt: SuffixFunction) -> float:
     if prev in _CASE_FUNCTIONS and nxt != "RELATIONAL_KI":
         return 0.005
     # Possessive cannot be followed by plural in standard Turkish order
-    if prev == "POSSESSIVE_3SG" and nxt == "PLURAL":
+    if prev in _POSSESSIVE_FUNCTIONS and nxt == "PLURAL":
         return 0.01
     return 0.70
 

@@ -18,15 +18,25 @@ def test_root_first_lattice_generates_don_and_dondurma_without_phantom_roots() -
     # Pure Layer-1 guarantee: strictly unique surface chains, zero function duplication
     segs_ci = segmenter.segment_word("dondurmacı")
     chains_ci = [s.format_chain() for s in segs_ci]
-    assert chains_ci == ["don + -dur + -ma + -cı", "dondurma + -cı"]
+    assert chains_ci == [
+        "do + -n + -dur + -ma + -cı",
+        "don + -dur + -ma + -cı",
+        "dondurma + -cı",
+    ]
+    assert len(chains_ci) == len(set(chains_ci))
 
     segs_cilar = segmenter.segment_word("dondurmacılar")
     chains_cilar = [s.format_chain() for s in segs_cilar]
-    assert chains_cilar == ["don + -dur + -ma + -cı + -lar", "dondurma + -cı + -lar"]
+    assert chains_cilar == [
+        "do + -n + -dur + -ma + -cı + -lar",
+        "don + -dur + -ma + -cı + -lar",
+        "dondurma + -cı + -lar",
+    ]
 
     # Pure-ASCII input also produces unique Turkish-restored chains (no -cı/-ci/-çı/-çi dupes)
     segs_ascii = segmenter.segment_word("Dondurmaci")
     assert [s.format_chain() for s in segs_ascii] == [
+        "do + -n + -dur + -ma + -cı",
         "don + -dur + -ma + -cı",
         "dondurma + -cı",
     ]
@@ -37,11 +47,23 @@ def test_root_first_lattice_generates_don_and_dondurma_without_phantom_roots() -
     assert "don" in roots
     assert "dondurma" in roots
     assert "dondur" not in roots
-    assert chains == ["don + -dur + -ma + -cı + -sı", "dondurma + -cı + -sı"]
+    assert chains == [
+        "do + -n + -dur + -ma + -cı + -sı",
+        "don + -dur + -ma + -cı + -sı",
+        "dondurma + -cı + -sı",
+    ]
 
-    # Pronominal-n surface chain ("caddesinde" -> cadde + -si + -nde)
+    # Pronominal-n surface chain ("caddesinde" -> cadde + -si + -nde; surface -si + -n + -de is crushed in Layer 2)
     cadde_segs = segmenter.segment_word("caddesinde")
-    assert [s.format_chain() for s in cadde_segs] == ["cadde + -si + -nde"]
+    assert [s.format_chain() for s in cadde_segs] == [
+        "cadde + -si + -nde",
+        "cadde + -si + -n + -de",
+    ]
+    cadde_hyps = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.scorer.score_segmentations(cadde_segs)
+    assert cadde_hyps[0].format_chain(include_functions=True) == (
+        "cadde[NOUN] + -si[POSSESSIVE_3SG] + -nde[LOCATIVE]"
+    )
+    assert cadde_hyps[0].combined_word_prob > 0.95
 
     # Phantom roots like "sin" must never be produced for "sinema"
     sinema_segs = segmenter.segment_word("sinema")
@@ -52,11 +74,12 @@ def test_pure_layer1_surface_split_and_layer2_disambiguation_for_yapmamali() -> 
     segmenter = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.segmenter
     scorer = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.scorer
 
-    # Layer 1 is function-agnostic: emits ONLY the 2 valid surface chains
+    # Layer 1 is function-agnostic: emits ONLY unique phonologically valid surface chains
     segs = segmenter.segment_word("yapmamalı")
     assert [s.format_chain() for s in segs] == [
         "yap + -ma + -malı",
         "yap + -ma + -ma + -lı",
+        "yap + -ma + -m + -a + -lı",
     ]
 
     # Layer 2 expands grammatical functions and ranks NEGATION + NECESSITATIVE #1
@@ -306,11 +329,12 @@ def test_algorithmic_vowel_drop_directional_elision_and_accusative() -> None:
     segmenter = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.segmenter
     scorer = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.scorer
 
-    # 1. Vowel drop ("şehrinde") yields both POSSESSIVE_3SG + -nde and POSSESSIVE_2SG + -de
+    # 1. Vowel drop ("şehrinde") yields POSSESSIVE_3SG + -nde, POSSESSIVE_2SG + -de (and surface -i + -n + -de crushed in L2)
     sehrinde_segs = segmenter.segment_word("şehrinde")
     assert [s.format_chain() for s in sehrinde_segs] == [
         "şehir + -i + -nde",
         "şehir + -in + -de",
+        "şehir + -i + -n + -de",
     ]
     sehrinde_hyps = scorer.score_segmentations(sehrinde_segs)
     valid_top = {
@@ -353,6 +377,7 @@ def test_algorithmic_vowel_drop_directional_elision_and_accusative() -> None:
     assert [s.format_chain() for s in custom_seg.segment_word("neslinde")] == [
         "nesil + -i + -nde",
         "nesil + -in + -de",
+        "nesil + -i + -n + -de",
     ]
     assert [s.format_chain() for s in custom_seg.segment_word("hükmü")] == ["hüküm + -ü"]
     assert [s.format_chain() for s in custom_seg.segment_word("zehre")] == ["zehir + -e"]
@@ -432,6 +457,7 @@ def test_abbreviation_guard_and_atmamali_with_optional_atma_root() -> None:
     assert [s.format_chain() for s in at_segs] == [
         "at + -ma + -malı",
         "at + -ma + -ma + -lı",
+        "at + -ma + -m + -a + -lı",
     ]
     at_hyps = scorer.score_segmentations(at_segs)
     assert at_hyps[0].format_chain(include_functions=True) == (
@@ -459,8 +485,10 @@ def test_abbreviation_guard_and_atmamali_with_optional_atma_root() -> None:
     assert [s.format_chain() for s in seg_with_atma.segment_word("atmamalı")] == [
         "at + -ma + -malı",
         "at + -ma + -ma + -lı",
+        "at + -ma + -m + -a + -lı",
         "atma + -malı",
         "atma + -ma + -lı",
+        "atma + -m + -a + -lı",
     ]
     hyps_with_atma = scorer.score_word_lattice("atmamalı", seg_with_atma)
     assert hyps_with_atma[0].format_chain(include_functions=True) == (

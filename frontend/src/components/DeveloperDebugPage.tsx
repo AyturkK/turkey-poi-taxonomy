@@ -100,6 +100,7 @@ const DEBUG_PRESETS: Array<{ label: string; text: string }> = [
     text: 'Yatağan devlet hastanesi karşısında medikal market',
   },
   { label: 'kliniği (k→ğ yumuşama)', text: 'kliniği' },
+  { label: 'kırmızının (2. tekil iyelik -n)', text: 'kırmızının' },
   { label: 'yapmamalı (çoklu ek işlevi)', text: 'yapmamalı' },
   { label: 'dondurmacı (ekonomi λ)', text: 'dondurmacı' },
   { label: 'Bsnkası (K4 klavye hatası)', text: 'Bsnkası' },
@@ -958,6 +959,7 @@ export function DeveloperDebugPage() {
                                           {sfx.buffer_consonant
                                             ? `, buf:${sfx.buffer_consonant}`
                                             : ''}
+                                          {sfx.requires_vowel_final_stem ? ', ünlü-gövde' : ''}
                                           {sfx.subject_to_consonant_assimilation ? ', FŞ' : ''})
                                         </span>
                                       ))}
