@@ -399,6 +399,7 @@ export interface CYKDerivationDebug {
   is_colloquial_fallback: boolean
   is_num_adj_modifier: boolean
   status: 'kept' | 'beam_pruned'
+  supporting_chains: string[]
   formula_string: string
 }
 
@@ -455,6 +456,7 @@ export interface SyntaxTreeNodeDebug {
   raw_text: string
   structural_prior: number
   is_colloquial_fallback: boolean
+  supporting_chains: string[]
   left: SyntaxTreeNodeDebug | null
   right: SyntaxTreeNodeDebug | null
 }

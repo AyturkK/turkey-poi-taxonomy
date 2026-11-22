@@ -1164,6 +1164,19 @@
   text-overflow: ellipsis;
 }
 
+.dbg-tree-box-morph {
+  margin-top: 4px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: #eaf5ef;
+  color: #16593b;
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .dbg-tree-children {
   display: flex;
   align-items: flex-start;

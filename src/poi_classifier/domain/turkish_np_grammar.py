@@ -60,6 +60,10 @@ NPCategory = Literal[
     "NP_POSS",
     "N_SPATIAL_REL",
     "NP_LOC",
+    "NP_ACC",
+    "NP_DAT",
+    "NP_ABL",
+    "PP_DIR_RANGE",
     "ADJP_REL",
     "PP_SPATIAL",
     "CONJ",
@@ -70,6 +74,8 @@ NPCategory = Literal[
     "NP_COORD_BARE",
     "NP_COORD_MULTI",
     "POI_PHRASE",
+    "VERB_HEAD",
+    "VP",
 ]
 
 GrammarRuleName = Literal[
@@ -79,9 +85,13 @@ GrammarRuleName = Literal[
     "LEX_SPATIAL_REL",
     "LEX_ADJP_REL",
     "LEX_NP_LOC",
+    "LEX_NP_ACC",
+    "LEX_NP_DAT",
+    "LEX_NP_ABL",
     "LEX_CONJ",
     "LEX_POSTP_INST",
     "LEX_NP_INST",
+    "LEX_VERB",
     "BARE_MODIFICATION",
     "GEN_MODIFICATION",
     "INDEFINITE_COMPOUND",
@@ -106,6 +116,15 @@ GrammarRuleName = Literal[
     "MULTI_VENUE_COORD",
     "INST_PP",
     "INST_ADJUNCT_LEFT",
+    "ABL_DAT_RANGE",
+    "DIR_RANGE_MOD",
+    "OBJECT_VERB",
+    "DATIVE_VERB",
+    "ABLATIVE_VERB",
+    "LOCATIVE_VERB",
+    "SPATIAL_VERB",
+    "INST_VERB",
+    "BARE_COMP_VERB",
 ]
 
 GRAMMAR_RULE_LABELS_TR: dict[GrammarRuleName, str] = {
@@ -115,9 +134,13 @@ GRAMMAR_RULE_LABELS_TR: dict[GrammarRuleName, str] = {
     "LEX_SPATIAL_REL": "Konum İlişki Başı (karşısında/yanındaki/arkası)",
     "LEX_ADJP_REL": "Sıfatlaştıran Yer Öbeği (-dAki)",
     "LEX_NP_LOC": "Bulunma Durumlu Ad (-dA)",
+    "LEX_NP_ACC": "Belirtme Durumlu Nesne (-(y)I)",
+    "LEX_NP_DAT": "Yönelme Durumlu Ad (-(y)A)",
+    "LEX_NP_ABL": "Ayrılma Durumlu Ad (-DAn)",
     "LEX_CONJ": "Eşgüdüm Bağlacı (ve / veya / ile)",
     "LEX_POSTP_INST": "Araç / Birliktelik İlgeci (ile)",
     "LEX_NP_INST": "Vasıta Ekli Ad (-(y)lA)",
+    "LEX_VERB": "Eylem Başı (Fiil)",
     "BARE_MODIFICATION": "Takısız / Sıfat / Özel Ad Öbeği",
     "GEN_MODIFICATION": "İlgi Ekli Tamlayan Öbeği",
     "INDEFINITE_COMPOUND": "Belirtisiz İsim Tamlaması",
@@ -142,6 +165,15 @@ GRAMMAR_RULE_LABELS_TR: dict[GrammarRuleName, str] = {
     "MULTI_VENUE_COORD": "Çoklu Mekân Eşgüdümü (Mekân 1 ve Mekân 2)",
     "INST_PP": "Araç / Birliktelik Öbeği (NP + ile)",
     "INST_ADJUNCT_LEFT": "Araç / Yöntem Eklentili Mekân ([X ile/-(y)lA] + NP)",
+    "ABL_DAT_RANGE": "Ayrılma → Yönelme Aralığı (-DAn -(y)A, ör. evden eve)",
+    "DIR_RANGE_MOD": "Yön Aralığı Niteleyicili Öbek ([evden eve] + NP)",
+    "OBJECT_VERB": "Belirtili Nesne + Eylem (NP_ACC + VERB)",
+    "DATIVE_VERB": "Yönelme Tümleci + Eylem (NP_DAT + VERB)",
+    "ABLATIVE_VERB": "Ayrılma Tümleci + Eylem (NP_ABL + VERB)",
+    "LOCATIVE_VERB": "Bulunma Tümleci + Eylem (NP_LOC + VERB)",
+    "SPATIAL_VERB": "Konum Eklentisi + Eylem (PP_SPATIAL + VERB)",
+    "INST_VERB": "Araç Eklentisi + Eylem (PP_INST + VERB)",
+    "BARE_COMP_VERB": "Yalın Tümleç + Eylem (NP_BARE + VERB)",
 }
 
 _CASE_SUFFIX_FUNCTIONS: frozenset[str] = frozenset(
@@ -243,6 +275,20 @@ class AtomicNPUnit:
     is_adjective_only: bool = False
     is_atomic_entity: bool = False
     is_numeral: bool = False
+    category_priors: tuple[tuple[NPCategory, float], ...] = ()
+    category_chains: tuple[tuple[NPCategory, tuple[str, ...]], ...] = ()
+
+    def prior_for(self, cat: NPCategory) -> float:
+        for c, p in self.category_priors:
+            if c == cat:
+                return p
+        return 1.0
+
+    def chains_for(self, cat: NPCategory) -> tuple[str, ...]:
+        for c, ch in self.category_chains:
+            if c == cat:
+                return ch
+        return ()
 
 
 @dataclass(frozen=True)
@@ -258,6 +304,7 @@ class SyntaxTreeNode:
     left: SyntaxTreeNode | None = None
     right: SyntaxTreeNode | None = None
     is_colloquial_fallback: bool = False
+    supporting_chains: tuple[str, ...] = ()
 
     @property
     def is_leaf(self) -> bool:
@@ -364,6 +411,21 @@ _STRICT_BINARY_RULES_MULTI: dict[
     ("NP_BARE", "PP_INST"): (("PP_INST", "INST_PP", 0.96),),
     ("PP_INST", "NP_BARE"): (("NP_BARE", "INST_ADJUNCT_LEFT", 0.93),),
     ("PP_INST", "NP_POSS"): (("NP_POSS", "INST_ADJUNCT_LEFT", 0.95),),
+
+    # --- 5. Turkish Directional Case-Range Modifiers ("Evden Eve Nakliyat", "Kapıdan Kapıya") ---
+    ("NP_ABL", "NP_DAT"): (("PP_DIR_RANGE", "ABL_DAT_RANGE", 0.94),),
+    ("PP_DIR_RANGE", "NP_BARE"): (("NP_BARE", "DIR_RANGE_MOD", 0.94),),
+    ("PP_DIR_RANGE", "NP_POSS"): (("NP_POSS", "DIR_RANGE_MOD", 0.95),),
+
+    # --- 6. Turkish Verbal Predicates & Case-Governed Complements ("kımızı al", "eve git") ---
+    # Enables joint morpho-syntactic disambiguation of accusative vs possessive-3sg ("kımızı").
+    ("NP_ACC", "VERB_HEAD"): (("VP", "OBJECT_VERB", 0.96),),
+    ("NP_DAT", "VERB_HEAD"): (("VP", "DATIVE_VERB", 0.94),),
+    ("NP_ABL", "VERB_HEAD"): (("VP", "ABLATIVE_VERB", 0.94),),
+    ("NP_LOC", "VERB_HEAD"): (("VP", "LOCATIVE_VERB", 0.94),),
+    ("PP_SPATIAL", "VERB_HEAD"): (("VP", "SPATIAL_VERB", 0.95),),
+    ("PP_INST", "VERB_HEAD"): (("VP", "INST_VERB", 0.94),),
+    ("NP_BARE", "VERB_HEAD"): (("VP", "BARE_COMP_VERB", 0.86),),
 }
 
 _RELAXED_BINARY_RULES_MULTI: dict[
@@ -394,73 +456,135 @@ def _has_apostrophe_between(raw_text: str, left_tok: str, right_tok: str) -> boo
     return bool(re.search(pattern, raw_text, flags=re.IGNORECASE))
 
 
+def _has_period_between(raw_text: str, left_tok: str, right_tok: str) -> bool:
+    if not raw_text or not left_tok or not right_tok:
+        return False
+    pattern = rf"{re.escape(left_tok)}\s*\.\s*{re.escape(right_tok)}"
+    return bool(re.search(pattern, raw_text, flags=re.IGNORECASE))
+
+
 def _infer_leaf_categories(
     *,
     is_clause_initial: bool,
     raw_token: str = "",
     raw_hyps: Sequence[ScoredWordHypothesis],
-    cond_hyps: Sequence[ScoredWordHypothesis],
-) -> tuple[tuple[NPCategory, ...], bool]:
-    """Derive pure morphosyntactic leaf categories from Layer 1-2 hypotheses."""
+    cond_hyps: Sequence[ScoredWordHypothesis] = (),
+) -> tuple[
+    tuple[NPCategory, ...],
+    bool,
+    tuple[tuple[NPCategory, float], ...],
+    tuple[tuple[NPCategory, tuple[str, ...]], ...],
+]:
+    """Derive pure morphosyntactic leaf categories, relative Layer-2 priors & chains.
+
+    Strictly unidirectional: consumes ONLY Layer 1-2 morphological hypotheses
+    (``raw_hyps``; ``cond_hyps`` is accepted only as a fallback if ``raw_hyps`` is empty).
+    Preserves ALL competing morphological readings (e.g. ``kımız + -ı[POSSESSIVE_3SG]``
+    as ``N_POSS3`` AND ``kımız + -ı[ACCUSATIVE]`` as ``NP_ACC``) so CYK disambiguates
+    them using surrounding syntactic context!
+    """
     cats: set[NPCategory] = set()
     bare_pos_set: set[str] = set()
+    cat_mass: dict[NPCategory, float] = {}
+    cat_chains: dict[NPCategory, list[str]] = {}
+
+    def _license(cat: NPCategory, weight: float, chain: str | None = None) -> None:
+        cats.add(cat)
+        cat_mass[cat] = cat_mass.get(cat, 0.0) + max(weight, 0.01)
+        if chain:
+            bucket = cat_chains.setdefault(cat, [])
+            if chain not in bucket:
+                bucket.append(chain)
 
     norm_tok = normalize_label(raw_token)
-    combined_hyps = (*cond_hyps, *raw_hyps)
+    source_hyps = raw_hyps if raw_hyps else cond_hyps
 
     # 1. Closed-class conjunctions ("ve", "veya") & dual-role "ile" (CONJ + POSTP_INST)
     if norm_tok in _COORDINATOR_SURFACES:
-        return ("CONJ",), False
+        return ("CONJ",), False, (("CONJ", 1.0),), (("CONJ", (f"{norm_tok}[CONJ]",)),)
     if norm_tok in _ILE_SURFACES:
-        return ("CONJ", "POSTP_INST"), False
+        return (
+            ("CONJ", "POSTP_INST"),
+            False,
+            (("CONJ", 1.0), ("POSTP_INST", 1.0)),
+            (("CONJ", ("ile[CONJ]",)), ("POSTP_INST", ("ile[POSTP]",))),
+        )
 
     # 2. Inflected Turkish spatial relational heads ("karşısında", "karşısı", "yanındaki", "içindeki")
-    if raw_token and is_spatial_relator_token(raw_token, combined_hyps):
-        cats.add("N_SPATIAL_REL")
+    if raw_token and is_spatial_relator_token(raw_token, source_hyps):
+        sp_chains = [
+            h.format_chain(include_functions=True)
+            for h in source_hyps
+            if h.morphotactic_prob >= 0.25
+            and h.combined_word_prob >= 0.05
+            and h.root_entry.lemma in SPATIAL_RELATIONAL_ROOTS
+            and (
+                h.has_possessive_3sg
+                or "LOCATIVE" in {a.function for a in h.applied_suffixes}
+                or "RELATIONAL_KI" in {a.function for a in h.applied_suffixes}
+            )
+        ]
+        _license("N_SPATIAL_REL", 1.0, sp_chains[0] if sp_chains else f"{norm_tok}[SPATIAL]")
+        for ch in sp_chains[1:]:
+            _license("N_SPATIAL_REL", 0.01, ch)
         # Non-initial spatial relator is unambiguously spatial; clause-initial can be proper/bare
         if not is_clause_initial:
-            return ("N_SPATIAL_REL",), False
+            return (
+                ("N_SPATIAL_REL",),
+                False,
+                (("N_SPATIAL_REL", 1.0),),
+                (("N_SPATIAL_REL", tuple(cat_chains.get("N_SPATIAL_REL", ()))),),
+            )
 
-    for h in combined_hyps:
+    for h in source_hyps:
         if h.morphotactic_prob < 0.25 or h.combined_word_prob < 0.05:
             continue
+        chain = h.format_chain(include_functions=True)
+        w = h.combined_word_prob
         if h.root_entry.pos == "CONJ":
-            cats.add("CONJ")
+            _license("CONJ", w, chain)
             continue
         if h.root_entry.pos == "POSTP" and h.root_entry.lemma == "ile":
-            cats.add("CONJ")
-            cats.add("POSTP_INST")
+            _license("CONJ", w, chain)
+            _license("POSTP_INST", w, chain)
             continue
         funcs = {a.function for a in h.applied_suffixes}
-        if "RELATIONAL_KI" in funcs and ("LOCATIVE" in funcs or "GENITIVE" in funcs or h.has_possessive_3sg):
-            cats.add("ADJP_REL")
+        if "RELATIONAL_KI" in funcs and (
+            "LOCATIVE" in funcs or "GENITIVE" in funcs or h.has_possessive_3sg
+        ):
+            _license("ADJP_REL", w, chain)
         elif "INSTRUMENTAL" in funcs:
-            cats.add("PP_INST")
+            _license("PP_INST", w, chain)
         elif "GENITIVE" in funcs:
-            cats.add("NP_GEN")
-        elif "LOCATIVE" in funcs and not ("RELATIONAL_KI" in funcs):
-            cats.add("NP_LOC")
+            _license("NP_GEN", w, chain)
+        elif "LOCATIVE" in funcs and "RELATIONAL_KI" not in funcs:
+            _license("NP_LOC", w, chain)
+        elif "ABLATIVE" in funcs:
+            _license("NP_ABL", w, chain)
+        elif "DATIVE" in funcs:
+            _license("NP_DAT", w, chain)
+        elif "ACCUSATIVE" in funcs:
+            _license("NP_ACC", w, chain)
         elif h.has_possessive_3sg and not (funcs & _NON_GEN_CASE_FUNCTIONS):
-            cats.add("N_POSS3")
+            _license("N_POSS3", w, chain)
+        elif h.effective_pos == "VERB" and not (funcs & _CASE_SUFFIX_FUNCTIONS):
+            _license("VERB_HEAD", w, chain)
         elif not h.has_possessive_3sg and not (funcs & _CASE_SUFFIX_FUNCTIONS):
-            cats.add("NP_BARE")
+            _license("NP_BARE", w, chain)
             bare_pos_set.add(h.effective_pos)
 
     if not cats:
-        cats.add("NP_BARE")
+        _license("NP_BARE", 1.0, f"{raw_token}[OOV]")
 
     # Universal Turkish positional law: a clause-initial word has no left tamlayan,
-    # so proper-name homographs like "Hakkı" / "Fehmi" are also licensed as NP_BARE.
+    # so proper-name homographs like "Hakkı" / "Fehmi" (parsed as root + -I -> N_POSS3/NP_ACC)
+    # are also licensed as NP_BARE.
     if (
         is_clause_initial
         and "NP_BARE" not in cats
-        and "NP_GEN" not in cats
-        and "CONJ" not in cats
-        and "PP_INST" not in cats
-        and "ADJP_REL" not in cats
-        and "NP_LOC" not in cats
+        and "N_POSS3" in cats
     ):
-        cats.add("NP_BARE")
+        _license("NP_BARE", 0.05, f"{raw_token}[CLAUSE_INITIAL_BARE]")
 
     is_adj_only = bool(bare_pos_set) and bare_pos_set == {"ADJ"} and "N_POSS3" not in cats
     order: dict[NPCategory, int] = {
@@ -471,17 +595,40 @@ def _infer_leaf_categories(
         "N_SPATIAL_REL": 4,
         "ADJP_REL": 5,
         "NP_LOC": 6,
-        "PP_SPATIAL": 7,
-        "CONJ": 8,
-        "POSTP_INST": 9,
-        "PP_INST": 10,
-        "COORD_TAIL_BARE": 11,
-        "COORD_TAIL_POSS": 12,
-        "NP_COORD_BARE": 13,
-        "NP_COORD_MULTI": 14,
-        "POI_PHRASE": 15,
+        "NP_ACC": 7,
+        "NP_DAT": 8,
+        "NP_ABL": 9,
+        "PP_DIR_RANGE": 10,
+        "PP_SPATIAL": 11,
+        "CONJ": 12,
+        "POSTP_INST": 13,
+        "PP_INST": 14,
+        "COORD_TAIL_BARE": 15,
+        "COORD_TAIL_POSS": 16,
+        "NP_COORD_BARE": 17,
+        "NP_COORD_MULTI": 18,
+        "POI_PHRASE": 19,
+        "VERB_HEAD": 20,
+        "VP": 21,
     }
-    return tuple(sorted(cats, key=lambda c: order[c])), is_adj_only
+    sorted_cats = tuple(sorted(cats, key=lambda c: order[c]))
+
+    # Smooth relative Layer-2 morphological confidence per leaf category:
+    # Unambiguous single-category leaves get 1.0; ambiguous leaves preserve their
+    # relative Layer-2 mass gently in [0.82, 1.00] so syntax dominates while stronger
+    # morphological readings naturally break structural ties!
+    max_mass = max((cat_mass.get(c, 0.0) for c in sorted_cats), default=1.0) or 1.0
+    cat_priors = tuple(
+        (
+            c,
+            1.0
+            if len(sorted_cats) == 1
+            else round(0.82 + 0.18 * min(1.0, cat_mass.get(c, 0.0) / max_mass), 4),
+        )
+        for c in sorted_cats
+    )
+    cat_chains_tuple = tuple((c, tuple(cat_chains.get(c, ()))) for c in sorted_cats)
+    return sorted_cats, is_adj_only, cat_priors, cat_chains_tuple
 
 
 class TurkishNPChartParser:
@@ -493,64 +640,88 @@ class TurkishNPChartParser:
         raw_text: str,
         raw_tokens: Sequence[str],
         raw_hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]],
-        hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]],
-        primary_constituents: Sequence[PhraseConstituent],
+        hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]] = (),
+        primary_constituents: Sequence[PhraseConstituent] = (),
         c_start: int,
         eff_idx: int,
     ) -> list[AtomicNPUnit]:
-        """Convert clause tokens [c_start..eff_idx] into indivisible syntactic leaves."""
+        """Convert clause tokens [c_start..eff_idx] into pure orthographic & morphological leaves.
 
+        Strict separation of concerns (Layer 3A is sense-, NER-, and ontology-agnostic):
+        - Preserves ONLY pure punctuation/orthography repairs where ``TOKEN_PATTERN``
+          split a single word/initialism (dotted acronyms like ``E.M.L.`` and
+          apostrophe-split Turkish genitives like ``Hasan'ın``).
+        - NEVER freezes multi-word semantic/NER spans (such as ``Dr Behçet Uz``)
+          before CYK; multi-word entity cohesion is evaluated strictly in Layer 3B!
+        - Consumes strictly Layer 1-2 ``raw_hyps_per_token`` (unidirectional flow).
+        """
+        _ = (hyps_per_token, primary_constituents)
         units: list[AtomicNPUnit] = []
         cursor = c_start
         while cursor <= eff_idx:
-            # 1. Preserve atomic dotted acronyms ("E.M.L.") and titled person spans ("Dr Behcet uz")
-            matched_atom = next(
-                (
-                    c
-                    for c in primary_constituents
-                    if c.start_token_index == cursor
-                    and c.end_token_index <= eff_idx
-                    and c.constituent_role in {"TITLED_PERSON", "PROPER_ACRONYM"}
-                ),
-                None,
-            )
-            if matched_atom is not None:
-                units.append(
-                    AtomicNPUnit(
-                        start_token=matched_atom.start_token_index,
-                        end_token=matched_atom.end_token_index,
-                        raw_text=matched_atom.raw_text,
-                        categories=("NP_BARE",),
-                        is_atomic_entity=True,
+            # 1. Pure orthographic dotted initialisms ("E.M.L.", "T.C."):
+            #    2+ consecutive single-letter tokens separated by '.' in raw_text.
+            if len(raw_tokens[cursor]) == 1 and raw_tokens[cursor].isalpha():
+                acr_end = cursor + 1
+                while (
+                    acr_end <= eff_idx
+                    and len(raw_tokens[acr_end]) == 1
+                    and raw_tokens[acr_end].isalpha()
+                    and _has_period_between(
+                        raw_text, raw_tokens[acr_end - 1], raw_tokens[acr_end]
                     )
-                )
-                cursor = matched_atom.end_token_index
-                continue
+                ):
+                    acr_end += 1
+                if acr_end - cursor >= 2:
+                    dotted = (
+                        ".".join(raw_tokens[k].upper() for k in range(cursor, acr_end))
+                        + "."
+                    )
+                    units.append(
+                        AtomicNPUnit(
+                            start_token=cursor,
+                            end_token=acr_end,
+                            raw_text=dotted,
+                            categories=("NP_BARE",),
+                            is_atomic_entity=True,
+                            category_priors=(("NP_BARE", 1.0),),
+                            category_chains=(("NP_BARE", (f"{dotted}[INITIALISM]",)),),
+                        )
+                    )
+                    cursor = acr_end
+                    continue
 
-            # 2. Fuse apostrophe-split Turkish genitive clitics ("Hasan'ın", "Usta'nın")
+            # 2. Pure orthographic apostrophe-split Turkish genitive clitics ("Hasan'ın", "Usta'nın")
             if cursor + 1 <= eff_idx:
                 nxt_norm = normalize_label(raw_tokens[cursor + 1])
                 if nxt_norm in _APOSTROPHE_GENITIVE_SURFACES and _has_apostrophe_between(
                     raw_text, raw_tokens[cursor], raw_tokens[cursor + 1]
                 ):
+                    fused = f"{raw_tokens[cursor]}'{raw_tokens[cursor + 1]}"
                     units.append(
                         AtomicNPUnit(
                             start_token=cursor,
                             end_token=cursor + 2,
-                            raw_text=f"{raw_tokens[cursor]}'{raw_tokens[cursor + 1]}",
+                            raw_text=fused,
                             categories=("NP_GEN",),
                             is_atomic_entity=True,
+                            category_priors=(("NP_GEN", 1.0),),
+                            category_chains=(
+                                (
+                                    "NP_GEN",
+                                    (f"{raw_tokens[cursor]} + -{raw_tokens[cursor + 1]}[GENITIVE]",),
+                                ),
+                            ),
                         )
                     )
                     cursor += 2
                     continue
 
-            # 3. Standard morphological leaf categorization
-            cats, is_adj_only = _infer_leaf_categories(
+            # 3. Pure Layer 1-2 morphological leaf categorization (all competing hypotheses preserved)
+            cats, is_adj_only, cat_priors, cat_chains = _infer_leaf_categories(
                 is_clause_initial=(cursor == c_start),
                 raw_token=raw_tokens[cursor],
                 raw_hyps=raw_hyps_per_token[cursor],
-                cond_hyps=hyps_per_token[cursor],
             )
             tok_norm = normalize_label(raw_tokens[cursor])
             is_numeral = tok_norm.isdigit() or bool(
@@ -564,6 +735,8 @@ class TurkishNPChartParser:
                     categories=cats,
                     is_adjective_only=is_adj_only,
                     is_numeral=is_numeral,
+                    category_priors=cat_priors,
+                    category_chains=cat_chains,
                 )
             )
             cursor += 1
@@ -616,12 +789,20 @@ class TurkishNPChartParser:
             return "LEX_ADJP_REL"
         if cat == "NP_LOC":
             return "LEX_NP_LOC"
+        if cat == "NP_ACC":
+            return "LEX_NP_ACC"
+        if cat == "NP_DAT":
+            return "LEX_NP_DAT"
+        if cat == "NP_ABL":
+            return "LEX_NP_ABL"
         if cat == "CONJ":
             return "LEX_CONJ"
         if cat == "POSTP_INST":
             return "LEX_POSTP_INST"
         if cat == "PP_INST":
             return "LEX_NP_INST"
+        if cat == "VERB_HEAD":
+            return "LEX_VERB"
         return "LEX_BARE"
 
     @classmethod
@@ -662,12 +843,13 @@ class TurkishNPChartParser:
             [{} for _ in range(n + 1)] for _ in range(n)
         ]
 
-        # Length-1 lexical leaves
+        # Length-1 lexical leaves (weighted by relative Layer-2 morphological prior)
         for i, unit in enumerate(units):
             cell = chart[i][i + 1]
             for cat in unit.categories:
                 rule = cls._lexical_rule_for_cat(cat)
-                prior = 1.0 if cat != "N_POSS3" or i == n - 1 else 0.96
+                pos_prior = 1.0 if cat != "N_POSS3" or i == n - 1 else 0.96
+                prior = round(pos_prior * unit.prior_for(cat), 4)
                 node = SyntaxTreeNode(
                     category=cat,
                     rule=rule,
@@ -676,6 +858,7 @@ class TurkishNPChartParser:
                     raw_text=unit.raw_text,
                     structural_prior=prior,
                     is_colloquial_fallback=is_fallback,
+                    supporting_chains=unit.chains_for(cat),
                 )
                 cell.setdefault(cat, []).append((node, unit.raw_text))
 
@@ -684,7 +867,7 @@ class TurkishNPChartParser:
             for i in range(0, n - span_len + 1):
                 j = i + span_len
                 cell = chart[i][j]
-                seen_brackets: dict[NPCategory, set[str]] = {}
+                seen_brackets: dict[NPCategory, dict[str, int]] = {}
 
                 for split in range(i + 1, j):
                     left_cell = chart[i][split]
@@ -724,20 +907,21 @@ class TurkishNPChartParser:
                                     continue
                                 eff_rule_prior = 0.95 if is_num_adj_modifier else rule_prior
 
-                                cat_seen = seen_brackets.setdefault(res_cat, set())
+                                cat_seen = seen_brackets.setdefault(res_cat, {})
                                 cat_list = cell.setdefault(res_cat, [])
                                 for lt, lt_br in l_trees:
                                     for rt, rt_br in r_trees:
                                         br = f"[{lt_br} {rt_br}]"
-                                        if br in cat_seen:
-                                            continue
-                                        cat_seen.add(br)
                                         node_prior = round(
                                             lt.structural_prior
                                             * rt.structural_prior
                                             * eff_rule_prior,
                                             4,
                                         )
+                                        prev_idx = cat_seen.get(br)
+                                        if prev_idx is not None:
+                                            if node_prior <= cat_list[prev_idx][0].structural_prior:
+                                                continue
                                         node = SyntaxTreeNode(
                                             category=res_cat,
                                             rule=rule_name,
@@ -752,7 +936,11 @@ class TurkishNPChartParser:
                                                 or rule_name == "COLLOQUIAL_POST_POSS_HEAD"
                                             ),
                                         )
-                                        cat_list.append((node, br))
+                                        if prev_idx is not None:
+                                            cat_list[prev_idx] = (node, br)
+                                        else:
+                                            cat_seen[br] = len(cat_list)
+                                            cat_list.append((node, br))
 
                 # Prune each category beam cleanly using precomputed bracket strings
                 for cat, trees in cell.items():
@@ -777,14 +965,27 @@ class TurkishNPChartParser:
                     root_pairs.extend(top_cell["NP_POSS"])
                 if "NP_COORD_MULTI" in top_cell:
                     root_pairs.extend(top_cell["NP_COORD_MULTI"])
-        if not root_pairs and "NP_BARE" in top_cell:
-            root_pairs.extend(top_cell["NP_BARE"])
+        if not root_pairs and ("NP_BARE" in top_cell or "VP" in top_cell):
+            if "NP_BARE" in top_cell:
+                root_pairs.extend(top_cell["NP_BARE"])
+            if "VP" in top_cell:
+                case_vps = [
+                    item
+                    for item in top_cell["VP"]
+                    if item[0].rule != "BARE_COMP_VERB"
+                ]
+                if case_vps:
+                    root_pairs.extend(case_vps)
         if not root_pairs and "PP_SPATIAL" in top_cell:
             root_pairs.extend(top_cell["PP_SPATIAL"])
         if not root_pairs and "NP_COORD_BARE" in top_cell:
             root_pairs.extend(top_cell["NP_COORD_BARE"])
-        if not root_pairs and n == 1 and "N_POSS3" in top_cell:
-            root_pairs.extend(top_cell["N_POSS3"])
+        if not root_pairs and "VP" in top_cell:
+            root_pairs.extend(top_cell["VP"])
+        if not root_pairs and n == 1:
+            for single_cat in ("N_POSS3", "NP_ACC", "NP_DAT", "NP_ABL", "NP_LOC", "VERB_HEAD"):
+                if single_cat in top_cell:
+                    root_pairs.extend(top_cell[single_cat])
         if not root_pairs and "NP_GEN" in top_cell:
             root_pairs.extend(top_cell["NP_GEN"])
 

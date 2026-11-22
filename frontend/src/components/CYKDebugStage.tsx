@@ -28,6 +28,9 @@ const CYK_DEBUG_PRESETS: Array<{ label: string; text: string; mode?: CYKGrammarM
     label: 'Dr Behçet Uz Çocuk Hastanesi Ltd. Şti.',
     text: 'Dr Behçet Uz Çocuk Hastanesi Ltd. Şti.',
   },
+  { label: 'Kazakistan kımızı (iyelik ayrımı)', text: 'Kazakistan kımızı' },
+  { label: 'kımızı al (belirtme + eylem)', text: 'kımızı al' },
+  { label: 'Evden eve nakliyat (-DAn -A)', text: 'Evden eve nakliyat' },
 ]
 
 const FUSION_LABELS_TR: Record<AtomicUnitDebug['fusion_kind'], string> = {
@@ -1138,6 +1141,14 @@ function CYKTreeNodeView({ node }: { node: SyntaxTreeNodeDebug }) {
         <div className="dbg-tree-box-rule dbg-mono" title={node.rule_label_tr}>
           {node.rule}
         </div>
+        {isLeaf && node.supporting_chains.length > 0 && (
+          <div
+            className="dbg-tree-box-morph dbg-mono"
+            title={node.supporting_chains.join(' | ')}
+          >
+            {node.supporting_chains[0]}
+          </div>
+        )}
       </div>
 
       {!isLeaf && (

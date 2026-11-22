@@ -4123,6 +4123,28 @@ class CompoundNPAndContextResolver:
             else:
                 sem_score -= 0.14
 
+        # S1B: Multi-word titled-person span cohesion evaluated HERE in Layer 3B
+        # (Layer 3A CYK stays pure syntax and enumerates both intact & split person spans;
+        # Layer 3B rewards intact [Dr Behçet Uz] and penalizes shattering surname onto head.)
+        for c in primary_constituents:
+            if (
+                c.constituent_role == "TITLED_PERSON"
+                and c.end_token_index - c.start_token_index >= 2
+                and c.start_token_index >= c_start
+                and c.end_token_index <= eff_idx
+            ):
+                p_span = (c.start_token_index, c.end_token_index)
+                if p_span in node_spans:
+                    sem_score += 0.14
+                else:
+                    # Penalize any node straddling the person-span right boundary (e.g. [Uz [Çocuk Hastanesi]])
+                    straddles = any(
+                        c.start_token_index < n.start_token < c.end_token_index < n.end_token
+                        for n in all_nodes
+                    )
+                    if straddles:
+                        sem_score -= 0.14
+
         # S2: Cohesive 2-token place/entity/genitive modifier subtree inside Tamlayan (e.g. [Akköy Park], [Çaykur Çiftlik], [Ali Usta'nın])
         for n in all_nodes:
             if (

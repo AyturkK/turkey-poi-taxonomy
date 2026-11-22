@@ -399,7 +399,41 @@ class TurkishCompositionalSemanticsEngine:
                 override_map[k] for k in sorted(override_map)
             )
 
-            total_score = round(tree.structural_prior + state.semantic_bonus, 4)
+            # Layer-3B multi-word titled-person entity cohesion scoring:
+            # Layer 3A CYK stays pure syntax and generates both intact ("[Dr Behçet Uz] [Çocuk Hastanesi]")
+            # and split ("[Dr Behçet] [Uz [Çocuk Hastanesi]]") parses; Layer 3B rewards intact person
+            # spans and penalizes straddling their boundary onto a following venue head.
+            entity_cohesion_bonus = 0.0
+            if title_indices and titled_person_indices:
+                all_nodes = tree.collect_all_nodes()
+                node_span_set = {(n.start_token, n.end_token) for n in all_nodes}
+                sorted_titles = sorted(
+                    i for i in title_indices if clause_start <= i < clause_end
+                )
+                visited_p: set[int] = set()
+                for t_idx in sorted_titles:
+                    if t_idx in visited_p:
+                        continue
+                    t_end = t_idx + 1
+                    while t_end in title_indices:
+                        visited_p.add(t_end)
+                        t_end += 1
+                    p_end = t_end
+                    while p_end in titled_person_indices:
+                        visited_p.add(p_end)
+                        p_end += 1
+                    if p_end - t_idx >= 2:
+                        if (t_idx, p_end) in node_span_set:
+                            entity_cohesion_bonus += 0.16
+                        elif any(
+                            t_idx < n.start_token < p_end < n.end_token
+                            for n in all_nodes
+                        ):
+                            entity_cohesion_bonus -= 0.16
+
+            total_score = round(
+                tree.structural_prior + state.semantic_bonus + entity_cohesion_bonus, 4
+            )
             interp = StructuredSemanticInterpretation(
                 clause_start=clause_start,
                 clause_end=clause_end,

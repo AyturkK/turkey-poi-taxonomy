@@ -382,3 +382,68 @@ def test_debug_cyk_strict_vs_relaxed_and_special_guards() -> None:
     assert d_coord["atomic_units"][1]["categories"] == ["CONJ"]
     assert d_coord["complete_trees"]
     assert "SHARED_HEAD_INDEFINITE" in d_coord["rule_firing_counts"]
+
+
+def test_debug_cyk_strict_layer_separation_and_joint_morphosyntactic_disambiguation() -> None:
+    # 1. Pure Layer-3A separation: "Dr Behçet Uz Çocuk Hastanesi" must NOT pre-freeze
+    #    "Dr Behçet Uz" before CYK; all 5 tokens enter CYK independently, generating
+    #    both intact person-span trees AND split trees like [[Dr Behçet] [Uz [Çocuk Hastanesi]]]!
+    resp_dr = client.post(
+        "/api/debug/cyk",
+        json={"text": "Dr Behçet Uz Çocuk Hastanesi", "max_total_trees": 20},
+    )
+    assert resp_dr.status_code == 200
+    d_dr = resp_dr.json()
+    assert [u["raw_text"] for u in d_dr["atomic_units"]] == [
+        "Dr",
+        "Behçet",
+        "Uz",
+        "Çocuk",
+        "Hastanesi",
+    ]
+    brackets_set = {t["brackets"] for t in d_dr["complete_trees"]}
+    assert "[[[Dr Behçet] Uz] [Çocuk Hastanesi]]" in brackets_set
+    assert "[[Dr Behçet] [Uz [Çocuk Hastanesi]]]" in brackets_set
+
+    # Layer 3B (semantics) still resolves the intact titled-person + compound interpretation!
+    inducer = _get_inducer()
+    assert inducer.morphosyntax is not None
+    res = inducer.morphosyntax.analyze_phrase("Dr Behçet Uz Çocuk Hastanesi")
+    assert res.parse_branches[0].tree_brackets in {
+        "[[[Dr Behçet] Uz] [Çocuk Hastanesi]]",
+        "[[Dr [Behçet Uz]] [Çocuk Hastanesi]]",
+    }
+
+    # 2. Joint morpho-syntactic disambiguation on "kımızı" (POSSESSIVE_3SG vs ACCUSATIVE):
+    #    - "Kazakistan kımızı" -> INDEFINITE_COMPOUND selects N_POSS3 (kımız + -ı[POSSESSIVE_3SG])
+    #    - "kımızı al"         -> OBJECT_VERB selects NP_ACC (kımız + -ı[ACCUSATIVE])
+    resp_poss = client.post("/api/debug/cyk", json={"text": "Kazakistan kımızı"})
+    assert resp_poss.status_code == 200
+    d_poss = resp_poss.json()
+    assert set(d_poss["atomic_units"][1]["categories"]) >= {"N_POSS3", "NP_ACC"}
+    assert d_poss["complete_trees"][0]["root_category"] == "NP_POSS"
+    assert d_poss["complete_trees"][0]["root_rule"] == "INDEFINITE_COMPOUND"
+    assert any(
+        "POSSESSIVE_3SG" in ch
+        for ch in d_poss["complete_trees"][0]["tree"]["right"]["supporting_chains"]
+    )
+
+    resp_acc = client.post("/api/debug/cyk", json={"text": "kımızı al"})
+    assert resp_acc.status_code == 200
+    d_acc = resp_acc.json()
+    assert set(d_acc["atomic_units"][0]["categories"]) >= {"N_POSS3", "NP_ACC"}
+    assert d_acc["complete_trees"][0]["root_category"] == "VP"
+    assert d_acc["complete_trees"][0]["root_rule"] == "OBJECT_VERB"
+    assert any(
+        "ACCUSATIVE" in ch
+        for ch in d_acc["complete_trees"][0]["tree"]["left"]["supporting_chains"]
+    )
+
+    # 3. Directional case-range ("Evden eve nakliyat"): NP_ABL + NP_DAT -> PP_DIR_RANGE -> NP_BARE
+    resp_ev = client.post("/api/debug/cyk", json={"text": "Evden eve nakliyat"})
+    assert resp_ev.status_code == 200
+    d_ev = resp_ev.json()
+    assert "NP_ABL" in d_ev["atomic_units"][0]["categories"]
+    assert "NP_DAT" in d_ev["atomic_units"][1]["categories"]
+    assert d_ev["complete_trees"][0]["root_rule"] == "DIR_RANGE_MOD"
+    assert d_ev["complete_trees"][0]["brackets"] == "[[Evden eve] nakliyat]"
