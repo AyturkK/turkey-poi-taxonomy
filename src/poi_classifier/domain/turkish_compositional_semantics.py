@@ -55,6 +55,7 @@ CompositionOperator = Literal[
     "SPECIALIZE_POLYMORPHIC",
     "GOVERN_CONTAINER",
     "SUBTYPE_OR_SPONSOR",
+    "APPOSITIVE_PROFESSION_NAME",
     "COMPOUND_TEMPLATE",
     "SHARED_HEAD_COORDINATION",
     "MULTI_VENUE_COORDINATION",
@@ -298,6 +299,7 @@ class _EvalState:
     specializing_mod_lemma: str | None = None
     is_location_only: bool = False
     is_complete_venue: bool = False
+    has_agentive: bool = False
     spatial_adjuncts: tuple[SpatialAdjunctFrame, ...] = ()
     instrumental_adjuncts: tuple[InstrumentalAdjunctFrame, ...] = ()
     subject_entities: tuple[SubjectEntityFrame, ...] = ()
@@ -414,6 +416,8 @@ class TurkishCompositionalSemanticsEngine:
             return "Yerleşik Bileşik Mekân"
         if state.operator == "GOVERN_CONTAINER":
             return "Alan Yönetimli Hizmet Mekânı"
+        if state.operator == "APPOSITIVE_PROFESSION_NAME":
+            return "Uzmanlık (-CI) + Özel Ad İşletmesi"
         if state.operator == "ADDRESS_PROTECT":
             return "Adres / Konum Başı"
         if all(i in title_indices or i in titled_person_indices for i in idxs) and any(
@@ -422,6 +426,8 @@ class TurkishCompositionalSemanticsEngine:
             return "Ünvanlı Kişi / Özel Ad"
         if all(i in toponym_indices for i in idxs):
             return "Yer / Toponim Belirteci"
+        if state.has_agentive and (state.end_token - state.start_token) == 1:
+            return "Meslek / Uzmanlık (-CI)"
         if state.head_behavior == "CONCRETE_HEAD":
             return "Özelleşmiş Hizmet Mekânı" if (state.end_token - state.start_token) >= 2 else "Somut Hizmet Mekânı"
         if state.head_behavior == "POLYMORPHIC_COMMERCIAL":
@@ -513,13 +519,30 @@ class TurkishCompositionalSemanticsEngine:
             if norm and norm not in cands:
                 cands.append(norm)
 
+        # Left-headed appositive occupation + proper name ("Hamsici Osman", "Lastikçi Fatih"):
+        # the candidate venue concept is the left agentive profession head, NEVER the person's name!
+        if root_trace.operator == "APPOSITIVE_PROFESSION_NAME" and root_trace.left is not None:
+            _add(root_trace.left.raw_text)
         # Look at top-level right-side nominal subtree (the candidate concept head / compound)
-        if root_trace.right is not None and root_trace.operator not in {
+        elif root_trace.right is not None and root_trace.operator not in {
             "ATTACH_SPATIAL",
             "MULTI_VENUE_COORDINATION",
             "LOCATION_ONLY_REF",
         }:
-            if root_trace.right.head_behavior not in {"SPATIAL_REL", "CONJ", "POSTP_INST"}:
+            if (
+                root_trace.operator == "GOVERN_CONTAINER"
+                and root_trace.left is not None
+                and root_trace.left.operator == "APPOSITIVE_PROFESSION_NAME"
+                and root_trace.left.left is not None
+            ):
+                _add(root_trace.left.left.raw_text)
+            elif (
+                root_trace.operator == "GOVERN_CONTAINER"
+                and root_trace.left is not None
+                and root_trace.left.semantic_role_label_tr == "Meslek / Uzmanlık (-CI)"
+            ):
+                _add(root_trace.left.raw_text)
+            elif root_trace.right.head_behavior not in {"SPATIAL_REL", "CONJ", "POSTP_INST"}:
                 _add(root_trace.right.raw_text)
         for subj in interp.subject_entities:
             _add(subj.raw_text)
@@ -918,6 +941,7 @@ class TurkishCompositionalSemanticsEngine:
             specializing_mod_lemma=state.specializing_mod_lemma,
             is_location_only=state.is_location_only,
             is_complete_venue=state.is_complete_venue,
+            has_agentive=state.has_agentive,
             spatial_adjuncts=state.spatial_adjuncts,
             instrumental_adjuncts=state.instrumental_adjuncts,
             subject_entities=state.subject_entities,
@@ -1056,11 +1080,12 @@ class TurkishCompositionalSemanticsEngine:
                     role_overrides=(ov,),
                 )
 
+            leaf_has_agentive = bool(sel is not None and sel.has_agentive)
             is_venue = head_role in {
                 "CONCRETE_HEAD",
                 "POLYMORPHIC_COMMERCIAL",
                 "ADDRESS_HEAD",
-            } or (sel is not None and sel.has_agentive and cid is not None)
+            } or (leaf_has_agentive and cid is not None)
             return _EvalState(
                 start_token=node.start_token,
                 end_token=node.end_token,
@@ -1070,6 +1095,7 @@ class TurkishCompositionalSemanticsEngine:
                 head_behavior=head_role,
                 concept_ids=(cid,) if cid is not None else (),
                 is_complete_venue=is_venue,
+                has_agentive=leaf_has_agentive,
             )
 
         # --- Recursive evaluation of binary children ---
@@ -1711,11 +1737,35 @@ class TurkishCompositionalSemanticsEngine:
                     head_behavior="CONTAINER_HEAD",
                     concept_ids=left.concept_ids,
                     is_complete_venue=True,
+                    has_agentive=left.has_agentive,
                     coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
                     operator="GOVERN_CONTAINER",
                     role_overrides=(*left.role_overrides, *right.role_overrides),
                     trace=(*left.trace, *right.trace, trace_step),
                     semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.25, 4),
+                )
+            if left.has_agentive:
+                trace_step = (
+                    f"GOVERN_CONTAINER: ontoloji-dışı uzmanlık öbeği [{left.raw_text}] (-CI), "
+                    f"saydam baş '{right.raw_text}' üzerinde yönetici rolünü üstlendi"
+                )
+                return _EvalState(
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                    head_token_index=head_idx,
+                    head_lemma=head_lem,
+                    head_behavior="CONTAINER_HEAD",
+                    concept_ids=(),
+                    specializing_mod_idx=left.head_token_index,
+                    specializing_mod_lemma=left.head_lemma,
+                    is_complete_venue=True,
+                    has_agentive=True,
+                    coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
+                    operator="GOVERN_CONTAINER",
+                    role_overrides=(*left.role_overrides, *right.role_overrides),
+                    trace=(*left.trace, *right.trace, trace_step),
+                    semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.14, 4),
                 )
 
         # 4E. SUBTYPE_OR_SPONSOR for Opaque Concrete Heads ("Devlet Hastanesi", "İş Bankası Müzesi")
@@ -1766,6 +1816,81 @@ class TurkishCompositionalSemanticsEngine:
                 semantic_bonus=round(
                     left.semantic_bonus + right.semantic_bonus + sponsor_bonus, 4
                 ),
+            )
+
+        # 4F. APPOSITIVE_PROFESSION_NAME (Left-headed Turkish occupation/agentive + proper person name:
+        #     "Hamsici Osman", "Lastikçi Fatih", "[Hurdacı Hüseyin'in] Mekanı", "Kebapçı Mehmet")
+        right_sel = (
+            selected_per_token[right.head_token_index]
+            if (
+                right.head_token_index is not None
+                and 0 <= right.head_token_index < len(selected_per_token)
+            )
+            else None
+        )
+        right_has_poss3 = bool(right_sel is not None and right_sel.has_possessive_3sg)
+        if (
+            left.has_agentive
+            and head_beh
+            not in {
+                "CONCRETE_HEAD",
+                "POLYMORPHIC_COMMERCIAL",
+                "CONTAINER_HEAD",
+                "ADDRESS_HEAD",
+                "SPATIAL_REL",
+                "INSTRUMENTAL",
+                "CONJ",
+                "POSTP_INST",
+                "MULTI_VENUE",
+            }
+            and not right.concept_ids
+            and not right_has_poss3
+        ):
+            app_overrides: list[TokenRoleOverride] = [
+                *left.role_overrides,
+                *right.role_overrides,
+            ]
+            for k in range(left.start_token, left.end_token):
+                app_overrides.append(
+                    TokenRoleOverride(
+                        token_index=k,
+                        phrase_role="PRIMARY_HEAD",
+                        role_weight_multiplier=1.10,
+                        role_explanation=(
+                            f"Sol-başlı meslek/uzmanlık eki (-CI) başı '{left.raw_text}'"
+                        ),
+                    )
+                )
+            for k in range(right.start_token, right.end_token):
+                app_overrides.append(
+                    TokenRoleOverride(
+                        token_index=k,
+                        phrase_role="PROPER_BRAND_OR_NAME",
+                        role_weight_multiplier=0.25,
+                        role_explanation=(
+                            f"Uzmanlık başı '{left.raw_text}' yanındaki özel kişi/işletme adı '{right.raw_text}'"
+                        ),
+                    )
+                )
+            trace_step = (
+                f"APPOSITIVE_PROFESSION_NAME: Meslek/uzmanlık başı '{left.raw_text}' (-CI) + "
+                f"özel ad '{right.raw_text}' → sol-başlı uzmanlık işletmesi (+0.20)"
+            )
+            return _EvalState(
+                start_token=node.start_token,
+                end_token=node.end_token,
+                raw_text=node.raw_text,
+                head_token_index=left.head_token_index,
+                head_lemma=left.head_lemma,
+                head_behavior="CONCRETE_HEAD",
+                concept_ids=left.concept_ids,
+                is_complete_venue=True,
+                has_agentive=True,
+                coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
+                operator="APPOSITIVE_PROFESSION_NAME",
+                role_overrides=tuple(app_overrides),
+                trace=(*left.trace, *right.trace, trace_step),
+                semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.20, 4),
             )
 
         # Default fallback propagation

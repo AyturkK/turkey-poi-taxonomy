@@ -5371,6 +5371,8 @@ _CONTAINER_HEAD_LEMMAS: frozenset[str] = frozenset(
         "kurum",
         "ev",
         "yer",
+        "mekan",
+        "mekân",
         "ofis",
         "büro",
         "atölye",

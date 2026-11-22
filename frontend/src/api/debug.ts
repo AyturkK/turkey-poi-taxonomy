@@ -573,10 +573,15 @@ export interface TokenProvenanceAndWSD {
   normalized: string
   is_typo_corrected: boolean
   typo_original_surface: string | null
+  layer2_hypothesis_count: number
+  layer2_competing_chains: string[]
+  cyk_assigned_categories: string[]
   raw_top_chain: string | null
+  raw_top_head_role: string | null
   raw_top_sense_label: string | null
   raw_top_concept_id: string | null
   raw_top_prob: number | null
+  cond_top_head_role: string | null
   cond_top_sense_label: string | null
   cond_top_concept_id: string | null
   cond_top_prob: number | null
@@ -587,6 +592,51 @@ export interface TokenProvenanceAndWSD {
   final_phrase_role: string
   final_role_multiplier: number
   final_role_reason: string
+}
+
+export interface DecisionFactorDebug {
+  source_layer: 'L1_L2_MORPH' | 'L3A_CYK' | 'L3B_OPERATOR' | 'L3B_COHESION' | 'L4_TYPO'
+  kind: string
+  delta: number
+  span_text: string
+  explanation_tr: string
+}
+
+export interface ExtractedSubtreePatternDebug {
+  start_token: number
+  end_token: number
+  raw_text: string
+  cyk_rule: string
+  cyk_rule_label_tr: string
+  cyk_category: string
+  is_root: boolean
+  parent_rule: string | null
+  left_text: string
+  right_text: string
+  exact_signature: string
+  canonical_pattern: string
+  peeled_boundary_case: string | null
+  operator: string
+  operator_label_tr: string
+  left_semantic_role_tr: string
+  right_semantic_role_tr: string
+  semantic_role_tr: string
+  concept_ids: string[]
+  head_lemma: string | null
+  head_surface: string | null
+  depth: number
+}
+
+export interface UpstreamLayerHandoff {
+  token_count: number
+  ambiguous_morph_token_count: number
+  oov_token_count: number
+  typo_corrected_token_count: number
+  cyk_atomic_unit_count: number
+  cyk_strict_tree_count: number
+  cyk_total_trees_received: number
+  used_relaxed_grammar: boolean
+  handoff_note_tr: string
 }
 
 export interface SemanticTreeNodeDebug {
@@ -675,6 +725,8 @@ export interface SemanticCandidateDebug {
   root_rule: string
   root_rule_label_tr: string
   semantic_pattern_tr: string
+  domain_root: string
+  domain_root_label_tr: string
   structural_prior: number
   semantic_bonus: number
   entity_cohesion_bonus: number
@@ -682,6 +734,9 @@ export interface SemanticCandidateDebug {
   posterior_prob: number
   is_location_only_reference: boolean
   is_colloquial_fallback: boolean
+  decision_verdict_tr: string
+  decision_factors: DecisionFactorDebug[]
+  grammatical_subtrees: ExtractedSubtreePatternDebug[]
   composed_concept_ids: string[]
   discovery_candidates: string[]
   cohesion_notes: string[]
@@ -708,6 +763,7 @@ export interface SemanticsDebugResponse {
   wsd_shifted_count: number
   total_cyk_trees_evaluated: number
   operator_counts_winner: Record<string, number>
+  upstream_summary: UpstreamLayerHandoff
   timings_ms: SemanticsDebugTimings
   token_provenance_and_wsd: TokenProvenanceAndWSD[]
   candidates: SemanticCandidateDebug[]
@@ -718,4 +774,166 @@ export function runSemanticsDebug(
   signal?: AbortSignal,
 ): Promise<SemanticsDebugResponse> {
   return postDebugJson<SemanticsDebugResponse>('/api/debug/semantics', payload, signal)
+}
+
+// ---------------------------------------------------------------------------
+// Stage 3 Batch: Multi-POI Pattern Induction & Semantic Specialization
+// ---------------------------------------------------------------------------
+
+export interface SemanticsBatchDebugRequest {
+  texts: string[]
+  grammar_mode?: CYKGrammarMode
+  max_candidate_trees?: number
+  softmax_temperature?: number
+  min_pattern_support?: number
+}
+
+export interface BatchPOISummary {
+  poi_index: number
+  raw_text: string
+  selected_clause_text: string
+  active_grammar_used: 'strict' | 'relaxed'
+  used_relaxed_fallback: boolean
+  has_typo_corrected_tokens: boolean
+  candidate_count: number
+  winner_brackets: string | null
+  winner_posterior: number
+  winner_semantic_pattern_tr: string
+  winner_domain_root: string
+  winner_domain_root_label_tr: string
+  winner_concept_ids: string[]
+  is_location_only_reference: boolean
+  extracted_grammatical_patterns: string[]
+  discovery_candidates: string[]
+}
+
+export interface GrammaticalPatternInstanceDebug {
+  poi_index: number
+  poi_text: string
+  matched_span: string
+  left_text: string
+  right_text: string
+  exact_signature: string
+  cyk_rule: string
+  cyk_rule_label_tr: string
+  is_root: boolean
+  parent_rule: string | null
+  peeled_boundary_case: string | null
+  candidate_rank: number
+  candidate_posterior: number
+  operator: string
+  operator_label_tr: string
+  left_semantic_role_tr: string
+  right_semantic_role_tr: string
+  domain_root: string
+  domain_root_label_tr: string
+  concept_id: string | null
+  concept_label_tr: string | null
+  head_surface: string | null
+  head_lemma: string | null
+}
+
+export interface SemanticSpecializationGroupDebug {
+  domain_root: string
+  domain_root_label_tr: string
+  concept_ids: string[]
+  concept_labels_tr: string[]
+  poi_count: number
+  weighted_support: number
+  example_spans: string[]
+  example_pois: string[]
+  head_terms: string[]
+}
+
+export interface InductiveConceptProposalDebug {
+  candidate_term: string
+  source_poi: string
+  matched_span: string
+  shared_grammatical_pattern: string
+  induced_semantic_frame_tr: string
+  inferred_role_tr: string
+  anchor_examples: string[]
+  anchor_domains: string[]
+  confidence: number
+  rationale_tr: string
+}
+
+export interface MinedGrammaticalPatternDebug {
+  pattern_id: string
+  canonical_pattern: string
+  exact_variants: string[]
+  cyk_rules: string[]
+  poi_support: number
+  weighted_support: number
+  root_match_count: number
+  nested_match_count: number
+  induced_semantic_frame_tr: string
+  dominant_operators: string[]
+  unique_domain_count: number
+  semantic_divergence_entropy: number
+  semantic_specialization_summary_tr: string
+  specializations: SemanticSpecializationGroupDebug[]
+  instances: GrammaticalPatternInstanceDebug[]
+  inductive_proposals: InductiveConceptProposalDebug[]
+}
+
+export interface WeightedConceptEmergenceDebug {
+  concept_text: string
+  raw_poi_count: number
+  winner_poi_count: number
+  alt_only_poi_count: number
+  weighted_support: number
+  max_posterior: number
+  status: 'strong_recurring' | 'emerging_candidate' | 'low_prob_alternative'
+  status_label_tr: string
+  example_pois: string[]
+  source_brackets: string[]
+}
+
+export interface SemanticsBatchDebugResponse {
+  total_pois: number
+  parsed_pois: number
+  total_candidate_trees_evaluated: number
+  total_subtrees_extracted: number
+  recurring_pattern_count: number
+  min_pattern_support: number
+  grammar_mode_requested: CYKGrammarMode
+  softmax_temperature: number
+  total_ms: number
+  poi_summaries: BatchPOISummary[]
+  grammatical_patterns: MinedGrammaticalPatternDebug[]
+  inductive_proposals: InductiveConceptProposalDebug[]
+  weighted_concept_emergence: WeightedConceptEmergenceDebug[]
+}
+
+export interface SemanticsCorpusSampleResponse {
+  source: string
+  total_available: number
+  samples: string[]
+}
+
+export function runSemanticsBatchDebug(
+  payload: SemanticsBatchDebugRequest,
+  signal?: AbortSignal,
+): Promise<SemanticsBatchDebugResponse> {
+  return postDebugJson<SemanticsBatchDebugResponse>(
+    '/api/debug/semantics/batch',
+    payload,
+    signal,
+    25_000,
+  )
+}
+
+export async function fetchSemanticsCorpusSample(
+  limit = 15,
+  seed = 42,
+): Promise<SemanticsCorpusSampleResponse> {
+  const resp = await fetch(
+    `/api/debug/semantics/corpus-sample?limit=${encodeURIComponent(limit)}&seed=${encodeURIComponent(seed)}`,
+    { cache: 'no-store' },
+  )
+  if (!resp.ok) {
+    throw new Error(`Derlem örneği yüklenemedi (HTTP ${resp.status})`)
+  }
+  return (await resp.json()) as SemanticsCorpusSampleResponse
 }

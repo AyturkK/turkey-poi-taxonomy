@@ -2921,6 +2921,7 @@ COMPOSITION_OPERATOR_LABELS_TR: dict[str, str] = {
     "SPECIALIZE_POLYMORPHIC": "Çok-Biçimli Ticari Baş Özelleştirmesi",
     "GOVERN_CONTAINER": "Saydam / Taşıyıcı Baş Yönetimi",
     "SUBTYPE_OR_SPONSOR": "Somut Baş Alt-Tür / Kurum Tamlayanı",
+    "APPOSITIVE_PROFESSION_NAME": "Meslek / Uzmanlık (-CI) + Özel Ad İşletmesi",
     "COMPOUND_TEMPLATE": "Kayıtlı Bileşik Kavram Şablonu",
     "SHARED_HEAD_COORDINATION": "Ortak Başlı Eşgüdüm Dağıtımı (ve/ile)",
     "MULTI_VENUE_COORDINATION": "Çoklu Mekân Eşgüdümü (Çok-Etiketli)",
@@ -2956,10 +2957,15 @@ class TokenProvenanceAndWSDDTO(BaseModel):
     normalized: str
     is_typo_corrected: bool
     typo_original_surface: str | None = None
+    layer2_hypothesis_count: int = 0
+    layer2_competing_chains: list[str] = Field(default_factory=list)
+    cyk_assigned_categories: list[str] = Field(default_factory=list)
     raw_top_chain: str | None = None
+    raw_top_head_role: str | None = None
     raw_top_sense_label: str | None = None
     raw_top_concept_id: str | None = None
     raw_top_prob: float | None = None
+    cond_top_head_role: str | None = None
     cond_top_sense_label: str | None = None
     cond_top_concept_id: str | None = None
     cond_top_prob: float | None = None
@@ -2970,6 +2976,51 @@ class TokenProvenanceAndWSDDTO(BaseModel):
     final_phrase_role: str
     final_role_multiplier: float
     final_role_reason: str
+
+
+class DecisionFactorDebugDTO(BaseModel):
+    source_layer: Literal["L1_L2_MORPH", "L3A_CYK", "L3B_OPERATOR", "L3B_COHESION", "L4_TYPO"]
+    kind: str
+    delta: float
+    span_text: str
+    explanation_tr: str
+
+
+class ExtractedSubtreePatternDebugDTO(BaseModel):
+    start_token: int
+    end_token: int
+    raw_text: str
+    cyk_rule: str
+    cyk_rule_label_tr: str
+    cyk_category: str
+    is_root: bool
+    parent_rule: str | None = None
+    left_text: str
+    right_text: str
+    exact_signature: str
+    canonical_pattern: str
+    peeled_boundary_case: str | None = None
+    operator: str
+    operator_label_tr: str
+    left_semantic_role_tr: str
+    right_semantic_role_tr: str
+    semantic_role_tr: str
+    concept_ids: list[str] = Field(default_factory=list)
+    head_lemma: str | None = None
+    head_surface: str | None = None
+    depth: int = 1
+
+
+class UpstreamLayerHandoffDTO(BaseModel):
+    token_count: int = 0
+    ambiguous_morph_token_count: int = 0
+    oov_token_count: int = 0
+    typo_corrected_token_count: int = 0
+    cyk_atomic_unit_count: int = 0
+    cyk_strict_tree_count: int = 0
+    cyk_total_trees_received: int = 0
+    used_relaxed_grammar: bool = False
+    handoff_note_tr: str = ""
 
 
 class SemanticTreeNodeDebugDTO(BaseModel):
@@ -3061,6 +3112,8 @@ class SemanticCandidateDebugDTO(BaseModel):
     root_rule: str
     root_rule_label_tr: str
     semantic_pattern_tr: str
+    domain_root: str = "unseen"
+    domain_root_label_tr: str = ""
     structural_prior: float
     semantic_bonus: float
     entity_cohesion_bonus: float
@@ -3068,6 +3121,9 @@ class SemanticCandidateDebugDTO(BaseModel):
     posterior_prob: float
     is_location_only_reference: bool
     is_colloquial_fallback: bool
+    decision_verdict_tr: str = ""
+    decision_factors: list[DecisionFactorDebugDTO] = Field(default_factory=list)
+    grammatical_subtrees: list[ExtractedSubtreePatternDebugDTO] = Field(default_factory=list)
     composed_concept_ids: list[str] = Field(default_factory=list)
     discovery_candidates: list[str] = Field(default_factory=list)
     cohesion_notes: list[str] = Field(default_factory=list)
@@ -3094,9 +3150,157 @@ class SemanticsDebugResponse(BaseModel):
     wsd_shifted_count: int = 0
     total_cyk_trees_evaluated: int = 0
     operator_counts_winner: dict[str, int] = Field(default_factory=dict)
+    upstream_summary: UpstreamLayerHandoffDTO = Field(default_factory=UpstreamLayerHandoffDTO)
     timings_ms: SemanticsDebugTimingsDTO
     token_provenance_and_wsd: list[TokenProvenanceAndWSDDTO] = Field(default_factory=list)
     candidates: list[SemanticCandidateDebugDTO] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Stage 3 Batch DTOs: Multi-POI Pattern Induction & Semantic Specialization
+# ---------------------------------------------------------------------------
+
+
+class SemanticsBatchDebugRequest(BaseModel):
+    """Multi-POI batch request for unsupervised grammatical-to-semantic pattern mining."""
+
+    texts: list[str] = Field(
+        default_factory=lambda: [
+            "Hamsici Osman",
+            "Lastikçi Fatih",
+            "Hurdacı Hüseyin'in Mekanı",
+        ],
+        min_length=1,
+        max_length=60,
+    )
+    grammar_mode: Literal["auto", "strict", "relaxed"] = "auto"
+    max_candidate_trees: int = Field(default=12, ge=1, le=20)
+    softmax_temperature: float = Field(default=0.25, ge=0.05, le=2.0)
+    min_pattern_support: int = Field(default=2, ge=1, le=20)
+
+
+class BatchPOISummaryDTO(BaseModel):
+    poi_index: int
+    raw_text: str
+    selected_clause_text: str
+    active_grammar_used: Literal["strict", "relaxed"]
+    used_relaxed_fallback: bool
+    has_typo_corrected_tokens: bool
+    candidate_count: int
+    winner_brackets: str | None = None
+    winner_posterior: float = 0.0
+    winner_semantic_pattern_tr: str = ""
+    winner_domain_root: str = "unseen"
+    winner_domain_root_label_tr: str = ""
+    winner_concept_ids: list[str] = Field(default_factory=list)
+    is_location_only_reference: bool = False
+    extracted_grammatical_patterns: list[str] = Field(default_factory=list)
+    discovery_candidates: list[str] = Field(default_factory=list)
+
+
+class GrammaticalPatternInstanceDebugDTO(BaseModel):
+    poi_index: int
+    poi_text: str
+    matched_span: str
+    left_text: str
+    right_text: str
+    exact_signature: str
+    cyk_rule: str
+    cyk_rule_label_tr: str
+    is_root: bool
+    parent_rule: str | None = None
+    peeled_boundary_case: str | None = None
+    candidate_rank: int
+    candidate_posterior: float
+    operator: str
+    operator_label_tr: str
+    left_semantic_role_tr: str
+    right_semantic_role_tr: str
+    domain_root: str
+    domain_root_label_tr: str
+    concept_id: str | None = None
+    concept_label_tr: str | None = None
+    head_surface: str | None = None
+    head_lemma: str | None = None
+
+
+class SemanticSpecializationGroupDebugDTO(BaseModel):
+    domain_root: str
+    domain_root_label_tr: str
+    concept_ids: list[str] = Field(default_factory=list)
+    concept_labels_tr: list[str] = Field(default_factory=list)
+    poi_count: int
+    weighted_support: float
+    example_spans: list[str] = Field(default_factory=list)
+    example_pois: list[str] = Field(default_factory=list)
+    head_terms: list[str] = Field(default_factory=list)
+
+
+class InductiveConceptProposalDebugDTO(BaseModel):
+    candidate_term: str
+    source_poi: str
+    matched_span: str
+    shared_grammatical_pattern: str
+    induced_semantic_frame_tr: str
+    inferred_role_tr: str
+    anchor_examples: list[str] = Field(default_factory=list)
+    anchor_domains: list[str] = Field(default_factory=list)
+    confidence: float
+    rationale_tr: str
+
+
+class MinedGrammaticalPatternDebugDTO(BaseModel):
+    pattern_id: str
+    canonical_pattern: str
+    exact_variants: list[str] = Field(default_factory=list)
+    cyk_rules: list[str] = Field(default_factory=list)
+    poi_support: int
+    weighted_support: float
+    root_match_count: int
+    nested_match_count: int
+    induced_semantic_frame_tr: str
+    dominant_operators: list[str] = Field(default_factory=list)
+    unique_domain_count: int
+    semantic_divergence_entropy: float
+    semantic_specialization_summary_tr: str
+    specializations: list[SemanticSpecializationGroupDebugDTO] = Field(default_factory=list)
+    instances: list[GrammaticalPatternInstanceDebugDTO] = Field(default_factory=list)
+    inductive_proposals: list[InductiveConceptProposalDebugDTO] = Field(default_factory=list)
+
+
+class WeightedConceptEmergenceDebugDTO(BaseModel):
+    concept_text: str
+    raw_poi_count: int
+    winner_poi_count: int
+    alt_only_poi_count: int
+    weighted_support: float
+    max_posterior: float
+    status: Literal["strong_recurring", "emerging_candidate", "low_prob_alternative"]
+    status_label_tr: str
+    example_pois: list[str] = Field(default_factory=list)
+    source_brackets: list[str] = Field(default_factory=list)
+
+
+class SemanticsBatchDebugResponse(BaseModel):
+    total_pois: int
+    parsed_pois: int
+    total_candidate_trees_evaluated: int
+    total_subtrees_extracted: int
+    recurring_pattern_count: int
+    min_pattern_support: int
+    grammar_mode_requested: Literal["auto", "strict", "relaxed"]
+    softmax_temperature: float
+    total_ms: float
+    poi_summaries: list[BatchPOISummaryDTO] = Field(default_factory=list)
+    grammatical_patterns: list[MinedGrammaticalPatternDebugDTO] = Field(default_factory=list)
+    inductive_proposals: list[InductiveConceptProposalDebugDTO] = Field(default_factory=list)
+    weighted_concept_emergence: list[WeightedConceptEmergenceDebugDTO] = Field(default_factory=list)
+
+
+class SemanticsCorpusSampleResponse(BaseModel):
+    source: str
+    total_available: int
+    samples: list[str] = Field(default_factory=list)
 
 
 def _serialize_semantic_tree(node: object) -> SemanticTreeNodeDebugDTO:
@@ -3142,12 +3346,18 @@ def _count_tree_operators(node: SemanticTreeNodeDebugDTO, counter: Counter[str])
 def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugResponse:
     """Run deep Stage-3 developer trace: Layer-3B compositional semantics over ALL candidate CYK trees."""
 
+    from poi_classifier.domain.pattern_induction import (
+        DOMAIN_ROOT_LABELS_TR,
+        build_candidate_decision_audit,
+        extract_subtree_patterns_from_candidate,
+    )
     from poi_classifier.domain.turkish_morphosyntax import _is_toponym_token
 
     t_start = perf_counter()
     inducer = _get_inducer()
     resolver = inducer.morphosyntax
     assert resolver is not None
+    ont_roots = resolver.semantics_engine.ontology_root_by_id
 
     text = payload.text.strip()
     if not text:
@@ -3248,6 +3458,7 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         c_start=c_start,
         eff_idx=eff_idx,
     )
+    eval_pool_limit = max(payload.max_candidate_trees, 28)
     strict_trees = _NP_CHART_PARSER._run_cyk(
         units,
         binary_rules=_STRICT_BINARY_RULES_MULTI,
@@ -3257,7 +3468,7 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
     used_relaxed = False
     if payload.grammar_mode == "strict":
         active_grammar: Literal["strict", "relaxed"] = "strict"
-        chosen_trees = strict_trees[: payload.max_candidate_trees]
+        chosen_trees = strict_trees[:eval_pool_limit]
     elif payload.grammar_mode == "relaxed":
         active_grammar = "relaxed"
         relaxed_trees = _NP_CHART_PARSER._run_cyk(
@@ -3266,12 +3477,12 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
             max_trees_per_cell=20,
             is_fallback=True,
         )
-        chosen_trees = relaxed_trees[: payload.max_candidate_trees]
+        chosen_trees = relaxed_trees[:eval_pool_limit]
         used_relaxed = True
     else:
         if strict_trees:
             active_grammar = "strict"
-            chosen_trees = strict_trees[: payload.max_candidate_trees]
+            chosen_trees = strict_trees[:eval_pool_limit]
         else:
             active_grammar = "relaxed"
             relaxed_trees = _NP_CHART_PARSER._run_cyk(
@@ -3280,13 +3491,20 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
                 max_trees_per_cell=20,
                 is_fallback=True,
             )
-            chosen_trees = relaxed_trees[: payload.max_candidate_trees]
+            chosen_trees = relaxed_trees[:eval_pool_limit]
             used_relaxed = bool(relaxed_trees)
     cyk_ms = (perf_counter() - t_cyk) * 1000.0
 
+    # Map token_index -> CYK assigned leaf categories for upstream transparency
+    cyk_cats_by_tok: dict[int, list[str]] = {}
+    for u in units:
+        cats = list(u.categories)
+        for k in range(u.start_token, u.end_token):
+            cyk_cats_by_tok[k] = cats
+
     # Run Layer-3B compositional semantics over ALL candidate trees (no premature deletion!)
     t_sem = perf_counter()
-    evaluated = resolver.semantics_engine.evaluate_all_trees(
+    evaluated_all = resolver.semantics_engine.evaluate_all_trees(
         chosen_trees,
         clause_start=c_start,
         clause_end=c_end,
@@ -3298,15 +3516,33 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         toponym_indices=toponym_indices,
         softmax_temperature=payload.softmax_temperature,
     )
+    # Keep top max_candidate_trees while preserving normalized posterior sum == 1.0
+    evaluated = evaluated_all[: payload.max_candidate_trees]
+    if len(evaluated_all) > len(evaluated) and evaluated:
+        from dataclasses import replace as _dc_replace
+
+        p_sum = sum(c.posterior_prob for c in evaluated) or 1.0
+        evaluated = [
+            _dc_replace(c, posterior_prob=round(c.posterior_prob / p_sum, 4))
+            for c in evaluated
+        ]
     sem_ms = (perf_counter() - t_sem) * 1000.0
 
-    # Token-level Provenance & WSD shift audit (Layer 2 raw vs Layer 3 contextual)
+    # Token-level Provenance, Upstream Layer 1-2/3A Handoff & WSD shift audit
     token_wsd_dtos: list[TokenProvenanceAndWSDDTO] = []
     has_any_typo = False
+    typo_count = 0
+    oov_count = 0
+    ambiguous_morph_count = 0
     wsd_shifted_count = 0
     for idx in range(c_start, c_end):
         tok_an = analysis.tokens[idx]
-        raw_top = raw_hyps_per_token[idx][0] if raw_hyps_per_token[idx] else None
+        tok_hyps = raw_hyps_per_token[idx] if idx < len(raw_hyps_per_token) else ()
+        if not tok_hyps:
+            oov_count += 1
+        elif len(tok_hyps) >= 2:
+            ambiguous_morph_count += 1
+        raw_top = tok_hyps[0] if tok_hyps else None
         cond_top = tok_an.selected_hypothesis
         is_typo = bool(
             (raw_top is not None and raw_top.segmentation.is_typo_corrected)
@@ -3314,6 +3550,7 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         )
         if is_typo:
             has_any_typo = True
+            typo_count += 1
         raw_cid = raw_top.sense.concept_id if (raw_top and raw_top.sense) else None
         cond_cid = cond_top.sense.concept_id if (cond_top and cond_top.sense) else None
         raw_lbl = raw_top.sense.label if (raw_top and raw_top.sense) else None
@@ -3327,6 +3564,12 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         )
         if shifted:
             wsd_shifted_count += 1
+
+        competing_chains = [
+            f"{h.format_chain(include_functions=True)} ({h.combined_word_prob:.2f})"
+            for h in tok_hyps[:4]
+        ]
+
         token_wsd_dtos.append(
             TokenProvenanceAndWSDDTO(
                 token_index=idx,
@@ -3338,10 +3581,15 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
                     if (raw_top and raw_top.segmentation.is_typo_corrected)
                     else None
                 ),
+                layer2_hypothesis_count=len(tok_hyps),
+                layer2_competing_chains=competing_chains,
+                cyk_assigned_categories=cyk_cats_by_tok.get(idx, []),
                 raw_top_chain=raw_top.format_chain(include_functions=True) if raw_top else None,
+                raw_top_head_role=raw_top.effective_head_role if raw_top else None,
                 raw_top_sense_label=raw_lbl,
                 raw_top_concept_id=raw_cid,
                 raw_top_prob=raw_p,
+                cond_top_head_role=cond_top.effective_head_role if cond_top else None,
                 cond_top_sense_label=cond_lbl,
                 cond_top_concept_id=cond_cid,
                 cond_top_prob=cond_p,
@@ -3355,6 +3603,7 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
             )
         )
 
+    winner_eval = evaluated[0] if evaluated else None
     candidate_dtos: list[SemanticCandidateDebugDTO] = []
     for cand in evaluated:
         interp = cand.interpretation
@@ -3364,6 +3613,27 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
             for cid in s.composed_concept_ids:
                 if cid not in all_cids:
                     all_cids.append(cid)
+
+        if interp.is_location_only_reference:
+            dom_root = "location_only"
+        elif all_cids:
+            dom_root = ont_roots.get(all_cids[0], all_cids[0].split(".")[0])
+        else:
+            dom_root = "unseen"
+        dom_root_lbl = DOMAIN_ROOT_LABELS_TR.get(dom_root, dom_root)
+
+        assert winner_eval is not None
+        decision_factors, verdict_tr = build_candidate_decision_audit(
+            cand,
+            winner_eval,
+            used_relaxed=used_relaxed,
+        )
+        extracted_subs = extract_subtree_patterns_from_candidate(
+            cand.semantic_tree,
+            raw_tokens=raw_tokens,
+            raw_hyps_per_token=raw_hyps_per_token,
+        )
+
         candidate_dtos.append(
             SemanticCandidateDebugDTO(
                 rank=cand.rank,
@@ -3375,6 +3645,8 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
                     interp.winning_root_rule, interp.winning_root_rule  # type: ignore[arg-type]
                 ),
                 semantic_pattern_tr=cand.semantic_pattern_tr,
+                domain_root=dom_root,
+                domain_root_label_tr=dom_root_lbl,
                 structural_prior=cand.structural_prior,
                 semantic_bonus=cand.semantic_bonus,
                 entity_cohesion_bonus=cand.entity_cohesion_bonus,
@@ -3382,6 +3654,48 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
                 posterior_prob=cand.posterior_prob,
                 is_location_only_reference=interp.is_location_only_reference,
                 is_colloquial_fallback=cand.is_colloquial_fallback,
+                decision_verdict_tr=verdict_tr,
+                decision_factors=[
+                    DecisionFactorDebugDTO(
+                        source_layer=f.source_layer,
+                        kind=f.kind,
+                        delta=f.delta,
+                        span_text=f.span_text,
+                        explanation_tr=f.explanation_tr,
+                    )
+                    for f in decision_factors
+                ],
+                grammatical_subtrees=[
+                    ExtractedSubtreePatternDebugDTO(
+                        start_token=sub.start_token,
+                        end_token=sub.end_token,
+                        raw_text=sub.raw_text,
+                        cyk_rule=sub.cyk_rule,
+                        cyk_rule_label_tr=GRAMMAR_RULE_LABELS_TR.get(
+                            sub.cyk_rule, sub.cyk_rule  # type: ignore[arg-type]
+                        ),
+                        cyk_category=sub.cyk_category,
+                        is_root=sub.is_root,
+                        parent_rule=sub.parent_rule,
+                        left_text=sub.left_text,
+                        right_text=sub.right_text,
+                        exact_signature=sub.exact_signature,
+                        canonical_pattern=sub.canonical_pattern,
+                        peeled_boundary_case=sub.peeled_boundary_case,
+                        operator=sub.operator,
+                        operator_label_tr=COMPOSITION_OPERATOR_LABELS_TR.get(
+                            sub.operator, sub.operator
+                        ),
+                        left_semantic_role_tr=sub.left_semantic_role_tr,
+                        right_semantic_role_tr=sub.right_semantic_role_tr,
+                        semantic_role_tr=sub.semantic_role_tr,
+                        concept_ids=list(sub.concept_ids),
+                        head_lemma=sub.head_lemma,
+                        head_surface=sub.head_surface,
+                        depth=sub.depth,
+                    )
+                    for sub in extracted_subs
+                ],
                 composed_concept_ids=all_cids,
                 discovery_candidates=list(cand.discovery_candidates),
                 cohesion_notes=list(cand.cohesion_notes),
@@ -3463,6 +3777,24 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
     if candidate_dtos:
         _count_tree_operators(candidate_dtos[0].semantic_tree, op_counter)
 
+    handoff_note = (
+        f"Katman 1-2: {c_end - c_start} belirteç ({ambiguous_morph_count} çoklu-kök/ek belirsizliği, "
+        f"{oov_count} sözlük-dışı/özel ad, {typo_count} yazım onarımı) → "
+        f"Katman 3A CYK: {len(units)} atomik birimden {len(chosen_trees)} sözdizimi ağacı "
+        f"({active_grammar}) üretildi → Katman 3B: {len(candidate_dtos)} dal olasılıksal olarak değerlendirildi."
+    )
+    upstream_summary = UpstreamLayerHandoffDTO(
+        token_count=c_end - c_start,
+        ambiguous_morph_token_count=ambiguous_morph_count,
+        oov_token_count=oov_count,
+        typo_corrected_token_count=typo_count,
+        cyk_atomic_unit_count=len(units),
+        cyk_strict_tree_count=len(strict_trees),
+        cyk_total_trees_received=len(chosen_trees),
+        used_relaxed_grammar=used_relaxed,
+        handoff_note_tr=handoff_note,
+    )
+
     total_ms = (perf_counter() - t_start) * 1000.0
     return SemanticsDebugResponse(
         raw_text=text,
@@ -3478,6 +3810,7 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         wsd_shifted_count=wsd_shifted_count,
         total_cyk_trees_evaluated=len(candidate_dtos),
         operator_counts_winner=dict(op_counter.most_common()),
+        upstream_summary=upstream_summary,
         timings_ms=SemanticsDebugTimingsDTO(
             morphology_ms=round(morph_ms, 3),
             cyk_ms=round(cyk_ms, 3),
@@ -3486,4 +3819,386 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         ),
         token_provenance_and_wsd=token_wsd_dtos,
         candidates=candidate_dtos,
+    )
+
+
+def inspect_semantics_batch_debug(
+    payload: SemanticsBatchDebugRequest,
+) -> SemanticsBatchDebugResponse:
+    """Run Stage-3 multi-POI batch analysis + two-stage grammatical-to-semantic pattern induction."""
+
+    from dataclasses import replace as _dc_replace
+
+    from poi_classifier.domain.pattern_induction import (
+        DOMAIN_ROOT_LABELS_TR,
+        BatchPOIInput,
+        extract_subtree_patterns_from_candidate,
+        induce_batch_grammatical_and_semantic_patterns,
+    )
+    from poi_classifier.domain.turkish_morphosyntax import _is_toponym_token
+
+    t_start = perf_counter()
+    inducer = _get_inducer()
+    resolver = inducer.morphosyntax
+    assert resolver is not None
+    ont_roots = resolver.semantics_engine.ontology_root_by_id
+    ont_labels = {cid: spec.label for cid, spec in inducer.specs_by_id.items()}
+
+    clean_texts = [t.strip() for t in payload.texts if t and t.strip()]
+    batch_inputs: list[BatchPOIInput] = []
+    poi_summaries: list[BatchPOISummaryDTO] = []
+    eval_pool_limit = max(payload.max_candidate_trees, 24)
+
+    for poi_idx, text in enumerate(clean_texts):
+        analysis = resolver.analyze_phrase(text)
+        raw_tokens = [t.raw_token for t in analysis.tokens]
+        norm_tokens = [t.normalized_token for t in analysis.tokens]
+        raw_hyps_per_token = [
+            resolver.wrapper.process_word_with_fallback(tok) for tok in raw_tokens
+        ]
+        selected_per_token = [t.selected_hypothesis for t in analysis.tokens]
+
+        if not raw_tokens:
+            continue
+
+        clauses = analysis.clause_boundaries or ((0, len(raw_tokens)),)
+        c_start, c_end = clauses[-1]
+        eff_idx = c_end - 1
+        while (
+            eff_idx >= c_start
+            and analysis.tokens[eff_idx].phrase_role == "PEELED_LEGAL_SHELL"
+        ):
+            eff_idx -= 1
+        if eff_idx < c_start:
+            eff_idx = c_end - 1
+
+        title_indices, person_indices = resolver._identify_honorific_and_person_indices(
+            c_start=c_start,
+            eff_idx=eff_idx,
+            c_end=c_end,
+            norm_tokens=norm_tokens,
+            selected_per_token=selected_per_token,
+            include_head_as_person=False,
+        )
+        toponym_indices = {
+            idx
+            for idx in range(len(raw_tokens))
+            if _is_toponym_token(norm_tokens[idx], selected_per_token[idx])
+        }
+
+        units = _NP_CHART_PARSER.build_atomic_units(
+            raw_text=text,
+            raw_tokens=raw_tokens,
+            raw_hyps_per_token=raw_hyps_per_token,
+            c_start=c_start,
+            eff_idx=eff_idx,
+        )
+        strict_trees = _NP_CHART_PARSER._run_cyk(
+            units,
+            binary_rules=_STRICT_BINARY_RULES_MULTI,
+            max_trees_per_cell=20,
+            is_fallback=False,
+        )
+        used_relaxed = False
+        if payload.grammar_mode == "strict":
+            active_grammar: Literal["strict", "relaxed"] = "strict"
+            chosen_trees = strict_trees[:eval_pool_limit]
+        elif payload.grammar_mode == "relaxed":
+            active_grammar = "relaxed"
+            relaxed_trees = _NP_CHART_PARSER._run_cyk(
+                units,
+                binary_rules=_RELAXED_BINARY_RULES_MULTI,
+                max_trees_per_cell=20,
+                is_fallback=True,
+            )
+            chosen_trees = relaxed_trees[:eval_pool_limit]
+            used_relaxed = True
+        else:
+            if strict_trees:
+                active_grammar = "strict"
+                chosen_trees = strict_trees[:eval_pool_limit]
+            else:
+                active_grammar = "relaxed"
+                relaxed_trees = _NP_CHART_PARSER._run_cyk(
+                    units,
+                    binary_rules=_RELAXED_BINARY_RULES_MULTI,
+                    max_trees_per_cell=20,
+                    is_fallback=True,
+                )
+                chosen_trees = relaxed_trees[:eval_pool_limit]
+                used_relaxed = bool(relaxed_trees)
+
+        evaluated_all = resolver.semantics_engine.evaluate_all_trees(
+            chosen_trees,
+            clause_start=c_start,
+            clause_end=c_end,
+            raw_tokens=raw_tokens,
+            norm_tokens=norm_tokens,
+            selected_per_token=selected_per_token,
+            title_indices=title_indices,
+            titled_person_indices=person_indices,
+            toponym_indices=toponym_indices,
+            softmax_temperature=payload.softmax_temperature,
+        )
+        evaluated = evaluated_all[: payload.max_candidate_trees]
+        if len(evaluated_all) > len(evaluated) and evaluated:
+            p_sum = sum(c.posterior_prob for c in evaluated) or 1.0
+            evaluated = [
+                _dc_replace(c, posterior_prob=round(c.posterior_prob / p_sum, 4))
+                for c in evaluated
+            ]
+
+        has_typo = any(
+            (raw_hyps_per_token[k] and raw_hyps_per_token[k][0].segmentation.is_typo_corrected)
+            for k in range(c_start, c_end)
+        )
+
+        winner = evaluated[0] if evaluated else None
+        winner_cids: list[str] = []
+        winner_pats: list[str] = []
+        if winner is not None:
+            for s in winner.interpretation.subject_entities:
+                for cid in s.composed_concept_ids:
+                    if cid not in winner_cids:
+                        winner_cids.append(cid)
+            winner_subs = extract_subtree_patterns_from_candidate(
+                winner.semantic_tree,
+                raw_tokens=raw_tokens,
+                raw_hyps_per_token=raw_hyps_per_token,
+            )
+            winner_pats = list(dict.fromkeys(sub.canonical_pattern for sub in winner_subs))
+
+        if winner is not None and winner.interpretation.is_location_only_reference:
+            w_dom = "location_only"
+        elif winner_cids:
+            w_dom = ont_roots.get(winner_cids[0], winner_cids[0].split(".")[0])
+        else:
+            w_dom = "unseen"
+
+        poi_summaries.append(
+            BatchPOISummaryDTO(
+                poi_index=poi_idx,
+                raw_text=text,
+                selected_clause_text=" ".join(raw_tokens[c_start : eff_idx + 1]),
+                active_grammar_used=active_grammar,
+                used_relaxed_fallback=used_relaxed,
+                has_typo_corrected_tokens=has_typo,
+                candidate_count=len(evaluated),
+                winner_brackets=(
+                    winner.interpretation.winning_tree_brackets if winner is not None else None
+                ),
+                winner_posterior=winner.posterior_prob if winner is not None else 0.0,
+                winner_semantic_pattern_tr=(
+                    winner.semantic_pattern_tr if winner is not None else ""
+                ),
+                winner_domain_root=w_dom,
+                winner_domain_root_label_tr=DOMAIN_ROOT_LABELS_TR.get(w_dom, w_dom),
+                winner_concept_ids=winner_cids,
+                is_location_only_reference=(
+                    winner.interpretation.is_location_only_reference
+                    if winner is not None
+                    else False
+                ),
+                extracted_grammatical_patterns=winner_pats,
+                discovery_candidates=(
+                    list(winner.discovery_candidates) if winner is not None else []
+                ),
+            )
+        )
+
+        batch_inputs.append(
+            BatchPOIInput(
+                poi_index=poi_idx,
+                poi_text=text,
+                raw_tokens=raw_tokens,
+                raw_hyps_per_token=raw_hyps_per_token,
+                candidates=evaluated,
+                clause_start=c_start,
+            )
+        )
+
+    induction = induce_batch_grammatical_and_semantic_patterns(
+        batch_inputs,
+        ontology_root_by_id=ont_roots,
+        ontology_label_by_id=ont_labels,
+        min_pattern_support=payload.min_pattern_support,
+    )
+
+    def _ser_proposal(p: object) -> InductiveConceptProposalDebugDTO:
+        from poi_classifier.domain.pattern_induction import InductiveConceptProposal
+
+        assert isinstance(p, InductiveConceptProposal)
+        return InductiveConceptProposalDebugDTO(
+            candidate_term=p.candidate_term,
+            source_poi=p.source_poi,
+            matched_span=p.matched_span,
+            shared_grammatical_pattern=p.shared_grammatical_pattern,
+            induced_semantic_frame_tr=p.induced_semantic_frame_tr,
+            inferred_role_tr=p.inferred_role_tr,
+            anchor_examples=list(p.anchor_examples),
+            anchor_domains=list(p.anchor_domains),
+            confidence=p.confidence,
+            rationale_tr=p.rationale_tr,
+        )
+
+    pat_dtos = [
+        MinedGrammaticalPatternDebugDTO(
+            pattern_id=pat.pattern_id,
+            canonical_pattern=pat.canonical_pattern,
+            exact_variants=list(pat.exact_variants),
+            cyk_rules=list(pat.cyk_rules),
+            poi_support=pat.poi_support,
+            weighted_support=pat.weighted_support,
+            root_match_count=pat.root_match_count,
+            nested_match_count=pat.nested_match_count,
+            induced_semantic_frame_tr=pat.induced_semantic_frame_tr,
+            dominant_operators=list(pat.dominant_operators),
+            unique_domain_count=pat.unique_domain_count,
+            semantic_divergence_entropy=pat.semantic_divergence_entropy,
+            semantic_specialization_summary_tr=pat.semantic_specialization_summary_tr,
+            specializations=[
+                SemanticSpecializationGroupDebugDTO(
+                    domain_root=sg.domain_root,
+                    domain_root_label_tr=sg.domain_root_label_tr,
+                    concept_ids=list(sg.concept_ids),
+                    concept_labels_tr=list(sg.concept_labels_tr),
+                    poi_count=sg.poi_count,
+                    weighted_support=sg.weighted_support,
+                    example_spans=list(sg.example_spans),
+                    example_pois=list(sg.example_pois),
+                    head_terms=list(sg.head_terms),
+                )
+                for sg in pat.specializations
+            ],
+            instances=[
+                GrammaticalPatternInstanceDebugDTO(
+                    poi_index=inst.poi_index,
+                    poi_text=inst.poi_text,
+                    matched_span=inst.matched_span,
+                    left_text=inst.left_text,
+                    right_text=inst.right_text,
+                    exact_signature=inst.exact_signature,
+                    cyk_rule=inst.cyk_rule,
+                    cyk_rule_label_tr=GRAMMAR_RULE_LABELS_TR.get(
+                        inst.cyk_rule, inst.cyk_rule  # type: ignore[arg-type]
+                    ),
+                    is_root=inst.is_root,
+                    parent_rule=inst.parent_rule,
+                    peeled_boundary_case=inst.peeled_boundary_case,
+                    candidate_rank=inst.candidate_rank,
+                    candidate_posterior=inst.candidate_posterior,
+                    operator=inst.operator,
+                    operator_label_tr=COMPOSITION_OPERATOR_LABELS_TR.get(
+                        inst.operator, inst.operator
+                    ),
+                    left_semantic_role_tr=inst.left_semantic_role_tr,
+                    right_semantic_role_tr=inst.right_semantic_role_tr,
+                    domain_root=inst.domain_root,
+                    domain_root_label_tr=inst.domain_root_label_tr,
+                    concept_id=inst.concept_id,
+                    concept_label_tr=inst.concept_label_tr,
+                    head_surface=inst.head_surface,
+                    head_lemma=inst.head_lemma,
+                )
+                for inst in pat.instances
+            ],
+            inductive_proposals=[_ser_proposal(p) for p in pat.inductive_proposals],
+        )
+        for pat in induction.grammatical_patterns
+    ]
+
+    parsed_count = sum(1 for s in poi_summaries if s.candidate_count > 0)
+    total_ms = round((perf_counter() - t_start) * 1000.0, 3)
+
+    return SemanticsBatchDebugResponse(
+        total_pois=len(poi_summaries),
+        parsed_pois=parsed_count,
+        total_candidate_trees_evaluated=induction.total_candidate_trees_scanned,
+        total_subtrees_extracted=induction.total_subtrees_extracted,
+        recurring_pattern_count=induction.recurring_pattern_count,
+        min_pattern_support=payload.min_pattern_support,
+        grammar_mode_requested=payload.grammar_mode,
+        softmax_temperature=payload.softmax_temperature,
+        total_ms=total_ms,
+        poi_summaries=poi_summaries,
+        grammatical_patterns=pat_dtos,
+        inductive_proposals=[_ser_proposal(p) for p in induction.inductive_proposals],
+        weighted_concept_emergence=[
+            WeightedConceptEmergenceDebugDTO(
+                concept_text=wc.concept_text,
+                raw_poi_count=wc.raw_poi_count,
+                winner_poi_count=wc.winner_poi_count,
+                alt_only_poi_count=wc.alt_only_poi_count,
+                weighted_support=wc.weighted_support,
+                max_posterior=wc.max_posterior,
+                status=wc.status,
+                status_label_tr=wc.status_label_tr,
+                example_pois=list(wc.example_pois),
+                source_brackets=list(wc.source_brackets),
+            )
+            for wc in induction.weighted_concept_emergence
+        ],
+    )
+
+
+def get_semantics_corpus_sample(
+    *,
+    limit: int = 15,
+    seed: int = 42,
+) -> SemanticsCorpusSampleResponse:
+    """Return a clean sample of real Turkish POI names from the local benchmark snapshot."""
+
+    import json
+    from pathlib import Path
+    import random
+
+    bounded = max(3, min(limit, 40))
+    repo_root = Path(__file__).resolve().parents[3]
+    sample_candidates = [
+        repo_root / "data" / "interim" / "benchmark-gen-seed-2026-n-100" / "blind-sample-seed-2026-n-100-5ef5ef03.json",
+        repo_root / "data" / "interim" / "benchmark" / "blind-sample-seed-2026-n-30-5ef5ef03.json",
+    ]
+    for path in sample_candidates:
+        if not path.exists():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            raw_pois = payload.get("pois", []) if isinstance(payload, dict) else []
+            names: list[str] = []
+            seen: set[str] = set()
+            for row in raw_pois:
+                nm = str(row.get("name", "")).strip() if isinstance(row, dict) else ""
+                if not nm or nm in seen or len(nm.split()) < 2 or len(nm) > 64:
+                    continue
+                seen.add(nm)
+                names.append(nm)
+            if names:
+                rng = random.Random(seed)
+                chosen = rng.sample(names, min(bounded, len(names)))
+                return SemanticsCorpusSampleResponse(
+                    source=path.name,
+                    total_available=len(names),
+                    samples=chosen,
+                )
+        except Exception:
+            continue
+
+    fallback = [
+        "Hamsici Osman",
+        "Lastikçi Fatih",
+        "Hurdacı Hüseyin'in Mekanı",
+        "Dr Behçet Uz Çocuk Hastanesi",
+        "Prof. Dr. Ahmet Kaya Çocuk Hastanesi",
+        "Yatağan devlet hastanesi karşısında medikal market",
+        "Adliye karşısı avukatlık bürosu",
+        "Belediye yanı oto yıkama",
+        "Kemal'in Yeri",
+        "Hasan'ın Yeri",
+        "Döner ve İskender Salonu",
+        "İş Bankası Müzesi",
+    ]
+    return SemanticsCorpusSampleResponse(
+        source="curated-turkish-poi-fallback",
+        total_available=len(fallback),
+        samples=fallback[:bounded],
     )

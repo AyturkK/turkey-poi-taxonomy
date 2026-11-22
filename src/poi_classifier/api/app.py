@@ -36,10 +36,15 @@ from poi_classifier.api.debug_inspector import (
     CYKDebugResponse,
     MorphologyDebugRequest,
     MorphologyDebugResponse,
+    SemanticsBatchDebugRequest,
+    SemanticsBatchDebugResponse,
+    SemanticsCorpusSampleResponse,
     SemanticsDebugRequest,
     SemanticsDebugResponse,
+    get_semantics_corpus_sample,
     inspect_cyk_debug,
     inspect_morphology_debug,
+    inspect_semantics_batch_debug,
     inspect_semantics_debug,
 )
 from poi_classifier.api.experiment_lab import (
@@ -332,3 +337,30 @@ def run_debug_semantics(payload: SemanticsDebugRequest) -> SemanticsDebugRespons
     """Developer-grade Stage 3 Layer-3B compositional semantics tree, N-best distribution & WSD trace."""
 
     return inspect_semantics_debug(payload)
+
+
+@app.post(
+    "/api/debug/semantics/batch",
+    response_model=SemanticsBatchDebugResponse,
+    tags=["developer-debug"],
+)
+def run_debug_semantics_batch(
+    payload: SemanticsBatchDebugRequest,
+) -> SemanticsBatchDebugResponse:
+    """Multi-POI Stage 3 batch trace: unsupervised grammatical subtree mining & semantic specialization."""
+
+    return inspect_semantics_batch_debug(payload)
+
+
+@app.get(
+    "/api/debug/semantics/corpus-sample",
+    response_model=SemanticsCorpusSampleResponse,
+    tags=["developer-debug"],
+)
+def read_debug_semantics_corpus_sample(
+    limit: int = 15,
+    seed: int = 42,
+) -> SemanticsCorpusSampleResponse:
+    """Return a reproducible sample of real Turkish POI names for Stage 3 batch pattern exploration."""
+
+    return get_semantics_corpus_sample(limit=limit, seed=seed)

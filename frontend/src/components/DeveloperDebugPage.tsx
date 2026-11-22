@@ -47,12 +47,12 @@ const DEBUG_STAGES: StageMeta[] = [
   {
     id: 'semantics',
     num: 'ADIM 03',
-    title: 'Bileşimsel Anlambilim Ağacı',
-    layerTag: 'Katman 3B · 5 Operatör',
+    title: 'Anlambilim & Örüntü Keşfi',
+    layerTag: 'Katman 3B · Tekli + Çoklu',
     status: 'live',
     statusLabel: 'AKTİF',
     summary:
-      'Tüm aday CYK ağaçlarının olasılıksal anlamsal puanlaması, WSD kaymaları, WHAT/WHERE çerçeveleri ve keşif adayları.',
+      'Önceki katman girdileri, aday dağılımı, karar gerekçeleri ve çoklu POI üzerinden saf dilbilgisel → anlamsal örüntü keşfi.',
   },
   {
     id: 'evidence',

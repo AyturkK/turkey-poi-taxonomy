@@ -515,3 +515,112 @@ def test_debug_semantics_nbest_distribution_and_compositional_operators() -> Non
     d_typo = resp_typo.json()
     assert d_typo["has_typo_corrected_tokens"] is True
     assert d_typo["token_provenance_and_wsd"][0]["is_typo_corrected"] is True
+
+    # 6. Upstream handoff, itemized decision factors, and grammatical subtree extraction
+    #    on "Hurdacı Hüseyin'in Mekanı"
+    resp_hurda = client.post(
+        "/api/debug/semantics",
+        json={"text": "Hurdacı Hüseyin'in Mekanı"},
+    )
+    assert resp_hurda.status_code == 200
+    d_hurda = resp_hurda.json()
+    assert d_hurda["upstream_summary"]["token_count"] >= 3
+    assert d_hurda["upstream_summary"]["handoff_note_tr"]
+    assert d_hurda["token_provenance_and_wsd"][0]["layer2_competing_chains"]
+    assert d_hurda["token_provenance_and_wsd"][0]["cyk_assigned_categories"]
+
+    w_hurda = d_hurda["candidates"][0]
+    assert w_hurda["brackets"] == "[[Hurdacı Hüseyin'in] Mekanı]"
+    assert w_hurda["decision_verdict_tr"]
+    assert any(f["kind"] == "APPOSITIVE_PROFESSION_NAME" for f in w_hurda["decision_factors"])
+    assert "hurdacı" in w_hurda["discovery_candidates"]
+    # Internal subtree [Hurdacı Hüseyin'in] abstracts outer +GEN into canonical [NOUN+AGENTIVE(-CI)] + [NOM_BARE]
+    assert any(
+        sub["canonical_pattern"] == "[NOUN+AGENTIVE(-CI)] + [NOM_BARE]"
+        and sub["is_root"] is False
+        and sub["peeled_boundary_case"] == "GEN"
+        for sub in w_hurda["grammatical_subtrees"]
+    )
+
+
+def test_debug_semantics_batch_two_stage_grammatical_to_semantic_induction() -> None:
+    """Two-stage unsupervised induction: pure grammatical subtree unification + semantic domain divergence."""
+
+    # 1. Core user benchmark: Hamsici Osman, Lastikçi Fatih, Hurdacı Hüseyin'in Mekanı
+    resp = client.post(
+        "/api/debug/semantics/batch",
+        json={
+            "texts": [
+                "Hamsici Osman",
+                "Lastikçi Fatih",
+                "Hurdacı Hüseyin'in Mekanı",
+            ],
+            "min_pattern_support": 2,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total_pois"] == 3
+    assert data["parsed_pois"] == 3
+    assert data["recurring_pattern_count"] >= 1
+
+    # All 3 POIs must automatically unify on the EXACT same pure grammatical pattern
+    # ([NOUN+AGENTIVE(-CI)] + [NOM_BARE]) — 2 root matches + 1 nested match inside DEFINITE_COMPOUND!
+    ag_pats = [
+        p
+        for p in data["grammatical_patterns"]
+        if p["canonical_pattern"] == "[NOUN+AGENTIVE(-CI)] + [NOM_BARE]"
+    ]
+    assert ag_pats
+    ag = ag_pats[0]
+    assert ag["poi_support"] == 3
+    assert ag["root_match_count"] == 2
+    assert ag["nested_match_count"] == 1
+
+    # Stage B semantic layer must specialize the SAME grammatical pattern into distinct domains:
+    # food (hamsici), services (lastikçi), and unseen discovery candidate (hurdacı)!
+    dom_roots = {sg["domain_root"] for sg in ag["specializations"]}
+    assert {"food", "services", "unseen"} <= dom_roots
+
+    # Structural-analogy induction must propose "hurdacı" as a Meslek/Uzmanlık candidate
+    assert any(
+        prop["candidate_term"] == "hurdacı"
+        and prop["shared_grammatical_pattern"] == "[NOUN+AGENTIVE(-CI)] + [NOM_BARE]"
+        for prop in data["inductive_proposals"]
+    )
+
+    # 2. Multi-branch weighted concept emergence across titled-person hospital POIs:
+    #    recurring "çocuk hastanesi" accumulates stronger weighted support than one-off split "uz çocuk hastanesi"
+    resp_hosp = client.post(
+        "/api/debug/semantics/batch",
+        json={
+            "texts": [
+                "Dr Behçet Uz Çocuk Hastanesi",
+                "Prof. Dr. Ahmet Kaya Çocuk Hastanesi",
+            ],
+            "max_candidate_trees": 14,
+            "min_pattern_support": 2,
+        },
+    )
+    assert resp_hosp.status_code == 200
+    d_hosp = resp_hosp.json()
+    assert any(
+        p["canonical_pattern"] == "[NOM_BARE] + [NOUN+POSS3]" and p["poi_support"] == 2
+        for p in d_hosp["grammatical_patterns"]
+    )
+    by_concept = {
+        c["concept_text"]: c for c in d_hosp["weighted_concept_emergence"]
+    }
+    assert "çocuk hastanesi" in by_concept
+    assert "uz çocuk hastanesi" in by_concept
+    assert (
+        by_concept["çocuk hastanesi"]["weighted_support"]
+        > by_concept["uz çocuk hastanesi"]["weighted_support"]
+    )
+    assert by_concept["uz çocuk hastanesi"]["alt_only_poi_count"] >= 1
+
+    # 3. Corpus sample endpoint returns clean Turkish POI names
+    resp_sample = client.get("/api/debug/semantics/corpus-sample?limit=8&seed=7")
+    assert resp_sample.status_code == 200
+    d_sample = resp_sample.json()
+    assert 3 <= len(d_sample["samples"]) <= 8

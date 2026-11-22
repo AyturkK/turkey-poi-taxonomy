@@ -1267,3 +1267,227 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Stage 3: Mode Switcher, Upstream Handoff, Decision Audit & Batch Pattern Induction */
+.dbg-mode-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #dfe8e0;
+}
+
+.dbg-mode-toggle {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: #edf4ef;
+  border: 1px solid #cce0d2;
+  gap: 4px;
+}
+
+.dbg-mode-btn {
+  padding: 7px 14px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: #365749;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.dbg-mode-btn:hover {
+  background: rgba(27, 94, 74, 0.08);
+}
+
+.dbg-mode-btn--active {
+  background: #173f35;
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(16, 48, 39, 0.18);
+}
+
+.dbg-upstream-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #f3f9f5 0%, #eef5f9 100%);
+  border: 1px solid #c9ddd1;
+}
+
+.dbg-upstream-note {
+  font-size: 12px;
+  color: #20463b;
+  line-height: 1.5;
+}
+
+.dbg-decision-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 10px;
+  background: #f5faf7;
+  border: 1px solid #c9dfd1;
+}
+
+.dbg-decision-verdict {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #143a31;
+  line-height: 1.5;
+}
+
+.dbg-factor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dbg-factor-row {
+  display: grid;
+  grid-template-columns: 112px 74px 1fr;
+  gap: 10px;
+  align-items: start;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #ffffff;
+  border: 1px solid #dde8e0;
+  font-size: 11.5px;
+}
+
+.dbg-factor-delta {
+  font-weight: 700;
+  text-align: right;
+}
+
+.dbg-factor-delta--pos {
+  color: #166642;
+}
+
+.dbg-factor-delta--neg {
+  color: #9e2f1e;
+}
+
+.dbg-batch-textarea {
+  width: 100%;
+  min-height: 122px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid #bfd1c4;
+  background: #fbfdfb;
+  color: #13352f;
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.dbg-batch-textarea:focus {
+  outline: none;
+  border-color: #1b5e4a;
+  box-shadow: 0 0 0 3px rgba(27, 94, 74, 0.14);
+}
+
+.dbg-pat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px 17px;
+  border-radius: 11px;
+  background: #ffffff;
+  border: 1.5px solid #cde0d3;
+}
+
+.dbg-pat-card--recurring {
+  border-color: #246f55;
+  box-shadow: 0 2px 6px rgba(19, 53, 47, 0.05);
+}
+
+.dbg-pat-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dbg-pat-formula {
+  font-size: 14px;
+  font-weight: 700;
+  color: #11342d;
+  background: #edf6f0;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid #c3dccb;
+}
+
+.dbg-pat-bridge {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dbg-pat-stage-box {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #f7faf8;
+  border: 1px solid #d9e6dd;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dbg-pat-stage-box--sem {
+  background: #f3f8fc;
+  border-color: #c8dced;
+}
+
+.dbg-spec-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.dbg-spec-card {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #d4e3d9;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dbg-spec-card--unseen {
+  background: #fffbf2;
+  border-color: #e8cf97;
+}
+
+.dbg-proposal-banner {
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #fef9eb 0%, #f3fbf5 100%);
+  border: 1px solid #dfcb91;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+@media (max-width: 780px) {
+  .dbg-pat-bridge {
+    grid-template-columns: 1fr;
+  }
+  .dbg-factor-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .dbg-factor-delta {
+    text-align: left;
+  }
+}
