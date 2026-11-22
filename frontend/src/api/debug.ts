@@ -291,24 +291,65 @@ export interface MorphologyDebugResponse {
   tokens: TokenMorphologyDebug[]
 }
 
-export async function runMorphologyDebug(
+async function postDebugJson<T>(
+  url: string,
+  payload: unknown,
+  externalSignal?: AbortSignal,
+  timeoutMs = 15_000,
+): Promise<T> {
+  const controller = new AbortController()
+  let timedOut = false
+  const timer = window.setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+
+  const onExternalAbort = () => controller.abort()
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      window.clearTimeout(timer)
+      controller.abort()
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+  }
+
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    })
+    if (!response.ok) {
+      throw new Error(`Debug API hatası (HTTP ${response.status}) — ${url}`)
+    }
+    return (await response.json()) as T
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(
+        `Backend sunucusu (127.0.0.1:8000) ${Math.round(timeoutMs / 1000)} sn içinde yanıt vermedi (${url}). ` +
+          'Lütfen arka planda çakışan eski uvicorn süreçlerini veya sunucu durumunu kontrol edin.',
+      )
+    }
+    throw err
+  } finally {
+    window.clearTimeout(timer)
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort)
+    }
+  }
+}
+
+export function runMorphologyDebug(
   payload: MorphologyDebugRequest,
   signal?: AbortSignal,
 ): Promise<MorphologyDebugResponse> {
-  const response = await fetch('/api/debug/morphology', {
-    method: 'POST',
-    cache: 'no-store',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-    signal,
-  })
-  if (!response.ok) {
-    throw new Error(`Debug API hatası (HTTP ${response.status})`)
-  }
-  return (await response.json()) as MorphologyDebugResponse
+  return postDebugJson<MorphologyDebugResponse>('/api/debug/morphology', payload, signal)
 }
 
 // ---------------------------------------------------------------------------
@@ -500,24 +541,11 @@ export interface CYKDebugResponse {
   complete_trees: CYKCompleteTreeDebug[]
 }
 
-export async function runCYKDebug(
+export function runCYKDebug(
   payload: CYKDebugRequest,
   signal?: AbortSignal,
 ): Promise<CYKDebugResponse> {
-  const response = await fetch('/api/debug/cyk', {
-    method: 'POST',
-    cache: 'no-store',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-    signal,
-  })
-  if (!response.ok) {
-    throw new Error(`CYK Debug API hatası (HTTP ${response.status})`)
-  }
-  return (await response.json()) as CYKDebugResponse
+  return postDebugJson<CYKDebugResponse>('/api/debug/cyk', payload, signal)
 }
 
 // ---------------------------------------------------------------------------
@@ -685,22 +713,9 @@ export interface SemanticsDebugResponse {
   candidates: SemanticCandidateDebug[]
 }
 
-export async function runSemanticsDebug(
+export function runSemanticsDebug(
   payload: SemanticsDebugRequest,
   signal?: AbortSignal,
 ): Promise<SemanticsDebugResponse> {
-  const response = await fetch('/api/debug/semantics', {
-    method: 'POST',
-    cache: 'no-store',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-    signal,
-  })
-  if (!response.ok) {
-    throw new Error(`Semantics Debug API hatası (HTTP ${response.status})`)
-  }
-  return (await response.json()) as SemanticsDebugResponse
+  return postDebugJson<SemanticsDebugResponse>('/api/debug/semantics', payload, signal)
 }

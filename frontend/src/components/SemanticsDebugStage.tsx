@@ -81,9 +81,13 @@ export function SemanticsDebugStage({
         setSelectedNode(resp.candidates[0]?.semantic_tree ?? null)
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return
-        setError(err instanceof Error ? err.message : 'Anlambilim debug hatası.')
+        if (abortRef.current === controller) {
+          setError(err instanceof Error ? err.message : 'Anlambilim debug hatası.')
+        }
       } finally {
-        setLoading(false)
+        if (abortRef.current === controller) {
+          setLoading(false)
+        }
       }
     },
     [sharedText, grammarMode, clauseIndex, softmaxTemp],

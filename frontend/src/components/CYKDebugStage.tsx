@@ -102,9 +102,13 @@ export function CYKDebugStage({ sharedText, onSharedTextChange }: CYKDebugStageP
         setSelectedCellKey(n > 0 ? `0:${n}` : null)
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return
-        setError(err instanceof Error ? err.message : 'Bilinmeyen CYK debug hatası.')
+        if (abortRef.current === controller) {
+          setError(err instanceof Error ? err.message : 'Bilinmeyen CYK debug hatası.')
+        }
       } finally {
-        setLoading(false)
+        if (abortRef.current === controller) {
+          setLoading(false)
+        }
       }
     },
     [sharedText, grammarMode, clauseIndex, maxTreesPerCell, includeRejected],

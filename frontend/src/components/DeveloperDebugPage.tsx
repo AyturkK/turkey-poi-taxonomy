@@ -179,9 +179,13 @@ export function DeveloperDebugPage() {
         if (err instanceof DOMException && err.name === 'AbortError') {
           return
         }
-        setError(err instanceof Error ? err.message : 'Bilinmeyen hata oluştu.')
+        if (abortRef.current === controller) {
+          setError(err instanceof Error ? err.message : 'Bilinmeyen hata oluştu.')
+        }
       } finally {
-        setLoading(false)
+        if (abortRef.current === controller) {
+          setLoading(false)
+        }
       }
     },
     [inputText, economyLambda, enableTypo, typoPenalty, includeRejectedDfs],
