@@ -63,7 +63,9 @@ from poi_classifier.domain.turkish_morphosyntax import (
     _resolve_bound_harmony_stem,
     _suffix_transition_prob,
     classify_typo_match_kind,
+    compute_lexicalization_economy_prior,
     diagnose_suffix_phonology,
+    is_unconditional_honorific_title,
 )
 from poi_classifier.domain.turkish_np_grammar import (
     GRAMMAR_RULE_LABELS_TR,
@@ -74,6 +76,7 @@ from poi_classifier.domain.turkish_np_grammar import (
     SyntaxTreeNode,
     TurkishNPChartParser,
     _APOSTROPHE_GENITIVE_SURFACES,
+    _APOSTROPHE_INFLECTION_MAP,
     _CASE_SUFFIX_FUNCTIONS,
     _COORDINATOR_SURFACES,
     _ILE_SURFACES,
@@ -836,6 +839,7 @@ def _audit_layer2_scoring(
         )
         return empty_audit, []
 
+    has_exact_whole_word = any(len(seg.suffixes) == 0 for seg in segmentations)
     raw_records: list[tuple[dict[str, object], float]] = []
 
     for seg in segmentations:
@@ -926,7 +930,6 @@ def _audit_layer2_scoring(
                     curr_pos = app.resulting_pos
 
                 n_deriv = sum(1 for a in applied if a.function in _DERIVATIONAL_FUNCTIONS)
-                econ_prior = math.exp(-economy_lambda * n_deriv)
                 has_poss = any(a.function == "POSSESSIVE_3SG" for a in applied)
                 has_agent = any(a.function == "AGENTIVE" for a in applied)
 
@@ -938,6 +941,20 @@ def _audit_layer2_scoring(
                     root.senses if root.senses else (None,)
                 )
                 for sense in senses:
+                    has_grounded = (
+                        sense is not None
+                        and sense.concept_id is not None
+                        and not sense.sense_id.startswith("PROPER")
+                    )
+                    econ_prior = compute_lexicalization_economy_prior(
+                        economy_lambda=economy_lambda,
+                        n_deriv=n_deriv,
+                        n_suffixes=len(applied),
+                        root_lemma=root.lemma,
+                        has_grounded_sense=has_grounded,
+                        has_exact_whole_word=has_exact_whole_word,
+                        root_head_role=root.head_role,
+                    )
                     if sense is None:
                         sense_base_prior = 1.0
                         sense_pos_mismatch = False
@@ -2453,40 +2470,35 @@ def _run_cyk_with_chart_trace(
                 rejected_combinations=rejected_list,
             )
 
-    # Exact 7-tier root priority waterfall on top cell chart[0][n]
+    # Unified non-destructive root selection mirroring TurkishNPChartParser._run_cyk:
+    # Tier 1 collects ALL complete phrasal root categories together so Layer 3A never
+    # silently drops valid NP_POSS / NP_BARE / VP parses when another category coexists.
     top_cell = chart[0][n]
     root_pairs: list[tuple[SyntaxTreeNode, str]] = []
     priority_trace: list[CYKRootPriorityStepDTO] = []
 
     tiers: list[tuple[int, list[NPCategory], str, bool]] = [
-        (1, ["POI_PHRASE"], "Konum eklentili tam mekân ifadesi (PP_SPATIAL + Subject NP)", True),
+        (
+            1,
+            ["POI_PHRASE", "NP_POSS", "NP_COORD_MULTI", "NP_BARE", "VP"],
+            "Tüm geçerli tam öbek kökleri birlikte korunur (konum eklentili, tamlama, eşgüdüm, yalın ad, durum-ekli eylem)",
+            True,
+        ),
         (
             2,
-            ["NP_POSS", "NP_COORD_MULTI"],
-            "İyelikli isim tamlaması veya çoklu mekân eşgüdümü (Katman 3B anlam ayrımı için birlikte tutulur)",
-            True,
-        ),
-        (
-            3,
-            ["NP_BARE", "VP"],
-            "Yalın ad öbeği veya durum-ekli tümleç + eylem öbeği (NP_ACC/DAT/ABL/LOC + VERB)",
-            True,
-        ),
-        (
-            4,
             ["PP_SPATIAL"],
             "Yalnızca konum referansı ('Adalet Sarayı Karşısı' / 'Belediye Yanı')",
             True,
         ),
-        (5, ["NP_COORD_BARE"], "Bağımsız eşgüdümlü yalın ad öbeği", True),
-        (6, ["VP"], "Yalın tümleçli eylem öbeği (NP_BARE + VERB)", True),
+        (3, ["NP_COORD_BARE"], "Bağımsız eşgüdümlü yalın ad öbeği", True),
+        (4, ["VP"], "Yalın tümleçli eylem öbeği (NP_BARE + VERB)", True),
         (
-            7,
+            5,
             ["N_POSS3", "NP_ACC", "NP_DAT", "NP_ABL", "NP_LOC", "VERB_HEAD"],
             "Tek sözcüklü çekimli ad veya fiil (yalnızca n = 1)",
             n == 1,
         ),
-        (8, ["NP_GEN"], "Yalnızca ilgi ekli tamlayan parçası", True),
+        (6, ["NP_GEN"], "Yalnızca ilgi ekli tamlayan parçası", True),
     ]
 
     for tier_num, tier_cats, desc, eligible in tiers:
@@ -2494,7 +2506,7 @@ def _run_cyk_with_chart_trace(
         if eligible:
             for c in tier_cats:
                 if c in top_cell:
-                    if tier_num == 3 and c == "VP":
+                    if tier_num == 1 and c == "VP":
                         avail_pairs.extend(
                             item
                             for item in top_cell[c]
@@ -2506,12 +2518,12 @@ def _run_cyk_with_chart_trace(
         if avail_pairs and not root_pairs:
             root_pairs.extend(avail_pairs)
             selected_now = True
-            reason = f"Seçildi: {len(avail_pairs)} tam kök ağacı bulundu."
+            reason = f"Seçildi: {len(avail_pairs)} tam kök ağacı birlikte korundu."
         elif not eligible:
             reason = f"Uygulanmaz ({desc})."
         elif root_pairs:
             reason = (
-                f"Atlandı: üst öncelik kademesi zaten kök seçti (bu kademede {len(avail_pairs)} aday vardı)."
+                f"Atlandı: üst kademe zaten tam öbek kökleri üretti (bu kademede {len(avail_pairs)} aday vardı)."
             )
         else:
             reason = f"Bu kademede tam kapsayan ağaç yok ({desc})."
@@ -2526,7 +2538,7 @@ def _run_cyk_with_chart_trace(
             )
         )
 
-    root_pairs.sort(key=lambda item: (-item[0].structural_prior, item[1]))
+    root_pairs.sort(key=lambda item: (-item[0].structural_prior, item[0].category, item[1]))
     ordered_cells = [
         cell_debug_map[(i, i + span_len)]
         for span_len in range(1, n + 1)
@@ -2695,27 +2707,39 @@ def inspect_cyk_debug(payload: CYKDebugRequest) -> CYKDebugResponse:
                 cursor = acr_end
                 continue
 
-        # 2. Pure orthographic apostrophe-split Turkish genitive clitic ("Hasan'ın", "Usta'nın")
+        # 2. Pure orthographic apostrophe-split Turkish proper-noun inflections
+        #    ("Hasan'ın" -> NP_GEN, "İzmir'de" -> NP_LOC, "Kadıköy'deki" -> ADJP_REL, etc.)
         if cursor + 1 <= eff_idx:
             nxt_norm = normalize_label(raw_tokens[cursor + 1])
-            if nxt_norm in _APOSTROPHE_GENITIVE_SURFACES and _has_apostrophe_between(
+            apos_spec = _APOSTROPHE_INFLECTION_MAP.get(nxt_norm)
+            if apos_spec is not None and _has_apostrophe_between(
                 text, raw_tokens[cursor], raw_tokens[cursor + 1]
             ):
+                apos_cats, apos_funcs = apos_spec
                 fused_text = f"{raw_tokens[cursor]}'{raw_tokens[cursor + 1]}"
-                gen_chain = f"{raw_tokens[cursor]} + -{raw_tokens[cursor + 1]}[GENITIVE]"
+                apos_priors = tuple((c, 1.0) for c in apos_cats)
+                apos_chains = tuple(
+                    (
+                        c,
+                        (
+                            f"{raw_tokens[cursor]}[PROPER_STEM] + -{raw_tokens[cursor + 1]}[{fn}]",
+                        ),
+                    )
+                    for c, fn in zip(apos_cats, apos_funcs)
+                )
                 unit = AtomicNPUnit(
                     start_token=cursor,
                     end_token=cursor + 2,
                     raw_text=fused_text,
-                    categories=("NP_GEN",),
+                    categories=apos_cats,
                     is_atomic_entity=True,
-                    category_priors=(("NP_GEN", 1.0),),
-                    category_chains=(("NP_GEN", (gen_chain,)),),
+                    category_priors=apos_priors,
+                    category_chains=apos_chains,
                 )
                 units.append(unit)
                 f_reason = (
-                    f"Kesme işaretiyle ayrılmış ilgi eki ('{raw_tokens[cursor]}' + '{raw_tokens[cursor + 1]}') "
-                    "saf yazım onarımıyla tek NP_GEN birimi olarak birleştirildi."
+                    f"Kesme işaretiyle ayrılmış özel ad çekimi ('{raw_tokens[cursor]}' + '{raw_tokens[cursor + 1]}') "
+                    f"saf yazım onarımıyla tek {'/'.join(apos_cats)} birimi olarak birleştirildi."
                 )
                 unit_dtos.append(
                     AtomicUnitDebugDTO(
@@ -2730,15 +2754,19 @@ def inspect_cyk_debug(payload: CYKDebugRequest) -> CYKDebugResponse:
                         is_atomic_entity=True,
                         is_numeral=False,
                         categories=list(unit.categories),
-                        lexical_rules=[TurkishNPChartParser._lexical_rule_for_cat("NP_GEN")],
+                        lexical_rules=[
+                            TurkishNPChartParser._lexical_rule_for_cat(c)
+                            for c in unit.categories
+                        ],
                         evidence=[
                             LeafCategoryEvidenceDTO(
                                 source="layer2_hypothesis",
-                                annotated_chain=gen_chain,
-                                assigned_category="NP_GEN",
+                                annotated_chain=f"{raw_tokens[cursor]}[PROPER_STEM] + -{raw_tokens[cursor + 1]}[{fn}]",
+                                assigned_category=c,
                                 status="licensed",
                                 reason_tr=f_reason,
                             )
+                            for c, fn in zip(apos_cats, apos_funcs)
                         ],
                     )
                 )
@@ -3523,19 +3551,28 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         if analysis.tokens[k].phrase_role == "PEELED_LEGAL_SHELL"
     ]
 
-    # Identify honorific titles, titled-person spans, and toponyms (strictly Layer-3B knowledge!)
+    # Strictly unidirectional handoff to Layer 3B (zero upstream legacy WSD leakage):
+    # Use raw Layer 0-2(+4) hypotheses directly and pass candidate vs unconditional titles!
+    raw_selected_per_token = [
+        hyps[0] if hyps else None for hyps in raw_hyps_per_token
+    ]
     title_indices, person_indices = resolver._identify_honorific_and_person_indices(
         c_start=c_start,
         eff_idx=eff_idx,
         c_end=c_end,
         norm_tokens=norm_tokens,
-        selected_per_token=selected_per_token,
+        selected_per_token=raw_selected_per_token,
         include_head_as_person=False,
     )
+    unconditional_title_indices = {
+        idx
+        for idx in title_indices
+        if is_unconditional_honorific_title(norm_tokens[idx])
+    }
     toponym_indices = {
         idx
         for idx in range(len(raw_tokens))
-        if _is_toponym_token(norm_tokens[idx], selected_per_token[idx])
+        if _is_toponym_token(norm_tokens[idx], raw_selected_per_token[idx])
     }
 
     # Run pure Layer-3A CYK to enumerate ALL candidate syntax trees
@@ -3591,15 +3628,11 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         for k in range(u.start_token, u.end_token):
             cyk_cats_by_tok[k] = cats
 
-    # Run Layer-3B 4-Stage Coarse-to-Fine Semantic Evaluation Cascade:
-    #   Stage 1: Hard logical gate (eliminates only impossible trees like orphan titles, transparently)
+    # Run Layer-3B 4-Stage Coarse-to-Fine Semantic Evaluation Cascade on PURE raw Layer 1-2 hyps:
+    #   Stage 1: Hard logical gate (eliminates only unconditional impossibilities, transparently)
     #   Stage 2: Compositional semantic operators & functional slot decomposition
     #   Stage 3: Lexical, conceptual & collocational plausibility (soft probabilistic scoring)
     #   Stage 4: Softmax probabilistic ranking over ALL surviving trees
-    cond_hyps_per_token = [
-        t.hypotheses if t.hypotheses else raw_hyps_per_token[i]
-        for i, t in enumerate(analysis.tokens)
-    ]
     t_sem = perf_counter()
     cascade = resolver.semantics_engine.evaluate_cascade(
         chosen_trees,
@@ -3607,12 +3640,13 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         clause_end=c_end,
         raw_tokens=raw_tokens,
         norm_tokens=norm_tokens,
-        selected_per_token=selected_per_token,
+        selected_per_token=raw_selected_per_token,
         title_indices=title_indices,
         titled_person_indices=person_indices,
         toponym_indices=toponym_indices,
-        hyps_per_token=cond_hyps_per_token,
+        hyps_per_token=raw_hyps_per_token,
         softmax_temperature=payload.softmax_temperature,
+        unconditional_title_indices=unconditional_title_indices,
     )
     evaluated_all = list(cascade.surviving_candidates)
     # Keep top max_candidate_trees while preserving normalized posterior sum == 1.0
@@ -4095,18 +4129,26 @@ def inspect_semantics_batch_debug(
         if eff_idx < c_start:
             eff_idx = c_end - 1
 
+        raw_selected_per_token = [
+            hyps[0] if hyps else None for hyps in raw_hyps_per_token
+        ]
         title_indices, person_indices = resolver._identify_honorific_and_person_indices(
             c_start=c_start,
             eff_idx=eff_idx,
             c_end=c_end,
             norm_tokens=norm_tokens,
-            selected_per_token=selected_per_token,
+            selected_per_token=raw_selected_per_token,
             include_head_as_person=False,
         )
+        unconditional_title_indices = {
+            idx
+            for idx in title_indices
+            if is_unconditional_honorific_title(norm_tokens[idx])
+        }
         toponym_indices = {
             idx
             for idx in range(len(raw_tokens))
-            if _is_toponym_token(norm_tokens[idx], selected_per_token[idx])
+            if _is_toponym_token(norm_tokens[idx], raw_selected_per_token[idx])
         }
 
         units = _NP_CHART_PARSER.build_atomic_units(
@@ -4151,22 +4193,19 @@ def inspect_semantics_batch_debug(
                 chosen_trees = relaxed_trees[:eval_pool_limit]
                 used_relaxed = bool(relaxed_trees)
 
-        cond_hyps_per_token = [
-            t.hypotheses if t.hypotheses else raw_hyps_per_token[i]
-            for i, t in enumerate(analysis.tokens)
-        ]
         evaluated_all = resolver.semantics_engine.evaluate_all_trees(
             chosen_trees,
             clause_start=c_start,
             clause_end=c_end,
             raw_tokens=raw_tokens,
             norm_tokens=norm_tokens,
-            selected_per_token=selected_per_token,
+            selected_per_token=raw_selected_per_token,
             title_indices=title_indices,
             titled_person_indices=person_indices,
             toponym_indices=toponym_indices,
-            hyps_per_token=cond_hyps_per_token,
+            hyps_per_token=raw_hyps_per_token,
             softmax_temperature=payload.softmax_temperature,
+            unconditional_title_indices=unconditional_title_indices,
         )
         evaluated = evaluated_all[: payload.max_candidate_trees]
         if len(evaluated_all) > len(evaluated) and evaluated:

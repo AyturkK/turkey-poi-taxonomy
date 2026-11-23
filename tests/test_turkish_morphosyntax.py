@@ -1185,3 +1185,74 @@ def test_derived_agentive_lik_fused_oov_compounds_and_compound_service_dominance
         assert decs[0].category_id == expected_cid, (
             f"{name}: expected {expected_cid}, got {decs[0].category_id}"
         )
+
+
+def test_step1_clean_upstream_handoff_no_root_pruning_or_prelocking() -> None:
+    """Verify Step 1 clean Layer 1-3A -> Layer 3B handoff invariants (zero per-word patches)."""
+    from poi_classifier.api.debug_inspector import SemanticsDebugRequest, inspect_semantics_debug
+
+    # 1. Non-destructive CYK root collection: "Usta Mehmet'in Yeri" must preserve BOTH
+    #    NP_POSS [[Usta Mehmet'in] Yeri] (#1 winner!) and minority POI_PHRASE (us+-ta),
+    #    never letting POI_PHRASE wipe out NP_POSS before Layer 3B!
+    usta = inspect_semantics_debug(SemanticsDebugRequest(text="Usta Mehmet'in Yeri"))
+    usta_cats = {c.root_category for c in usta.candidates}
+    assert {"NP_POSS", "POI_PHRASE"} <= usta_cats
+    assert usta.candidates[0].brackets == "[[Usta Mehmet'in] Yeri]"
+    assert usta.candidates[0].root_category == "NP_POSS"
+    assert usta.eliminated_candidates == []  # contextual "Usta" is NOT hard-eliminated
+
+    # 2. Same non-destructive guarantee on "Hasta Bakım Merkezi" and "Sucu Ali"
+    hasta = inspect_semantics_debug(SemanticsDebugRequest(text="Hasta Bakım Merkezi"))
+    assert "NP_POSS" in {c.root_category for c in hasta.candidates}
+    assert hasta.candidates[0].root_category == "NP_POSS"
+
+    sucu = inspect_semantics_debug(SemanticsDebugRequest(text="Sucu Ali"))
+    assert {"NP_BARE", "NP_POSS"} <= {c.root_category for c in sucu.candidates}
+    assert sucu.candidates[0].root_category == "NP_BARE"
+    assert sucu.candidates[0].semantic_slots[0].slot_kind == "PROFESSION_AGENTIVE"
+
+    # 3. Whole-word lexicalization vs 2-letter stub + contextual title non-elimination:
+    #    "Hacı Hüseyin'in Yeri" ranks hacı[NOUN] #1 (not ha+-cı!), preserves [Hacı [Hüseyin'in Yeri]]
+    #    without Stage-1 hard elimination, and formats apostrophe-fused stem cleanly.
+    haci = inspect_semantics_debug(SemanticsDebugRequest(text="Hacı Hüseyin'in Yeri"))
+    assert haci.candidates[0].brackets == "[[Hacı Hüseyin'in] Yeri]"
+    assert any(
+        m.annotated_chain == "hacı[NOUN]" for m in haci.candidates[0].leaf_morph_assignments
+    )
+    assert any(
+        c.brackets == "[Hacı [Hüseyin'in Yeri]]" for c in haci.candidates
+    )
+    assert haci.eliminated_candidates == []
+    assert any(
+        m.annotated_chain == "Hüseyin[PROPER_STEM] + -in[GENITIVE]"
+        for m in haci.candidates[0].leaf_morph_assignments
+    )
+
+    # 4. Unconditional abbreviated titles ("Dr") STILL hard-eliminate orphan parses in Stage 1
+    dr = inspect_semantics_debug(SemanticsDebugRequest(text="Dr Behçet Uz Çocuk Hastanesi"))
+    assert len(dr.eliminated_candidates) >= 5
+    assert all(e.elimination_rule_code == "ORPHAN_HONORIFIC_TITLE" for e in dr.eliminated_candidates)
+
+    # 5. Complete Turkish apostrophe proper-noun inflections:
+    #    "Hasan'ın Yeri" -> proper stem (never hasa+-n / haşa+-n),
+    #    "İzmir'de Kafe" -> fused NP_LOC -> POI_PHRASE (never verb "de")
+    hasan = inspect_semantics_debug(SemanticsDebugRequest(text="Hasan'ın Yeri"))
+    assert len(hasan.candidates) == 1
+    assert any(
+        m.annotated_chain == "Hasan[PROPER_STEM] + -ın[GENITIVE]"
+        for m in hasan.candidates[0].leaf_morph_assignments
+    )
+    izmir = inspect_semantics_debug(SemanticsDebugRequest(text="İzmir'de Kafe"))
+    assert izmir.candidates[0].root_category == "POI_PHRASE"
+    assert izmir.candidates[0].brackets == "[İzmir'de Kafe]"
+    assert izmir.candidates[0].composed_concept_ids == ["food.cafe"]
+    assert any(
+        m.annotated_chain == "İzmir[PROPER_STEM] + -de[LOCATIVE]"
+        for m in izmir.candidates[0].leaf_morph_assignments
+    )
+
+    # 6. Zero early WSD leakage into Layer 3B: "Antalya Kebap Salonu" still composes kebab
+    #    purely from raw Layer 1-2 hypotheses!
+    kebap = inspect_semantics_debug(SemanticsDebugRequest(text="Antalya Kebap Salonu"))
+    assert kebap.candidates[0].composed_concept_ids == ["food.restaurants.kebab"]
+    assert kebap.candidates[0].brackets == "[Antalya [Kebap Salonu]]"

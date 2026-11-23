@@ -716,22 +716,52 @@ class TurkishCompositionalSemanticsEngine:
         ambiguous_leaves: list[
             tuple[int, list[ScoredWordHypothesis], float, bool, int]
         ] = []
-        fixed_leaf_choice: dict[int, ScoredWordHypothesis] = {}
+        fixed_leaf_choice: dict[int, ScoredWordHypothesis | None] = {}
+        apos_proper_leaf_chains: dict[int, tuple[str, str]] = {}
 
         for leaf in leaves:
             if leaf.category in {"CONJ", "POSTP_INST"}:
                 continue
-            # For apostrophe-genitive fusions (end - start >= 2), inspect stem token at start_token
+            # For apostrophe-fused proper-noun inflections ("Hasan'ın", "Hüseyin'in", "İzmir'de"),
+            # Turkish orthography explicitly marks the host token as an uninflected proper stem:
+            # clear the split suffix token(s) and NEVER coerce the host into spurious inflected
+            # splits (e.g. "Hasan" -> "hasa + -n[2SG]")!
             idx = leaf.start_token
+            is_apos_fused = (leaf.end_token - leaf.start_token >= 2) and (
+                "'" in leaf.raw_text or "’" in leaf.raw_text
+            )
+            if is_apos_fused:
+                for k in range(leaf.start_token + 1, leaf.end_token):
+                    if 0 <= k < len(base_sel):
+                        base_sel[k] = None
+                        fixed_leaf_choice[k] = None
+                apos_chain = (
+                    leaf.supporting_chains[0]
+                    if leaf.supporting_chains
+                    else f"{raw_tokens[idx]}[PROPER_STEM]"
+                )
+                apos_proper_leaf_chains[idx] = (leaf.raw_text, apos_chain)
+                if 0 <= idx < len(hyps_per_token):
+                    uninflected_stems = [
+                        h
+                        for h in hyps_per_token[idx]
+                        if not h.applied_suffixes and h.combined_word_prob >= 0.05
+                    ]
+                    if uninflected_stems:
+                        fixed_leaf_choice[idx] = uninflected_stems[0]
+                    else:
+                        base_sel[idx] = None
+                        fixed_leaf_choice[idx] = None
+                continue
+
             if not (0 <= idx < len(hyps_per_token)):
                 continue
             tok_hyps = hyps_per_token[idx]
             if not tok_hyps:
                 continue
 
-            is_apos_gen = (leaf.end_token - leaf.start_token >= 2) and leaf.category == "NP_GEN"
-            effective_cat = "NP_BARE" if is_apos_gen else leaf.category
-            eff_chains = () if is_apos_gen else leaf.supporting_chains
+            effective_cat = leaf.category
+            eff_chains = leaf.supporting_chains
 
             compat: list[ScoredWordHypothesis] = []
             for h in tok_hyps:
@@ -883,6 +913,30 @@ class TurkishCompositionalSemanticsEngine:
                 idx = leaf.start_token
                 if not (0 <= idx < len(sel_copy)):
                     continue
+                if idx in apos_proper_leaf_chains:
+                    fused_raw, apos_chain = apos_proper_leaf_chains[idx]
+                    h_stem = sel_copy[idx]
+                    stem_lemma = (
+                        h_stem.root_entry.lemma
+                        if h_stem is not None
+                        else normalize_label(raw_tokens[idx] if idx < len(raw_tokens) else fused_raw)
+                    )
+                    assignments.append(
+                        LeafMorphAssignment(
+                            token_index=idx,
+                            raw_token=fused_raw,
+                            annotated_chain=apos_chain,
+                            lemma=stem_lemma,
+                            effective_pos="NOUN",
+                            effective_head_role="PROPER_OR_AMBIGUOUS",
+                            has_agentive=False,
+                            has_possessive_3sg=(leaf.category == "N_POSS3"),
+                            concept_id=None,
+                            word_prob=1.0,
+                            is_alternative_reading=False,
+                        )
+                    )
+                    continue
                 h = sel_copy[idx]
                 if h is None:
                     continue
@@ -944,12 +998,18 @@ class TurkishCompositionalSemanticsEngine:
         raw_tokens: Sequence[str],
         assigned_sel: Sequence[ScoredWordHypothesis | None],
         title_indices: set[int],
+        unconditional_title_indices: set[int] | None = None,
     ) -> tuple[str, str, str, str] | None:
         """Stage 1 (Hard Logical Gate): detect truly impossible/degenerate structural readings.
 
         Returns ``(rule_code, rule_label_tr, reason_tr, offending_span)`` if the tree
         violates a hard universal Turkish semantic-logical constraint, else ``None``.
         """
+        hard_title_indices = (
+            unconditional_title_indices
+            if unconditional_title_indices is not None
+            else title_indices
+        )
         venue_behaviors = {
             "CONCRETE_HEAD",
             "POLYMORPHIC_COMMERCIAL",
@@ -966,22 +1026,23 @@ class TurkishCompositionalSemanticsEngine:
             right_n = node.right
 
             # Rule 1A: ORPHAN_HONORIFIC_TITLE
-            # A personal honorific title ("Dr", "Prof", "Prof Dr", "Av", "Şehit") MUST bind to
-            # a person name on its right — it can NEVER stand orphaned directly modifying an
-            # already-complete venue/institution subtree (e.g. "[Dr] + [Behçet [Uz [Çocuk Hastanesi]]]").
-            if title_indices and left_n.start_token < left_n.end_token:
-                left_all_titles = all(
-                    i in title_indices for i in range(left_n.start_token, left_n.end_token)
+            # Strictly applies to unconditional abbreviated/pure titles ("Dr", "Prof", "Uzm",
+            # "Op", "Dt", "Hz") that CANNOT serve as standalone proper names. Ambiguous/contextual
+            # titles ("Hacı", "Usta", "Fatih", "Sultan") are NOT hard-eliminated here so Layer 3B
+            # can evaluate both Title and Proper-Name interpretations probabilistically!
+            if hard_title_indices and left_n.start_token < left_n.end_token:
+                left_all_hard_titles = all(
+                    i in hard_title_indices for i in range(left_n.start_token, left_n.end_token)
                 )
                 right_is_venue = right_n.is_complete_venue or right_n.head_behavior in venue_behaviors
-                if left_all_titles and right_is_venue:
+                if left_all_hard_titles and right_is_venue:
                     return (
                         "ORPHAN_HONORIFIC_TITLE",
                         "Sahipsiz Ünvan Başı",
                         (
-                            f"'{left_n.raw_text}' kişi ünvanı herhangi bir kişi adına bağlanmadan "
+                            f"'{left_n.raw_text}' kesin kişi ünvanı herhangi bir kişi adına bağlanmadan "
                             f"tek başına mekân öbeğine ('{right_n.raw_text}') bağlandı; "
-                            "Türkçede kişi ünvanları doğrudan mekân türü niteleyicisi olamaz."
+                            "Türkçede kısaltmalı kişi ünvanları doğrudan mekân türü niteleyicisi olamaz."
                         ),
                         left_n.raw_text,
                     )
@@ -1189,10 +1250,16 @@ class TurkishCompositionalSemanticsEngine:
                     )
                 )
             if t_end < e_tok:
-                p_len = e_tok - t_end
+                title_prefix = " ".join(raw_tokens[s_tok:t_end])
+                if title_prefix and node.raw_text.startswith(title_prefix + " "):
+                    person_raw_text = node.raw_text[len(title_prefix) + 1 :].strip()
+                else:
+                    person_raw_text = " ".join(raw_tokens[t_end:e_tok])
+                # Count real orthographic words inside the person span (so "Hüseyin'in" counts as 1!)
+                p_len = len(person_raw_text.split())
                 last_is_subtype = self._is_compound_modifier_token(
                     e_tok - 1, norm_tokens, assigned_sel
-                )
+                ) and "'" not in person_raw_text
                 if p_len == 1:
                     lbl = "Kişi İsmi"
                     note = ""
@@ -1209,7 +1276,7 @@ class TurkishCompositionalSemanticsEngine:
                     SemanticSlotItem(
                         start_token=t_end,
                         end_token=e_tok,
-                        raw_text=" ".join(raw_tokens[t_end:e_tok]),
+                        raw_text=person_raw_text,
                         slot_kind="PERSON_NAME",
                         slot_label_tr=lbl,
                         plausibility_note_tr=note,
@@ -1425,6 +1492,7 @@ class TurkishCompositionalSemanticsEngine:
         toponym_indices: set[int],
         hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]] | None = None,
         softmax_temperature: float = 0.25,
+        unconditional_title_indices: set[int] | None = None,
     ) -> SemanticCascadeResult:
         """Run Layer 3B's 4-stage coarse-to-fine semantic evaluation cascade.
 
@@ -1494,6 +1562,7 @@ class TurkishCompositionalSemanticsEngine:
                     raw_tokens=raw_tokens,
                     assigned_sel=assigned_sel,
                     title_indices=title_indices,
+                    unconditional_title_indices=unconditional_title_indices,
                 )
                 slots, slot_summary = self._extract_semantic_slots(
                     state.node_trace,
@@ -1837,6 +1906,7 @@ class TurkishCompositionalSemanticsEngine:
         toponym_indices: set[int],
         hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]] | None = None,
         softmax_temperature: float = 0.25,
+        unconditional_title_indices: set[int] | None = None,
     ) -> list[EvaluatedSemanticCandidate]:
         """Evaluate ALL surviving (CYK tree x morphological reading) candidates via the 4-stage cascade."""
         cascade = self.evaluate_cascade(
@@ -1851,6 +1921,7 @@ class TurkishCompositionalSemanticsEngine:
             toponym_indices=toponym_indices,
             hyps_per_token=hyps_per_token,
             softmax_temperature=softmax_temperature,
+            unconditional_title_indices=unconditional_title_indices,
         )
         return list(cascade.surviving_candidates)
 
@@ -1867,6 +1938,7 @@ class TurkishCompositionalSemanticsEngine:
         titled_person_indices: set[int],
         toponym_indices: set[int],
         hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]] | None = None,
+        unconditional_title_indices: set[int] | None = None,
     ) -> StructuredSemanticInterpretation | None:
         """Evaluate candidate CYK trees (+ surviving morphological readings) and return winner."""
         if not trees:
@@ -1882,6 +1954,7 @@ class TurkishCompositionalSemanticsEngine:
             titled_person_indices=titled_person_indices,
             toponym_indices=toponym_indices,
             hyps_per_token=hyps_per_token,
+            unconditional_title_indices=unconditional_title_indices,
         )
         return evaluated[0].interpretation if evaluated else None
 
@@ -2229,8 +2302,21 @@ class TurkishCompositionalSemanticsEngine:
         if node.rule in {"POI_SPATIAL_LEFT", "POI_SPATIAL_RIGHT", "POI_SPATIAL_WRAP"}:
             if node.rule in {"POI_SPATIAL_LEFT", "POI_SPATIAL_WRAP"}:
                 adj_side, subj_side = left, right
+                adj_node = node.left
             else:
                 subj_side, adj_side = left, right
+                adj_node = node.right
+
+            is_explicit_spatial = (
+                bool(adj_side.spatial_adjuncts)
+                or (adj_node is not None and adj_node.category == "ADJP_REL")
+                or (adj_side.end_token - adj_side.start_token >= 2)
+                or any(
+                    k in toponym_indices
+                    for k in range(adj_side.start_token, adj_side.end_token)
+                )
+            )
+            spatial_attach_bonus = 0.35 if is_explicit_spatial else 0.0
 
             adj_frames = adj_side.spatial_adjuncts
             adj_overrides = list(adj_side.role_overrides)
@@ -2301,7 +2387,9 @@ class TurkishCompositionalSemanticsEngine:
                 operator="ATTACH_SPATIAL",
                 role_overrides=(*adj_overrides, *subj_side.role_overrides),
                 trace=(*adj_side.trace, *subj_side.trace, trace_step),
-                semantic_bonus=round(adj_side.semantic_bonus + subj_side.semantic_bonus + 0.35, 4),
+                semantic_bonus=round(
+                    adj_side.semantic_bonus + subj_side.semantic_bonus + spatial_attach_bonus, 4
+                ),
             )
 
         # --- Operator 2: Instrumental / Comitative Adjuncts (ile, -(y)lA) ---
@@ -2771,28 +2859,39 @@ class TurkishCompositionalSemanticsEngine:
                     semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.25, 4),
                 )
             if left.has_agentive:
-                trace_step = (
-                    f"GOVERN_CONTAINER: ontoloji-dışı uzmanlık öbeği [{left.raw_text}] (-CI), "
-                    f"saydam baş '{right.raw_text}' üzerinde yönetici rolünü üstlendi"
+                left_tok_exact_lex = (
+                    left.head_token_index is not None
+                    and 0 <= left.head_token_index < len(norm_tokens)
+                    and bool(self.lexicon.get_entries(norm_tokens[left.head_token_index]))
                 )
-                return _EvalState(
-                    start_token=node.start_token,
-                    end_token=node.end_token,
-                    raw_text=node.raw_text,
-                    head_token_index=head_idx,
-                    head_lemma=head_lem,
-                    head_behavior="CONTAINER_HEAD",
-                    concept_ids=(),
-                    specializing_mod_idx=left.head_token_index,
-                    specializing_mod_lemma=left.head_lemma,
-                    is_complete_venue=True,
-                    has_agentive=True,
-                    coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
-                    operator="GOVERN_CONTAINER",
-                    role_overrides=(*left.role_overrides, *right.role_overrides),
-                    trace=(*left.trace, *right.trace, trace_step),
-                    semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.14, 4),
+                left_credible_ag = (
+                    bool(left.concept_ids)
+                    or len(left.head_lemma) >= 3
+                    or not left_tok_exact_lex
                 )
+                if left_credible_ag:
+                    trace_step = (
+                        f"GOVERN_CONTAINER: ontoloji-dışı uzmanlık öbeği [{left.raw_text}] (-CI), "
+                        f"saydam baş '{right.raw_text}' üzerinde yönetici rolünü üstlendi"
+                    )
+                    return _EvalState(
+                        start_token=node.start_token,
+                        end_token=node.end_token,
+                        raw_text=node.raw_text,
+                        head_token_index=head_idx,
+                        head_lemma=head_lem,
+                        head_behavior="CONTAINER_HEAD",
+                        concept_ids=(),
+                        specializing_mod_idx=left.head_token_index,
+                        specializing_mod_lemma=left.head_lemma,
+                        is_complete_venue=True,
+                        has_agentive=True,
+                        coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
+                        operator="GOVERN_CONTAINER",
+                        role_overrides=(*left.role_overrides, *right.role_overrides),
+                        trace=(*left.trace, *right.trace, trace_step),
+                        semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.14, 4),
+                    )
 
         # 4E. SUBTYPE_OR_SPONSOR for Opaque Concrete Heads ("Devlet Hastanesi", "İş Bankası Müzesi")
         if head_beh == "CONCRETE_HEAD":
@@ -2858,8 +2957,18 @@ class TurkishCompositionalSemanticsEngine:
             else None
         )
         right_has_poss3 = bool(right_sel is not None and right_sel.has_possessive_3sg)
+        left_exact_lex = (
+            left.head_token_index is not None
+            and 0 <= left.head_token_index < len(norm_tokens)
+            and bool(self.lexicon.get_entries(norm_tokens[left.head_token_index]))
+        )
+        left_is_credible_agentive = left.has_agentive and (
+            bool(left.concept_ids)
+            or len(left.head_lemma) >= 3
+            or not left_exact_lex
+        )
         if (
-            left.has_agentive
+            left_is_credible_agentive
             and head_beh
             not in {
                 "CONCRETE_HEAD",
@@ -2933,6 +3042,8 @@ class TurkishCompositionalSemanticsEngine:
             concept_ids=right.concept_ids or left.concept_ids,
             is_complete_venue=right.is_complete_venue or left.is_complete_venue,
             coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
+            coord_mod_indices=right.coord_mod_indices or left.coord_mod_indices,
+            connector_surface=right.connector_surface or left.connector_surface,
             operator="PROPER_OR_UNRESOLVED",
             role_overrides=(*left.role_overrides, *right.role_overrides),
             trace=(*left.trace, *right.trace),

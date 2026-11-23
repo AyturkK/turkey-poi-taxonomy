@@ -38,6 +38,7 @@ from poi_classifier.domain.turkish_morphosyntax import (
     CompoundNPAndContextResolver,
     _is_toponym_token,
     build_default_morphosyntax_resolver,
+    is_unconditional_honorific_title,
 )
 from poi_classifier.domain.turkish_np_grammar import (
     TurkishNPChartParser,
@@ -178,10 +179,10 @@ class LayeredCompositionalPipeline:
         raw_hyps_per_token = [
             self.resolver.wrapper.process_word_with_fallback(tok) for tok in raw_tokens
         ]
-        selected_per_token = [t.selected_hypothesis for t in analysis.tokens]
-        cond_hyps_per_token = [
-            t.hypotheses if t.hypotheses else raw_hyps_per_token[i]
-            for i, t in enumerate(analysis.tokens)
+        # Strictly unidirectional handoff (zero upstream WSD leakage into Layer 3B):
+        # feed pure Layer 0-2(+4) morphological hypotheses and candidate roles!
+        raw_selected_per_token = [
+            hyps[0] if hyps else None for hyps in raw_hyps_per_token
         ]
 
         clauses = analysis.clause_boundaries or ((0, len(raw_tokens)),)
@@ -203,13 +204,18 @@ class LayeredCompositionalPipeline:
             eff_idx=eff_idx,
             c_end=c_end,
             norm_tokens=norm_tokens,
-            selected_per_token=selected_per_token,
+            selected_per_token=raw_selected_per_token,
             include_head_as_person=False,
         )
+        unconditional_title_indices = {
+            idx
+            for idx in title_indices
+            if is_unconditional_honorific_title(norm_tokens[idx])
+        }
         toponym_indices = {
             idx
             for idx in range(len(raw_tokens))
-            if _is_toponym_token(norm_tokens[idx], selected_per_token[idx])
+            if _is_toponym_token(norm_tokens[idx], raw_selected_per_token[idx])
         }
 
         units = _NP_CHART_PARSER.build_atomic_units(
@@ -245,12 +251,13 @@ class LayeredCompositionalPipeline:
             clause_end=c_end,
             raw_tokens=raw_tokens,
             norm_tokens=norm_tokens,
-            selected_per_token=selected_per_token,
+            selected_per_token=raw_selected_per_token,
             title_indices=title_indices,
             titled_person_indices=person_indices,
             toponym_indices=toponym_indices,
-            hyps_per_token=cond_hyps_per_token,
+            hyps_per_token=raw_hyps_per_token,
             softmax_temperature=self.softmax_temperature,
+            unconditional_title_indices=unconditional_title_indices,
         )
         evaluated = evaluated_all[: self.max_candidate_trees]
         if len(evaluated_all) > len(evaluated) and evaluated:

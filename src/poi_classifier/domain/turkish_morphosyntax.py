@@ -1855,6 +1855,42 @@ def _suffix_transition_prob(prev: SuffixFunction, nxt: SuffixFunction) -> float:
     return 0.70
 
 
+def compute_lexicalization_economy_prior(
+    *,
+    economy_lambda: float,
+    n_deriv: int,
+    n_suffixes: int,
+    root_lemma: str,
+    has_grounded_sense: bool,
+    has_exact_whole_word: bool,
+    root_head_role: str = "DOMAIN_MODIFIER",
+) -> float:
+    """Universal Turkish morphological lexicalization economy prior (Zipf / MDL principle).
+
+    1. Penalizes derivational suffix depth via ``exp(-economy_lambda * n_deriv)``.
+    2. When an exact unsegmented lexicon lemma exists for the surface word (e.g. ``usta``,
+       ``hasta``, ``pasta``, ``hacı``), gently downweights re-segmentations built on
+       ungrounded ultra-short 2-3 char non-head stubs (e.g. ``us + -ta``, ``has + -ta``,
+       ``ha + -cı``) without ever deleting them — keeping genuine core lexical roots
+       (``ev + -den``, ``ev + -e``), rich-stem segmentations (``midye + -ci``, ``merkez + -i``),
+       and suffix-only forms (``et + -çi``, ``su + -cu``) completely untouched.
+    """
+    econ = math.exp(-economy_lambda * n_deriv)
+    is_core_lexical = has_grounded_sense or root_head_role in {
+        "CONCRETE_HEAD",
+        "POLYMORPHIC_COMMERCIAL",
+        "CONTAINER_HEAD",
+        "ADDRESS_HEAD",
+    }
+    if n_suffixes > 0 and has_exact_whole_word and not is_core_lexical:
+        stem_len = len(root_lemma)
+        if stem_len <= 2:
+            econ *= 0.18
+        elif stem_len == 3:
+            econ *= 0.35
+    return econ
+
+
 class MorphotacticAndSenseScorer:
     """Layer 2: Grammatical function assignment + morphotactic & economy scorer."""
 
@@ -1875,6 +1911,7 @@ class MorphotacticAndSenseScorer:
         if not segmentations:
             return []
 
+        has_exact_whole_word = any(len(seg.suffixes) == 0 for seg in segmentations)
         raw_scored: list[tuple[ScoredWordHypothesis, float]] = []
 
         for seg in segmentations:
@@ -1919,11 +1956,10 @@ class MorphotacticAndSenseScorer:
                             )
                         curr_pos = app.resulting_pos
 
-                    # 2. Lexicalization Economy Prior (penalize only derivational depth)
+                    # 2. Lexicalization Economy Prior (derivational depth + whole-word vs short-stub law)
                     n_deriv = sum(
                         1 for a in applied if a.function in _DERIVATIONAL_FUNCTIONS
                     )
-                    econ_prior = math.exp(-self.economy_lambda * n_deriv)
 
                     has_poss = any(a.function == "POSSESSIVE_3SG" for a in applied)
                     has_agent = any(a.function == "AGENTIVE" for a in applied)
@@ -1938,6 +1974,20 @@ class MorphotacticAndSenseScorer:
                         root.senses if root.senses else (None,)
                     )
                     for sense in senses:
+                        has_grounded = (
+                            sense is not None
+                            and sense.concept_id is not None
+                            and not sense.sense_id.startswith("PROPER")
+                        )
+                        econ_prior = compute_lexicalization_economy_prior(
+                            economy_lambda=self.economy_lambda,
+                            n_deriv=n_deriv,
+                            n_suffixes=len(applied),
+                            root_lemma=root.lemma,
+                            has_grounded_sense=has_grounded,
+                            has_exact_whole_word=has_exact_whole_word,
+                            root_head_role=root.head_role,
+                        )
                         if sense is None:
                             sense_prior = 1.0
                         else:
@@ -2361,6 +2411,12 @@ _CONTEXTUAL_TITLES: frozenset[str] = frozenset(
         "hazreti",
         "hacı",
         "haci",
+        "usta",
+        "hoca",
+        "şef",
+        "sef",
+        "paşa",
+        "pasa",
         "sultan",
         "fatih",
         "yavuz",
@@ -2370,6 +2426,14 @@ _CONTEXTUAL_TITLES: frozenset[str] = frozenset(
 _HONORIFIC_TITLE_LEMMAS: frozenset[str] = (
     _UNCONDITIONAL_SHORT_TITLES | _CONTEXTUAL_TITLES
 )
+
+
+def is_unconditional_honorific_title(norm_token: str) -> bool:
+    """True strictly for abbreviated/pure honorific titles (Dr, Prof, Av, Uzm, Hz)
+    that cannot serve as standalone Turkish proper names or common nouns."""
+    nt = normalize_label(norm_token)
+    ft = _ascii_fold(nt)
+    return nt in _UNCONDITIONAL_SHORT_TITLES or ft in _UNCONDITIONAL_SHORT_TITLES
 
 # 81 provinces of Türkiye + major metropolitan districts & tourist towns.
 # Intentionally excludes polysemous concept tokens (anadolu, konak, saray, hisar, moda,
@@ -5160,6 +5224,11 @@ class CompoundNPAndContextResolver:
                 c_start=c_start,
                 eff_idx=eff_idx,
             )
+            unconditional_titles = {
+                idx
+                for idx in all_title_indices
+                if is_unconditional_honorific_title(norm_tokens[idx])
+            }
             cyk_trees = _NP_CHART_PARSER.parse(units, max_trees_per_cell=16, max_total_trees=12)
             interp = self.semantics_engine.evaluate_trees(
                 cyk_trees,
@@ -5172,6 +5241,7 @@ class CompoundNPAndContextResolver:
                 titled_person_indices=all_titled_person_indices,
                 toponym_indices=toponym_indices,
                 hyps_per_token=hyps_per_token,
+                unconditional_title_indices=unconditional_titles,
             )
             if interp is None:
                 continue

@@ -189,6 +189,58 @@ _NON_GEN_CASE_FUNCTIONS: frozenset[str] = frozenset(
 _APOSTROPHE_GENITIVE_SURFACES: frozenset[str] = frozenset(
     {"ın", "in", "un", "ün", "nın", "nin", "nun", "nün"}
 )
+# Pure Turkish orthography: apostrophe-delimited inflectional case/clitic suffixes
+# attached to proper-noun stems ("Hasan'ın", "İzmir'de", "Kadıköy'deki", "Ankara'ya",
+# "İstanbul'dan", "Ahmet'le", "Atatürk'ü"). Maps normalized suffix surface to
+# (licensed_categories, canonical_function_tags).
+_APOSTROPHE_INFLECTION_MAP: dict[str, tuple[tuple[NPCategory, ...], tuple[str, ...]]] = {
+    # Genitive (İlgi)
+    **{
+        s: (("NP_GEN",), ("GENITIVE",))
+        for s in ("ın", "in", "un", "ün", "nın", "nin", "nun", "nün")
+    },
+    # Locative + relational -ki ("İzmir'deki", "Kadıköy'deki", "Türkiye'deki")
+    **{
+        s: (("ADJP_REL",), ("LOCATIVE+RELATIONAL_KI",))
+        for s in ("daki", "deki", "taki", "teki", "ndaki", "ndeki")
+    },
+    # Locative (Bulunma: "İzmir'de", "Kızılay'da", "Beşiktaş'ta")
+    **{
+        s: (("NP_LOC",), ("LOCATIVE",))
+        for s in ("da", "de", "ta", "te", "nda", "nde")
+    },
+    # Ablative (Ayrılma: "İstanbul'dan", "Ankara'dan")
+    **{
+        s: (("NP_ABL",), ("ABLATIVE",))
+        for s in ("dan", "den", "tan", "ten", "ndan", "nden")
+    },
+    # Dative (Yönelme: "Ankara'ya", "İzmir'e", "Atatürk'e")
+    **{
+        s: (("NP_DAT",), ("DATIVE",))
+        for s in ("a", "e", "ya", "ye", "na", "ne")
+    },
+    # Instrumental / Comitative (Vasıta: "Ahmet'le", "Ali'yle")
+    **{
+        s: (("PP_INST",), ("INSTRUMENTAL",))
+        for s in ("la", "le", "yla", "yle")
+    },
+    # 3sg Possessive with s-buffer ("Türkiye'si", "Ankara'sı")
+    **{
+        s: (("N_POSS3",), ("POSSESSIVE_3SG",))
+        for s in ("sı", "si", "su", "sü")
+    },
+    # Accusative with y-buffer ("Ankara'yı", "Ali'yi")
+    **{
+        s: (("NP_ACC",), ("ACCUSATIVE",))
+        for s in ("yı", "yi", "yu", "yü")
+    },
+    # Ambiguous -I after consonant-final proper stem ("Atatürk'ü", "İzmir'i"):
+    # preserve BOTH possessive-3sg and accusative for syntactic disambiguation!
+    **{
+        s: (("N_POSS3", "NP_ACC"), ("POSSESSIVE_3SG", "ACCUSATIVE"))
+        for s in ("ı", "i", "u", "ü")
+    },
+}
 _APOSTROPHE_RE_TEMPLATE = r"{host}\s*['’`´]\s*{suffix}"
 
 # Pure uninflected Turkish spatial relational base lemmas (yer-yön adları).
@@ -698,27 +750,36 @@ class TurkishNPChartParser:
                     cursor = acr_end
                     continue
 
-            # 2. Pure orthographic apostrophe-split Turkish genitive clitics ("Hasan'ın", "Usta'nın")
+            # 2. Pure orthographic apostrophe-split Turkish proper-noun inflections
+            #    ("Hasan'ın" -> NP_GEN, "İzmir'de" -> NP_LOC, "Kadıköy'deki" -> ADJP_REL,
+            #     "Ankara'ya" -> NP_DAT, "İstanbul'dan" -> NP_ABL, "Ahmet'le" -> PP_INST)
             if cursor + 1 <= eff_idx:
                 nxt_norm = normalize_label(raw_tokens[cursor + 1])
-                if nxt_norm in _APOSTROPHE_GENITIVE_SURFACES and _has_apostrophe_between(
+                apos_spec = _APOSTROPHE_INFLECTION_MAP.get(nxt_norm)
+                if apos_spec is not None and _has_apostrophe_between(
                     raw_text, raw_tokens[cursor], raw_tokens[cursor + 1]
                 ):
+                    apos_cats, apos_funcs = apos_spec
                     fused = f"{raw_tokens[cursor]}'{raw_tokens[cursor + 1]}"
+                    apos_priors = tuple((c, 1.0) for c in apos_cats)
+                    apos_chains = tuple(
+                        (
+                            c,
+                            (
+                                f"{raw_tokens[cursor]}[PROPER_STEM] + -{raw_tokens[cursor + 1]}[{fn}]",
+                            ),
+                        )
+                        for c, fn in zip(apos_cats, apos_funcs)
+                    )
                     units.append(
                         AtomicNPUnit(
                             start_token=cursor,
                             end_token=cursor + 2,
                             raw_text=fused,
-                            categories=("NP_GEN",),
+                            categories=apos_cats,
                             is_atomic_entity=True,
-                            category_priors=(("NP_GEN", 1.0),),
-                            category_chains=(
-                                (
-                                    "NP_GEN",
-                                    (f"{raw_tokens[cursor]} + -{raw_tokens[cursor + 1]}[GENITIVE]",),
-                                ),
-                            ),
+                            category_priors=apos_priors,
+                            category_chains=apos_chains,
                         )
                     )
                     cursor += 2
@@ -957,32 +1018,24 @@ class TurkishNPChartParser:
 
         top_cell = chart[0][n]
         root_pairs: list[tuple[SyntaxTreeNode, str]] = []
-        # Collect valid complete root categories in principled Turkish syntactic priority:
-        # 1. POI_PHRASE (Spatial Adjunct + Subject NP)
-        # 2. Both NP_POSS and NP_COORD_MULTI when coordination exists (so Layer 3B
-        #    compositional semantics can disambiguate shared-head vs multi-venue!)
-        # 3. NP_BARE
-        # 4. Bare PP_SPATIAL (location-only reference like "Adalet Sarayı Karşısı")
-        # 5. NP_COORD_BARE / degenerate single-word N_POSS3 / NP_GEN
-        if "POI_PHRASE" in top_cell:
-            root_pairs.extend(top_cell["POI_PHRASE"])
-        if "NP_POSS" in top_cell or "NP_COORD_MULTI" in top_cell:
-            if not root_pairs:
-                if "NP_POSS" in top_cell:
-                    root_pairs.extend(top_cell["NP_POSS"])
-                if "NP_COORD_MULTI" in top_cell:
-                    root_pairs.extend(top_cell["NP_COORD_MULTI"])
-        if not root_pairs and ("NP_BARE" in top_cell or "VP" in top_cell):
-            if "NP_BARE" in top_cell:
-                root_pairs.extend(top_cell["NP_BARE"])
-            if "VP" in top_cell:
-                case_vps = [
-                    item
-                    for item in top_cell["VP"]
-                    if item[0].rule != "BARE_COMP_VERB"
-                ]
-                if case_vps:
-                    root_pairs.extend(case_vps)
+        # Non-destructive Turkish syntactic root collection (strict separation of concerns):
+        # Tier 1 preserves ALL competing well-formed complete phrasal roots together so
+        # Layer 3A NEVER silently wipes out valid NP_POSS / NP_BARE / VP parses whenever
+        # an ambiguous token (e.g. "Usta" = usta[NOUN] vs us+-ta[LOC], "Hasta" = hasta vs
+        # has+-ta[LOC], "Sucu Ali" = NP_BARE vs al+-ı[POSS3]) also licenses a POI_PHRASE
+        # or NP_POSS reading! Layer 3B resolves them semantically.
+        for primary_cat in ("POI_PHRASE", "NP_POSS", "NP_COORD_MULTI", "NP_BARE"):
+            if primary_cat in top_cell:
+                root_pairs.extend(top_cell[primary_cat])
+        if "VP" in top_cell:
+            case_vps = [
+                item
+                for item in top_cell["VP"]
+                if item[0].rule != "BARE_COMP_VERB"
+            ]
+            if case_vps:
+                root_pairs.extend(case_vps)
+        # Fallback tiers only when no complete phrasal root exists:
         if not root_pairs and "PP_SPATIAL" in top_cell:
             root_pairs.extend(top_cell["PP_SPATIAL"])
         if not root_pairs and "NP_COORD_BARE" in top_cell:
@@ -996,5 +1049,5 @@ class TurkishNPChartParser:
         if not root_pairs and "NP_GEN" in top_cell:
             root_pairs.extend(top_cell["NP_GEN"])
 
-        root_pairs.sort(key=lambda item: (-item[0].structural_prior, item[1]))
+        root_pairs.sort(key=lambda item: (-item[0].structural_prior, item[0].category, item[1]))
         return [item[0] for item in root_pairs]
