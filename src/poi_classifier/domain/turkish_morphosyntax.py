@@ -1864,16 +1864,18 @@ def compute_lexicalization_economy_prior(
     has_grounded_sense: bool,
     has_exact_whole_word: bool,
     root_head_role: str = "DOMAIN_MODIFIER",
+    applied_functions: Sequence[str] = (),
 ) -> float:
     """Universal Turkish morphological lexicalization economy prior (Zipf / MDL principle).
 
     1. Penalizes derivational suffix depth via ``exp(-economy_lambda * n_deriv)``.
     2. When an exact unsegmented lexicon lemma exists for the surface word (e.g. ``usta``,
-       ``hasta``, ``pasta``, ``hacı``), gently downweights re-segmentations built on
-       ungrounded ultra-short 2-3 char non-head stubs (e.g. ``us + -ta``, ``has + -ta``,
-       ``ha + -cı``) without ever deleting them — keeping genuine core lexical roots
-       (``ev + -den``, ``ev + -e``), rich-stem segmentations (``midye + -ci``, ``merkez + -i``),
-       and suffix-only forms (``et + -çi``, ``su + -cu``) completely untouched.
+       ``hasta``, ``pasta``, ``hacı``, ``doğan``, ``bakım``), gently downweights
+       re-segmentations built on ungrounded ultra-short 2-3 char non-head stubs (``us + -ta``,
+       ``has + -ta``, ``ha + -cı``) or accidental 1st/2nd-person possessive splits
+       (``doğa + -n``, ``bakı + -m``) without ever deleting them — keeping genuine core
+       lexical roots (``ev + -den``, ``ev + -e``), rich-stem segmentations (``midye + -ci``,
+       ``merkez + -i``), and suffix-only forms (``et + -çi``, ``su + -cu``) untouched.
     """
     econ = math.exp(-economy_lambda * n_deriv)
     is_core_lexical = has_grounded_sense or root_head_role in {
@@ -1888,6 +1890,8 @@ def compute_lexicalization_economy_prior(
             econ *= 0.18
         elif stem_len == 3:
             econ *= 0.35
+        elif any(fn in {"POSSESSIVE_1SG", "POSSESSIVE_2SG"} for fn in applied_functions):
+            econ *= 0.45
     return econ
 
 
@@ -1987,6 +1991,7 @@ class MorphotacticAndSenseScorer:
                             has_grounded_sense=has_grounded,
                             has_exact_whole_word=has_exact_whole_word,
                             root_head_role=root.head_role,
+                            applied_functions=tuple(a.function for a in applied),
                         )
                         if sense is None:
                             sense_prior = 1.0

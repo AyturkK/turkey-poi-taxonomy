@@ -1256,3 +1256,34 @@ def test_step1_clean_upstream_handoff_no_root_pruning_or_prelocking() -> None:
     kebap = inspect_semantics_debug(SemanticsDebugRequest(text="Antalya Kebap Salonu"))
     assert kebap.candidates[0].composed_concept_ids == ["food.restaurants.kebab"]
     assert kebap.candidates[0].brackets == "[Antalya [Kebap Salonu]]"
+
+    # 7. Open-class proper stem & strict morph-semantic self-consistency:
+    #    - "Haşlamacı Hasan" #1 pairs Haşlamacı (-CI) with Hasan[PROPER_OR_OOV] (PERSON_NAME),
+    #      while minority hasa+-n / haşa+-n branches MUST NOT falsely claim PERSON_NAME!
+    #    - "Haşlamacı Emre" parses cleanly via open-class Emre[PROPER_OR_OOV] (not 0 parses!)
+    #    - "Berber Sinan" rejects morphotactically invalid sına[VERB]+-n (morph_prob=0.001)
+    haslamaci = inspect_semantics_debug(SemanticsDebugRequest(text="Haşlamacı Hasan"))
+    assert len(haslamaci.candidates) == 3
+    top_h = haslamaci.candidates[0]
+    assert top_h.semantic_slots[1].slot_kind == "PERSON_NAME"
+    assert any(
+        m.annotated_chain == "Hasan[PROPER_OR_OOV]" for m in top_h.leaf_morph_assignments
+    )
+    for alt_h in haslamaci.candidates[1:]:
+        assert alt_h.semantic_slots[1].slot_kind != "PERSON_NAME"
+        assert alt_h.semantic_slots[1].slot_label_tr == "İyelikli Ad (1./2. Kişi)"
+
+    emre = inspect_semantics_debug(SemanticsDebugRequest(text="Haşlamacı Emre"))
+    assert emre.candidates
+    assert emre.candidates[0].semantic_slots[1].slot_kind == "PERSON_NAME"
+    assert any(
+        m.annotated_chain == "Emre[PROPER_OR_OOV]"
+        for m in emre.candidates[0].leaf_morph_assignments
+    )
+
+    sinan = inspect_semantics_debug(SemanticsDebugRequest(text="Berber Sinan"))
+    assert sinan.candidates
+    assert any(
+        m.annotated_chain == "Sinan[PROPER_OR_OOV]"
+        for m in sinan.candidates[0].leaf_morph_assignments
+    )

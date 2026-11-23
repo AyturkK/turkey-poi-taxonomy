@@ -522,6 +522,8 @@ class TurkishCompositionalSemanticsEngine:
             return "Taşıyıcı / Saydam Baş"
         if state.head_behavior == "ADDRESS_HEAD":
             return "Adres Başı"
+        if state.head_behavior == "PERSONAL_POSS_MODIFIER":
+            return "İyelikli Ad (1./2. Kişi)"
         if state.head_behavior == "DOMAIN_MODIFIER":
             return "Alan / Tür Tamlayanı" if state.concept_ids else "Niteleyici / Ad Öbeği"
         return "Özel Ad / Belirsiz Öbek"
@@ -713,11 +715,15 @@ class TurkishCompositionalSemanticsEngine:
 
         leaves = [n for n in tree.collect_all_nodes() if n.is_leaf]
         # Per-leaf candidate lists: (token_index, leaf_candidates, p_best_tok, has_ungrounded_peer, min_cid_depth)
+        # Note: ``None`` in ``leaf_candidates`` represents an explicit unsegmented Open-Class
+        # Proper/OOV reading (e.g. "Hasan[PROPER_OR_OOV]" competing cleanly against accidental
+        # inflected dictionary splits like "hasa + -n[POSSESSIVE_2SG]").
         ambiguous_leaves: list[
-            tuple[int, list[ScoredWordHypothesis], float, bool, int]
+            tuple[int, list[ScoredWordHypothesis | None], float, bool, int]
         ] = []
         fixed_leaf_choice: dict[int, ScoredWordHypothesis | None] = {}
         apos_proper_leaf_chains: dict[int, tuple[str, str]] = {}
+        open_proper_leaf_chains: dict[int, str] = {}
 
         for leaf in leaves:
             if leaf.category in {"CONJ", "POSTP_INST"}:
@@ -745,7 +751,9 @@ class TurkishCompositionalSemanticsEngine:
                     uninflected_stems = [
                         h
                         for h in hyps_per_token[idx]
-                        if not h.applied_suffixes and h.combined_word_prob >= 0.05
+                        if not h.applied_suffixes
+                        and h.morphotactic_prob >= 0.25
+                        and h.combined_word_prob >= 0.05
                     ]
                     if uninflected_stems:
                         fixed_leaf_choice[idx] = uninflected_stems[0]
@@ -765,15 +773,22 @@ class TurkishCompositionalSemanticsEngine:
 
             compat: list[ScoredWordHypothesis] = []
             for h in tok_hyps:
+                # Never allow morphotactically invalid analyses (e.g. sına[VERB] + -n[2SG], p=0.001)
+                if h.morphotactic_prob < 0.25:
+                    continue
                 if h.combined_word_prob < 0.05 and h is not base_sel[idx]:
                     continue
                 if self._is_hyp_compatible_with_leaf_category(h, effective_cat, eff_chains):
                     compat.append(h)
 
             if not compat:
-                # Fallback: keep base_sel[idx] or tok_hyps[0]
-                fallback_h = base_sel[idx] if base_sel[idx] is not None else tok_hyps[0]
-                fixed_leaf_choice[idx] = fallback_h
+                # Either all Layer-2 readings were morphotactically invalid (e.g. "Sinan" -> sına[VERB]+-n)
+                # or CYK licensed NP_BARE via open-class proper smoothing (e.g. "Emre[PROPER_OR_OOV]").
+                # Treat cleanly as an unsegmented proper/OOV stem instead of forcing an invalid split!
+                base_sel[idx] = None
+                fixed_leaf_choice[idx] = None
+                raw_tok = raw_tokens[idx] if idx < len(raw_tokens) else leaf.raw_text
+                open_proper_leaf_chains[idx] = f"{raw_tok}[PROPER_OR_OOV]"
                 continue
 
             # Deduplicate hypotheses sharing identical semantic-morphological behavior
@@ -800,19 +815,57 @@ class TurkishCompositionalSemanticsEngine:
                 if prev is None or h.combined_word_prob > prev.combined_word_prob:
                     dedup_map[sig] = h
 
-            distinct = sorted(
+            distinct_hyps = sorted(
                 dedup_map.values(),
                 key=lambda x: (-x.combined_word_prob, not x.has_agentive),
             )[:3]
 
+            # Open-class Proper/OOV peer hypothesis:
+            # When an NP_BARE token has NO exact 0-suffix lexicon root and NO grounded concept or
+            # productive derivational head (e.g. "Hasan" only matching accidental inflections
+            # "hasa+-n[2SG]" / "haşa+-n[2SG]", or "Turan" -> "tura+-n[2SG]"), include an explicit
+            # unsegmented PROPER_OR_OOV candidate so Layer 3B can evaluate proper-name vs inflected
+            # readings with full internal morph-semantic consistency!
+            has_exact_unsegmented = any(not h.applied_suffixes for h in distinct_hyps)
+            has_grounded_or_deriv_head = any(
+                h.has_agentive
+                or h.effective_head_role
+                in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD", "ADDRESS_HEAD"}
+                or (
+                    h.sense is not None
+                    and h.sense.concept_id is not None
+                    and not h.sense.sense_id.startswith("PROPER")
+                )
+                or any(
+                    a.function
+                    in {"AGENTIVE", "NESS_ABSTRACTION", "WITH_ATTR", "WITHOUT_ATTR"}
+                    for a in h.applied_suffixes
+                )
+                for h in distinct_hyps
+            )
+            needs_open_proper_peer = (
+                effective_cat == "NP_BARE"
+                and not has_exact_unsegmented
+                and not has_grounded_or_deriv_head
+            )
+            distinct: list[ScoredWordHypothesis | None] = list(distinct_hyps)
+            if needs_open_proper_peer:
+                raw_tok = raw_tokens[idx] if idx < len(raw_tokens) else leaf.raw_text
+                open_proper_leaf_chains[idx] = f"{raw_tok}[PROPER_OR_OOV]"
+                distinct = [None, *distinct_hyps[:2]]
+
             if len(distinct) <= 1:
                 fixed_leaf_choice[idx] = distinct[0]
             else:
-                p_best = max(h.combined_word_prob for h in distinct)
+                p_best = max(
+                    (h.combined_word_prob if h is not None else 0.50)
+                    for h in distinct
+                )
                 cids_present = [
                     h.sense.concept_id
                     for h in distinct
-                    if h.sense is not None
+                    if h is not None
+                    and h.sense is not None
                     and h.sense.concept_id is not None
                     and not h.sense.sense_id.startswith("PROPER")
                 ]
@@ -826,7 +879,8 @@ class TurkishCompositionalSemanticsEngine:
         # Keep at most 2 ambiguous leaves expanded fully; for others keep top reading.
         ambiguous_leaves.sort(
             key=lambda item: (
-                not any(h.has_agentive for h in item[1]),
+                not any((h is not None and h.has_agentive) for h in item[1]),
+                not any(h is None for h in item[1]),
                 not item[3],
                 -len(item[1]),
                 item[0],
@@ -836,9 +890,11 @@ class TurkishCompositionalSemanticsEngine:
         for idx, distinct, _pb, _ug, _md in ambiguous_leaves[2:]:
             fixed_leaf_choice[idx] = distinct[0]
 
-        combos: list[list[tuple[int, ScoredWordHypothesis, float, bool, int, bool]]] = [[]]
+        combos: list[list[tuple[int, ScoredWordHypothesis | None, float, bool, int, bool]]] = [[]]
         for idx, distinct, p_best, has_ungrounded_peer, min_cid_depth in expanded:
-            next_combos: list[list[tuple[int, ScoredWordHypothesis, float, bool, int, bool]]] = []
+            next_combos: list[
+                list[tuple[int, ScoredWordHypothesis | None, float, bool, int, bool]]
+            ] = []
             raw_top_chain = (
                 hyps_per_token[idx][0].format_chain(include_functions=True)
                 if hyps_per_token[idx]
@@ -846,23 +902,28 @@ class TurkishCompositionalSemanticsEngine:
             )
             for prefix in combos:
                 for h in distinct:
-                    is_alt = h.format_chain(include_functions=True) != raw_top_chain
+                    is_alt = (
+                        True
+                        if h is None
+                        else (h.format_chain(include_functions=True) != raw_top_chain)
+                    )
                     next_combos.append(
                         [*prefix, (idx, h, p_best, has_ungrounded_peer, min_cid_depth, is_alt)]
                     )
             combos = next_combos
 
-        # Prioritize combos: keep baseline top-prior AND highest-grounded/agentive alternatives
+        # Prioritize combos: keep open-proper, baseline top-prior & highest-grounded/agentive alternatives
         def _combo_sort_key(
-            c: list[tuple[int, ScoredWordHypothesis, float, bool, int, bool]]
+            c: list[tuple[int, ScoredWordHypothesis | None, float, bool, int, bool]]
         ) -> tuple[float, int]:
             prod_p = 1.0
-            has_ag = 0
-            for _idx, h, _pb, _ug, _md, _ia in c:
-                prod_p *= max(h.combined_word_prob, 1e-3)
-                if h.has_agentive:
-                    has_ag += 1
-            return (-prod_p, -has_ag)
+            has_ag_or_open = 0
+            for _idx, h, p_b, _ug, _md, _ia in c:
+                hp = p_b if h is None else max(h.combined_word_prob, 1e-3)
+                prod_p *= max(hp, 1e-3)
+                if h is None or h.has_agentive:
+                    has_ag_or_open += 1
+            return (-prod_p, -has_ag_or_open)
 
         combos.sort(key=_combo_sort_key)
         combos = combos[:max_combos_per_tree]
@@ -886,10 +947,13 @@ class TurkishCompositionalSemanticsEngine:
             lex_ground_bonus = 0.0
             assignments: list[LeafMorphAssignment] = []
 
-            combo_by_idx: dict[int, tuple[ScoredWordHypothesis, bool]] = {}
+            combo_by_idx: dict[int, tuple[ScoredWordHypothesis | None, bool]] = {}
             for idx, h, p_best, has_ungrounded_peer, min_cid_depth, is_alt in combo:
                 sel_copy[idx] = h
                 combo_by_idx[idx] = (h, is_alt)
+                if h is None:
+                    # Open-class proper/OOV hypothesis competes neutrally with ungrounded accidental splits
+                    continue
                 ratio = max(h.combined_word_prob, 1e-4) / max(p_best, 1e-4)
                 log_ratio_sum += math.log(min(1.0, ratio))
                 cid = (
@@ -939,6 +1003,23 @@ class TurkishCompositionalSemanticsEngine:
                     continue
                 h = sel_copy[idx]
                 if h is None:
+                    if idx in open_proper_leaf_chains:
+                        raw_tok = raw_tokens[idx] if idx < len(raw_tokens) else leaf.raw_text
+                        assignments.append(
+                            LeafMorphAssignment(
+                                token_index=idx,
+                                raw_token=raw_tok,
+                                annotated_chain=open_proper_leaf_chains[idx],
+                                lemma=normalize_label(raw_tok),
+                                effective_pos="PROPER",
+                                effective_head_role="PROPER_OR_AMBIGUOUS",
+                                has_agentive=False,
+                                has_possessive_3sg=False,
+                                concept_id=None,
+                                word_prob=0.5,
+                                is_alternative_reading=(idx in combo_by_idx),
+                            )
+                        )
                     continue
                 is_alt = combo_by_idx[idx][1] if idx in combo_by_idx else False
                 cid = (
@@ -2180,6 +2261,17 @@ class TurkishCompositionalSemanticsEngine:
                 )
 
             leaf_has_agentive = bool(sel is not None and sel.has_agentive)
+            if (
+                head_role == "DOMAIN_MODIFIER"
+                and sel is not None
+                and not cid
+                and any(
+                    a.function
+                    in {"POSSESSIVE_1SG", "POSSESSIVE_2SG", "POSSESSIVE_1PL", "POSSESSIVE_2PL"}
+                    for a in sel.applied_suffixes
+                )
+            ):
+                head_role = "PERSONAL_POSS_MODIFIER"
             is_venue = head_role in {
                 "CONCRETE_HEAD",
                 "POLYMORPHIC_COMMERCIAL",
@@ -2956,7 +3048,31 @@ class TurkishCompositionalSemanticsEngine:
             )
             else None
         )
-        right_has_poss3 = bool(right_sel is not None and right_sel.has_possessive_3sg)
+        # Strict morph-semantic self-consistency: an appositive "Profession(-CI) + PersonName"
+        # ("Haşlamacı Hasan", "Kebapçı Turan") requires an unpossessed proper/bare name on the
+        # right — NEVER a 1st/2nd/3rd-person possessive common noun (e.g. "hasa + -n[2SG]") or
+        # oblique-cased nominal (e.g. "emir + -e[DATIVE]")!
+        right_has_any_possessive = bool(
+            right_sel is not None
+            and any(
+                a.function
+                in {
+                    "POSSESSIVE_1SG",
+                    "POSSESSIVE_2SG",
+                    "POSSESSIVE_3SG",
+                    "POSSESSIVE_1PL",
+                    "POSSESSIVE_2PL",
+                }
+                for a in right_sel.applied_suffixes
+            )
+        )
+        right_has_oblique_case = bool(
+            right_sel is not None
+            and any(
+                a.function in {"ACCUSATIVE", "DATIVE", "LOCATIVE", "ABLATIVE", "INSTRUMENTAL"}
+                for a in right_sel.applied_suffixes
+            )
+        )
         left_exact_lex = (
             left.head_token_index is not None
             and 0 <= left.head_token_index < len(norm_tokens)
@@ -2982,7 +3098,8 @@ class TurkishCompositionalSemanticsEngine:
                 "MULTI_VENUE",
             }
             and not right.concept_ids
-            and not right_has_poss3
+            and not right_has_any_possessive
+            and not right_has_oblique_case
         ):
             app_overrides: list[TokenRoleOverride] = [
                 *left.role_overrides,

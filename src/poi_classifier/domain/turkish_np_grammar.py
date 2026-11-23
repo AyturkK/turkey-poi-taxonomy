@@ -635,6 +635,38 @@ def _infer_leaf_categories(
     if not cats:
         _license("NP_BARE", 1.0, f"{raw_token}[OOV]")
 
+    # Open-class proper-noun / OOV smoothing law:
+    # Proper names are an open class in Turkish (e.g. "Emre" accidentally matching
+    # "emir + -e[DATIVE]"). When a non-exact word has ONLY oblique case splits on
+    # ungrounded non-head stems (and is NOT an N_POSS3 compound head like "Hastanesi"),
+    # also license an unsegmented NP_BARE open-class stem so Layer 3A never blocks valid
+    # proper-name parses (e.g. "Haşlamacı Emre", "Emre Market").
+    if (
+        cats
+        and "NP_BARE" not in cats
+        and "N_POSS3" not in cats
+        and not (cats & {"CONJ", "POSTP_INST", "N_SPATIAL_REL", "ADJP_REL"})
+    ):
+        valid_hyps = [
+            h
+            for h in source_hyps
+            if h.morphotactic_prob >= 0.25 and h.combined_word_prob >= 0.05
+        ]
+        has_exact_root = any(not h.applied_suffixes for h in valid_hyps)
+        has_core_head_or_concept = any(
+            h.root_entry.head_role
+            in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD", "ADDRESS_HEAD"}
+            or (
+                h.sense is not None
+                and h.sense.concept_id is not None
+                and not h.sense.sense_id.startswith("PROPER")
+            )
+            for h in valid_hyps
+        )
+        if valid_hyps and not has_exact_root and not has_core_head_or_concept:
+            open_w = 0.15 if (raw_token[:1].isupper()) else 0.10
+            _license("NP_BARE", open_w, f"{raw_token}[PROPER_OR_OOV]")
+
     # Universal Turkish positional law: a clause-initial word has no left tamlayan,
     # so proper-name homographs like "Hakkı" / "Fehmi" (parsed as root + -I -> N_POSS3/NP_ACC)
     # are also licensed as NP_BARE.

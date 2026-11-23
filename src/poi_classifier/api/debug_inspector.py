@@ -954,6 +954,7 @@ def _audit_layer2_scoring(
                         has_grounded_sense=has_grounded,
                         has_exact_whole_word=has_exact_whole_word,
                         root_head_role=root.head_role,
+                        applied_functions=tuple(a.function for a in applied),
                     )
                     if sense is None:
                         sense_base_prior = 1.0
@@ -2049,6 +2050,44 @@ def _audit_leaf_categories(
                 reason_tr="Geçerli Katman-2 kategorisi çıkmadı (OOV / özel ad); varsayılan NP_BARE atandı.",
             )
         )
+
+    if (
+        cats
+        and "NP_BARE" not in cats
+        and "N_POSS3" not in cats
+        and not (cats & {"CONJ", "POSTP_INST", "N_SPATIAL_REL", "ADJP_REL"})
+    ):
+        valid_hyps = [
+            h
+            for h in source_hyps
+            if h.morphotactic_prob >= 0.25 and h.combined_word_prob >= 0.05
+        ]
+        has_exact_root = any(not h.applied_suffixes for h in valid_hyps)
+        has_core_head_or_concept = any(
+            h.root_entry.head_role
+            in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD", "ADDRESS_HEAD"}
+            or (
+                h.sense is not None
+                and h.sense.concept_id is not None
+                and not h.sense.sense_id.startswith("PROPER")
+            )
+            for h in valid_hyps
+        )
+        if valid_hyps and not has_exact_root and not has_core_head_or_concept:
+            open_w = 0.15 if (raw_token[:1].isupper()) else 0.10
+            _license("NP_BARE", open_w, f"{raw_token}[PROPER_OR_OOV]")
+            evidence.append(
+                LeafCategoryEvidenceDTO(
+                    source="oov_bare_fallback",
+                    annotated_chain=f"{raw_token}[PROPER_OR_OOV]",
+                    assigned_category="NP_BARE",
+                    status="licensed",
+                    reason_tr=(
+                        "Açık sınıf özel ad yumuşatması: tam eksiz sözlük kökü olmayan ve yalnızca "
+                        "durum ekli ayrışan sözcük için (ör. 'Emre') özel ad NP_BARE adayı açıldı."
+                    ),
+                )
+            )
 
     if (
         is_clause_initial
