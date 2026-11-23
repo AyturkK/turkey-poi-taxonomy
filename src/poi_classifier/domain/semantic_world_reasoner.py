@@ -444,6 +444,59 @@ EMPIRICAL_CONSTRUCTION_PRIORS: dict[str, EmpiricalConstructionPrior] = {
             ("culture.heritage", 0.100),
         ),
     ),
+    "MOD_KURUMU": EmpiricalConstructionPrior(
+        construction_id="MOD_KURUMU",
+        label_tr="[Alan / İşlev] Kurumu",
+        corpus_sample_n=2051,
+        corpus_source="AnythingPOI Türkiye v0.1 (2.2M POI)",
+        venue_priors=(
+            ("education.schools", 0.300),
+            ("education.courses", 0.260),
+            ("public.services", 0.200),
+            ("public.local_gov", 0.100),
+            ("public.services.associations", 0.080),
+            ("health.clinics", 0.060),
+        ),
+    ),
+    "MOD_MUDURLUGU": EmpiricalConstructionPrior(
+        construction_id="MOD_MUDURLUGU",
+        label_tr="[Alan / İşlev] Müdürlüğü",
+        corpus_sample_n=10197,
+        corpus_source="AnythingPOI Türkiye v0.1 (2.2M POI)",
+        venue_priors=(
+            ("public.local_gov", 0.340),
+            ("public.services", 0.240),
+            ("public.services.associations", 0.220),
+            ("public.services.police", 0.120),
+            ("education.schools", 0.080),
+        ),
+    ),
+    "MOD_BASKANLIGI": EmpiricalConstructionPrior(
+        construction_id="MOD_BASKANLIGI",
+        label_tr="[Alan / İşlev] Başkanlığı",
+        corpus_sample_n=3884,
+        corpus_source="AnythingPOI Türkiye v0.1 (2.2M POI)",
+        venue_priors=(
+            ("public.services.associations", 0.480),
+            ("public.local_gov", 0.240),
+            ("public.services", 0.160),
+            ("culture.arts", 0.120),
+        ),
+    ),
+    "MOD_MERKEZI": EmpiricalConstructionPrior(
+        construction_id="MOD_MERKEZI",
+        label_tr="[Alan / Hizmet] Merkezi",
+        corpus_sample_n=37682,
+        corpus_source="AnythingPOI Türkiye v0.1 (2.2M POI)",
+        venue_priors=(
+            ("health.clinics", 0.240),
+            ("education.courses", 0.220),
+            ("services.personal_care", 0.180),
+            ("retail.stores", 0.140),
+            ("culture.arts", 0.120),
+            ("public.services", 0.100),
+        ),
+    ),
     "GENERIC_CONTAINER": EmpiricalConstructionPrior(
         construction_id="GENERIC_CONTAINER",
         label_tr="[Ad / Kişi] + Taşıyıcı Baş",
@@ -574,6 +627,10 @@ class SemanticWorld:
     anchored_motifs: tuple[tuple[str, str, str, str], ...] = ()
     # extracted_concepts: (concept_term, concept_kind, construction_type, predicate_notation)
     extracted_concepts: tuple[tuple[str, str, str, str], ...] = ()
+    # Named instance / chain-brand tracking (separated strictly from generic type concepts!)
+    named_instance_text: str | None = None
+    has_toponym_anchor: bool = False
+    toponym_anchor_text: str | None = None
 
 
 @dataclass(frozen=True)
@@ -753,13 +810,21 @@ class ProbabilisticSemanticWorldReasoner:
         if hl in {"mekan", "mekân"}:
             return "GEN_MEKANI"
         if hl == "ev":
-            return "GEN_EVI" if (has_genitive_left or "DEFINITE" in root_rule) else "MOD_EVI"
+            return "GEN_EVI" if (has_genitive_left or root_rule == "DEFINITE_COMPOUND") else "MOD_EVI"
         if hl == "salon":
             return "MOD_SALONU"
         if hl in {"dünya", "dunya"}:
             return "MOD_DUNYASI"
         if hl == "saray":
             return "MOD_SARAYI"
+        if hl == "kurum":
+            return "MOD_KURUMU"
+        if hl in {"müdürlük", "mudurluk"}:
+            return "MOD_MUDURLUGU"
+        if hl in {"başkanlık", "baskanlik"}:
+            return "MOD_BASKANLIGI"
+        if hl == "merkez":
+            return "MOD_MERKEZI"
         return "GENERIC_CONTAINER"
 
     @staticmethod
@@ -1184,6 +1249,11 @@ class ProbabilisticSemanticWorldReasoner:
             semantic_schema_signature=schema_a,
             anchored_motifs=motifs_a,
             extracted_concepts=tuple(concepts_a),
+            named_instance_text=normalize_label(sem_tree.raw_text) if outer_brand else None,
+            has_toponym_anchor=bool(outer_brand and mod_start in candidate_toponym_indices),
+            toponym_anchor_text=(
+                outer_brand if (outer_brand and mod_start in candidate_toponym_indices) else None
+            ),
         )
         world_b = SemanticWorld(
             world_rank=0,
@@ -1222,6 +1292,13 @@ class ProbabilisticSemanticWorldReasoner:
             semantic_schema_signature=schema_b,
             anchored_motifs=motifs_b,
             extracted_concepts=(),
+            named_instance_text=normalize_label(sem_tree.raw_text),
+            has_toponym_anchor=bool(mod_is_toponym or (outer_brand and mod_start in candidate_toponym_indices)),
+            toponym_anchor_text=(
+                outer_brand
+                if (outer_brand and mod_start in candidate_toponym_indices)
+                else (inner_mod_text if mod_is_toponym else None)
+            ),
         )
         return [(base_w * p_spec, world_a), (base_w * p_named, world_b)]
 
@@ -1341,7 +1418,7 @@ class ProbabilisticSemanticWorldReasoner:
                 spatial_tok_indices.add(k)
         morph_chain_by_tok = {la.token_index: la for la in cand.leaf_morph_assignments}
 
-        # Determine owner / proper name / manner-adjective modifier cleanly across 2- and 3-part trees
+        # Determine owner / proper name / manner-adjective modifier / toponym anchor cleanly
         owner_span: str | None = None
         proper_span: str | None = None
         manner_mod_raw: str | None = None
@@ -1349,6 +1426,16 @@ class ProbabilisticSemanticWorldReasoner:
         modified_prof_compound: str | None = None
         inner_appositive_span: str | None = None
         has_appositive_owner = False
+        leading_toponym_raw: str | None = None
+
+        # Detect any leading toponym anchor on the left edge (e.g. "Aydın" in "Aydın Açık Ceza İnfaz Kurumu",
+        # "İzmir" in "İzmir Devlet Hastanesi", "Kadıköy" in "Kadıköy Kültür Merkezi")
+        if (
+            sem_tree.start_token in toponym_set
+            and sem_tree.start_token not in spatial_tok_indices
+            and (sem_tree.end_token - sem_tree.start_token) >= 2
+        ):
+            leading_toponym_raw = raw_tokens[sem_tree.start_token]
 
         if head_beh == "PERSONAL_POSS_MODIFIER":
             # 1st/2nd-person possessive head (e.g. "Haşlamacı + hasa-n[2SG]", "Güzel Evim"):
@@ -1406,7 +1493,17 @@ class ProbabilisticSemanticWorldReasoner:
             is_adj_l, adj_raw, adj_lem = self._is_lexical_adj_leaf(
                 sem_tree.left, morph_chain_by_tok
             )
-            if is_adj_l and not is_underspecified_container:
+            left_is_single_toponym = (
+                (sem_tree.left.end_token - sem_tree.left.start_token) == 1
+                and sem_tree.left.start_token in toponym_set
+            )
+            if left_is_single_toponym:
+                # Toponym-anchored institution/venue (e.g. "[Aydın [Açık [Ceza [İnfaz Kurumu]]]]"):
+                # "Aydın" is a location/toponym anchor, NOT a personal owner!
+                leading_toponym_raw = sem_tree.left.raw_text
+                owner_span = None
+                proper_span = sem_tree.left.raw_text
+            elif is_adj_l and not is_underspecified_container:
                 # Qualitative adjective modifying a concrete venue (e.g. "[Seyyar [Midye Lokantası]]"):
                 # treat as NİTELİK, NOT a proper brand name!
                 manner_mod_raw = adj_raw
@@ -1443,8 +1540,29 @@ class ProbabilisticSemanticWorldReasoner:
 
         # Collect noun-compound specialization facts (e.g. "Midye Lokantası", "[[Özkanlar Midye] Lokantası]")
         spec_noun_facts: list[tuple[str, str, str, str]] = []  # (mod_lemma, head_surf_norm, compound_norm, constr)
+        # Collect pure-generic nested compound concepts (2..4 tokens, ZERO toponym/proper/title inside!),
+        # e.g. "açık ceza infaz kurumu", "ceza infaz kurumu", "infaz kurumu", "eğitim araştırma hastanesi"!
+        pure_generic_compounds: list[tuple[str, str, str]] = []  # (compound_norm, head_surf_norm, constr)
         institutional_roots = {"health", "public", "education", "religion", "transport", "nature"}
         primary_domain_root = primary_cids[0].split(".")[0] if primary_cids else "unseen"
+
+        def _is_pure_generic_span(start_t: int, end_t: int) -> bool:
+            span_n = end_t - start_t
+            if span_n < 2 or span_n > 4:
+                return False
+            for k in range(start_t, end_t):
+                if (
+                    k in spatial_tok_indices
+                    or k in toponym_set
+                    or k in candidate_title_indices
+                ):
+                    return False
+                la_k = morph_chain_by_tok.get(k)
+                if la_k is None:
+                    return False
+                if la_k.effective_pos not in {"NOUN", "ADJ"}:
+                    return False
+            return True
 
         def _scan_noun_specializations(node: SemanticTreeNodeTrace) -> None:
             if node.left is None or node.right is None:
@@ -1455,10 +1573,32 @@ class ProbabilisticSemanticWorldReasoner:
                 return
             r_n = node.right
             l_n = node.left
-            # Direct 2-token compound "[Midye] + [Lokantası]" / "[Çocuk] + [Hastanesi]"
+            # Universal pure-generic compound concept check (works across chained institutional/venue heads
+            # like "Açık Ceza İnfaz Kurumu", "Ceza İnfaz Kurumu", "Eğitim Araştırma Hastanesi"!)
+            if (
+                node.operator != "APPOSITIVE_PROFESSION_NAME"
+                and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
+                and (node.category == "NP_POSS" or "COMPOUND" in node.rule or r_n.head_behavior == "CONCRETE_HEAD")
+                and _is_pure_generic_span(node.start_token, node.end_token)
+            ):
+                comp_norm = normalize_label(node.raw_text)
+                head_tok_idx = node.end_token - 1
+                head_s_norm = (
+                    normalize_label(raw_tokens[head_tok_idx])
+                    if 0 <= head_tok_idx < len(raw_tokens)
+                    else normalize_label(r_n.raw_text)
+                )
+                constr_tag = (
+                    "INDEFINITE_COMPOUND"
+                    if (node.category == "NP_POSS" or "COMPOUND" in node.rule)
+                    else "NOUN_COMPOUND"
+                )
+                pure_generic_compounds.append((comp_norm, head_s_norm, constr_tag))
+
+            # Direct 2-token compound "[Midye] + [Lokantası]" / "[Çocuk] + [Hastanesi]" / "[İnfaz] + [Kurumu]"
             if (
                 (r_n.end_token - r_n.start_token) == 1
-                and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL"}
+                and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
                 and (l_n.end_token - l_n.start_token) == 1
                 and l_n.start_token not in spatial_tok_indices
                 and l_n.start_token not in candidate_title_indices
@@ -1485,7 +1625,7 @@ class ProbabilisticSemanticWorldReasoner:
             # Left-branching "[Özkanlar Midye] + [Lokantası]" where inner right token is common noun "Midye"
             elif (
                 (r_n.end_token - r_n.start_token) == 1
-                and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL"}
+                and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
                 and (l_n.end_token - l_n.start_token) >= 2
                 and (node.category == "NP_POSS" or "COMPOUND" in node.rule)
             ):
@@ -1687,6 +1827,18 @@ class ProbabilisticSemanticWorldReasoner:
                     seen_pred_notations.add(p_obj.notation)
                     preds.append(p_obj)
 
+            if leading_toponym_raw:
+                _add_unique_pred(
+                    self._make_predicate(
+                        "TOPONİM",
+                        ("m", f'"{leading_toponym_raw}"'),
+                        explanation_tr=(
+                            f"'{leading_toponym_raw}' yer/şehir/ilçe adıdır (toponim); "
+                            "ifadenin genel tür kavramını değil yerel konum örneğini işaretler."
+                        ),
+                    )
+                )
+
             if manner_mod_lemma and manner_mod_raw:
                 _add_unique_pred(
                     self._make_predicate(
@@ -1787,6 +1939,20 @@ class ProbabilisticSemanticWorldReasoner:
                     _add_unique_pred(p_occ)
                     world_concepts.append(
                         (prof_term, "OCCUPATION_SPECIALTY", "AGENTIVE(-CI)", p_occ.notation)
+                    )
+
+                # Emit pure-generic nested compound concepts (e.g. "açık ceza infaz kurumu", "ceza infaz kurumu")
+                for comp_norm, head_s_norm, constr_tag in pure_generic_compounds:
+                    p_gc = self._make_predicate(
+                        "BİRLEŞİK_KAVRAM",
+                        ("m", f'"{comp_norm}"'),
+                        explanation_tr=(
+                            f"'{comp_norm}' özel ad veya toponim içermeyen saf bileşik tür kavramıdır."
+                        ),
+                    )
+                    _add_unique_pred(p_gc)
+                    world_concepts.append(
+                        (comp_norm, "COMPOUND_CONCEPT", constr_tag, p_gc.notation)
                     )
 
                 # Emit noun-compound specialization concepts ("Midye Lokantası", "Çocuk Hastanesi")
@@ -1915,8 +2081,18 @@ class ProbabilisticSemanticWorldReasoner:
                     else (f"'{role_list[0][1]}' özel adıyla" if role_list else "")
                 )
                 entity_lbl = proper_span or owner_span or sem_tree.raw_text
+                longest_generic = (
+                    max((c[0] for c in pure_generic_compounds), key=len)
+                    if pure_generic_compounds
+                    else None
+                )
                 if top_v is not None:
-                    if role_phrase:
+                    if leading_toponym_raw and longest_generic:
+                        gloss = (
+                            f"'{leading_toponym_raw}' yer adıyla yerel örneklenmiş '{longest_generic}' — "
+                            f"en olası üst alan: {top_v.label_tr} (%{top_v.probability * 100:.1f}){supp_note}."
+                        )
+                    elif role_phrase:
                         gloss = (
                             f"{role_phrase}, özel ismi/sahibi '{entity_lbl}' olan mekân — "
                             f"en olası tür: {top_v.label_tr} (%{top_v.probability * 100:.1f}){supp_note}."
@@ -2119,6 +2295,13 @@ class ProbabilisticSemanticWorldReasoner:
             dedup_motifs = tuple(dict.fromkeys(world_motifs))
             dedup_concepts = tuple(dict.fromkeys(world_concepts))
 
+            is_named_entity_world = bool(proper_span or owner_span or leading_toponym_raw)
+            named_inst_txt = (
+                normalize_label(sem_tree.raw_text)
+                if (is_named_entity_world and head_beh != "PERSONAL_POSS_MODIFIER")
+                else None
+            )
+
             world_w = base_w * role_prior
             out_worlds.append(
                 (
@@ -2149,6 +2332,9 @@ class ProbabilisticSemanticWorldReasoner:
                         semantic_schema_signature=world_schema,
                         anchored_motifs=dedup_motifs,
                         extracted_concepts=dedup_concepts,
+                        named_instance_text=named_inst_txt,
+                        has_toponym_anchor=bool(leading_toponym_raw),
+                        toponym_anchor_text=leading_toponym_raw,
                     ),
                 )
             )
@@ -2329,6 +2515,9 @@ class ProbabilisticSemanticWorldReasoner:
                     semantic_schema_signature=world.semantic_schema_signature,
                     anchored_motifs=world.anchored_motifs,
                     extracted_concepts=world.extracted_concepts,
+                    named_instance_text=world.named_instance_text,
+                    has_toponym_anchor=world.has_toponym_anchor,
+                    toponym_anchor_text=world.toponym_anchor_text,
                 )
             )
 

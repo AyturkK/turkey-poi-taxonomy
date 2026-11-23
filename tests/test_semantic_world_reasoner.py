@@ -230,3 +230,78 @@ def test_modified_appositive_worlds_and_cross_construction_batch_discovery() -> 
     assert cc_by_key[("haşlama", "PRODUCT_OR_DOMAIN")]["known_in_ontology"] is False
     # Bare person names must NEVER pollute predicate-grounded concept candidates!
     assert all(c["concept_term"] not in {"hüseyin", "ahmet", "murat", "hasan"} for c in bd["cross_construction_concepts"])
+
+
+def test_two_tier_type_concept_vs_chain_brand_and_nested_generic_spans() -> None:
+    """Two-tier evidence law: pure nested generic concepts ('açık ceza infaz kurumu', 'köfteci')
+    vs toponym-localized institutions ('aydın açık ceza infaz kurumu') & high-recurrence chains ('köfteci yusuf')."""
+    # 1. Single-phrase institutional container prior check: "Aydın Açık Ceza İnfaz Kurumu"
+    #    must use MOD_KURUMU (education/public), NEVER lokanta, and mark Aydın as TOPONİM!
+    r_ceza = client.post("/api/debug/semantics", json={"text": "Aydın Açık Ceza İnfaz Kurumu"})
+    assert r_ceza.status_code == 200
+    wi_c = r_ceza.json()["world_inference"]
+    assert wi_c["marginalized_venues"][0]["concept_id"] != "food.restaurants.lokanta"
+    assert any(p["predicate"] == "TOPONİM" for p in wi_c["worlds"][0]["predicates"])
+    assert any(
+        p["predicate"] == "BİRLEŞİK_KAVRAM" and "açık ceza infaz kurumu" in p["notation"]
+        for p in wi_c["worlds"][0]["predicates"]
+    )
+
+    # 2. Batch two-tier gate check:
+    #    - 'açık ceza infaz kurumu', 'ceza infaz kurumu', 'infaz kurumu' proposed as generic concepts
+    #    - 'aydın açık ceza infaz kurumu' NEVER proposed as a generic structural concept
+    #    - 'köfteci yusuf' (5 branches >= 5) -> chain_brand_candidate
+    #    - 'köfteci mehmet' (2 branches < 5) -> small_multi_branch_observing
+    #    - 'köfteci hüseyin' (1 branch < 5) -> singleton_named_suppressed
+    #    - 'köfteci' & 'köfte' -> extracted cleanly as generic type/product concepts!
+    r_batch = client.post(
+        "/api/debug/semantics/batch",
+        json={
+            "texts": [
+                "Aydın Açık Ceza İnfaz Kurumu",
+                "İzmir Devlet Hastanesi",
+                "Muğla Eğitim Araştırma Hastanesi",
+                "Köfteci Yusuf",
+                "Köfteci Yusuf",
+                "Köfteci Yusuf",
+                "Köfteci Yusuf",
+                "Köfteci Yusuf",
+                "Köfteci Mehmet",
+                "Köfteci Mehmet",
+                "Köfteci Hüseyin",
+            ],
+            "min_pattern_support": 2,
+            "min_chain_support": 5,
+        },
+    )
+    assert r_batch.status_code == 200
+    bd = r_batch.json()
+
+    prop_terms = {p["candidate_term"] for p in bd["inductive_proposals"]}
+    assert "aydın açık ceza infaz kurumu" not in prop_terms
+    assert "açık ceza infaz kurumu" in prop_terms
+    assert "ceza infaz kurumu" in prop_terms
+    assert "infaz kurumu" in prop_terms
+    assert "köfteci yusuf" not in prop_terms
+    assert "köfteci hüseyin" not in prop_terms
+
+    # Generic type concepts extracted cleanly from both low-count and high-count POIs
+    cc_terms = {c["concept_term"] for c in bd["cross_construction_concepts"]}
+    assert {"köfte", "köfteci", "açık ceza infaz kurumu", "ceza infaz kurumu", "infaz kurumu"} <= cc_terms
+
+    # Weighted emergence must NOT promote singleton/low-count named POIs
+    we_terms = {w["concept_text"] for w in bd["weighted_concept_emergence"]}
+    assert "aydın açık ceza infaz kurumu" not in we_terms
+    assert "köfteci hüseyin" not in we_terms
+    assert "köfteci mehmet" not in we_terms
+
+    # Channel 4: Two-Tier Chain / Named Entity Gate
+    by_chain = {c["entity_text"]: c for c in bd["chain_brand_candidates"]}
+    assert by_chain["köfteci yusuf"]["status"] == "chain_brand_candidate"
+    assert by_chain["köfteci yusuf"]["exact_poi_count"] == 5
+    assert by_chain["köfteci mehmet"]["status"] == "small_multi_branch_observing"
+    assert by_chain["köfteci mehmet"]["exact_poi_count"] == 2
+    assert by_chain["köfteci hüseyin"]["status"] == "singleton_named_suppressed"
+    assert by_chain["aydın açık ceza infaz kurumu"]["status"] == "localized_instance_suppressed"
+    assert by_chain["aydın açık ceza infaz kurumu"]["has_toponym_anchor"] is True
+    assert "açık ceza infaz kurumu" in by_chain["aydın açık ceza infaz kurumu"]["decomposed_generic_concepts"]

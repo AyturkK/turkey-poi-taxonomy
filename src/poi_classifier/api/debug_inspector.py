@@ -3441,6 +3441,7 @@ class SemanticsBatchDebugRequest(BaseModel):
     max_candidate_trees: int = Field(default=12, ge=1, le=20)
     softmax_temperature: float = Field(default=0.25, ge=0.05, le=2.0)
     min_pattern_support: int = Field(default=2, ge=1, le=20)
+    min_chain_support: int = Field(default=5, ge=2, le=50)
 
 
 class BatchPOISummaryDTO(BaseModel):
@@ -3612,6 +3613,25 @@ class CrossConstructionConceptDebugDTO(BaseModel):
     rationale_tr: str
 
 
+class ChainEntityCandidateDebugDTO(BaseModel):
+    entity_text: str
+    exact_poi_count: int
+    weighted_support: float
+    min_chain_support: int
+    has_toponym_anchor: bool
+    toponym_anchor_text: str | None = None
+    decomposed_generic_concepts: list[str] = Field(default_factory=list)
+    status: Literal[
+        "chain_brand_candidate",
+        "small_multi_branch_observing",
+        "localized_instance_suppressed",
+        "singleton_named_suppressed",
+    ]
+    status_label_tr: str
+    example_pois: list[str] = Field(default_factory=list)
+    rationale_tr: str
+
+
 class SemanticsBatchDebugResponse(BaseModel):
     total_pois: int
     parsed_pois: int
@@ -3619,6 +3639,7 @@ class SemanticsBatchDebugResponse(BaseModel):
     total_subtrees_extracted: int
     recurring_pattern_count: int
     min_pattern_support: int
+    min_chain_support: int = 5
     grammar_mode_requested: Literal["auto", "strict", "relaxed"]
     softmax_temperature: float
     total_ms: float
@@ -3630,6 +3651,7 @@ class SemanticsBatchDebugResponse(BaseModel):
     world_schema_patterns: list[MinedSemanticWorldPatternDebugDTO] = Field(default_factory=list)
     anchored_slot_motifs: list[AnchoredSlotMotifDebugDTO] = Field(default_factory=list)
     cross_construction_concepts: list[CrossConstructionConceptDebugDTO] = Field(default_factory=list)
+    chain_brand_candidates: list[ChainEntityCandidateDebugDTO] = Field(default_factory=list)
 
 
 class SemanticsCorpusSampleResponse(BaseModel):
@@ -4658,6 +4680,8 @@ def inspect_semantics_batch_debug(
                 candidates=evaluated,
                 clause_start=c_start,
                 world_inference=world_inf,
+                toponym_indices=frozenset(toponym_indices),
+                title_indices=frozenset(title_indices),
             )
         )
 
@@ -4667,6 +4691,7 @@ def inspect_semantics_batch_debug(
         ontology_label_by_id=ont_labels,
         min_pattern_support=payload.min_pattern_support,
         known_ontology_terms=known_ont_terms,
+        min_chain_support=payload.min_chain_support,
     )
 
     def _ser_proposal(p: object) -> InductiveConceptProposalDebugDTO:
@@ -4763,6 +4788,7 @@ def inspect_semantics_batch_debug(
         total_subtrees_extracted=induction.total_subtrees_extracted,
         recurring_pattern_count=induction.recurring_pattern_count,
         min_pattern_support=payload.min_pattern_support,
+        min_chain_support=payload.min_chain_support,
         grammar_mode_requested=payload.grammar_mode,
         softmax_temperature=payload.softmax_temperature,
         total_ms=total_ms,
@@ -4854,6 +4880,22 @@ def inspect_semantics_batch_debug(
                 rationale_tr=cc.rationale_tr,
             )
             for cc in induction.cross_construction_concepts
+        ],
+        chain_brand_candidates=[
+            ChainEntityCandidateDebugDTO(
+                entity_text=ch.entity_text,
+                exact_poi_count=ch.exact_poi_count,
+                weighted_support=ch.weighted_support,
+                min_chain_support=ch.min_chain_support,
+                has_toponym_anchor=ch.has_toponym_anchor,
+                toponym_anchor_text=ch.toponym_anchor_text,
+                decomposed_generic_concepts=list(ch.decomposed_generic_concepts),
+                status=ch.status,
+                status_label_tr=ch.status_label_tr,
+                example_pois=list(ch.example_pois),
+                rationale_tr=ch.rationale_tr,
+            )
+            for ch in induction.chain_brand_candidates
         ],
     )
 

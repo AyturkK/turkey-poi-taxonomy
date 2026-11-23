@@ -959,6 +959,7 @@ export interface SemanticsBatchDebugRequest {
   max_candidate_trees?: number
   softmax_temperature?: number
   min_pattern_support?: number
+  min_chain_support?: number
 }
 
 export interface BatchPOISummary {
@@ -1130,6 +1131,24 @@ export interface CrossConstructionConceptDebug {
   rationale_tr: string
 }
 
+export interface ChainEntityCandidateDebug {
+  entity_text: string
+  exact_poi_count: number
+  weighted_support: number
+  min_chain_support: number
+  has_toponym_anchor: boolean
+  toponym_anchor_text: string | null
+  decomposed_generic_concepts: string[]
+  status:
+    | 'chain_brand_candidate'
+    | 'small_multi_branch_observing'
+    | 'localized_instance_suppressed'
+    | 'singleton_named_suppressed'
+  status_label_tr: string
+  example_pois: string[]
+  rationale_tr: string
+}
+
 export interface SemanticsBatchDebugResponse {
   total_pois: number
   parsed_pois: number
@@ -1137,6 +1156,7 @@ export interface SemanticsBatchDebugResponse {
   total_subtrees_extracted: number
   recurring_pattern_count: number
   min_pattern_support: number
+  min_chain_support?: number
   grammar_mode_requested: CYKGrammarMode
   softmax_temperature: number
   total_ms: number
@@ -1148,6 +1168,7 @@ export interface SemanticsBatchDebugResponse {
   world_schema_patterns?: MinedSemanticWorldPatternDebug[]
   anchored_slot_motifs?: AnchoredSlotMotifDebug[]
   cross_construction_concepts?: CrossConstructionConceptDebug[]
+  chain_brand_candidates?: ChainEntityCandidateDebug[]
 }
 
 export interface SemanticsCorpusSampleResponse {

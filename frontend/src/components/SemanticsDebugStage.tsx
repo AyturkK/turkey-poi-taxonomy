@@ -43,6 +43,24 @@ const SEM_DEBUG_PRESETS: Array<{ label: string; text: string }> = [
 
 const BATCH_DEBUG_PRESETS: Array<{ label: string; description: string; lines: string[] }> = [
   {
+    label: 'Tür Kavramı vs Zincir Marka (Ceza İnfaz & Köfteci Yusuf)',
+    description:
+      'İki katmanlı kanıt eşiği: Toponimli "Aydın Açık Ceza İnfaz Kurumu" → saf tür "açık ceza infaz kurumu"; tekil/az şubeli "Köfteci Hüseyin" bastırılırken 5+ şubeli "Köfteci Yusuf" zincir adayı olur, "köfteci/köfte" ise az örnekten bile kavram olarak çıkar.',
+    lines: [
+      'Aydın Açık Ceza İnfaz Kurumu',
+      'İzmir Devlet Hastanesi',
+      'Muğla Eğitim Araştırma Hastanesi',
+      'Köfteci Yusuf',
+      'Köfteci Yusuf',
+      'Köfteci Yusuf',
+      'Köfteci Yusuf',
+      'Köfteci Yusuf',
+      'Köfteci Mehmet',
+      'Köfteci Mehmet',
+      'Köfteci Hüseyin',
+    ],
+  },
+  {
     label: 'Seyyar Midyeci & Çapraz-Yapı Kavram Keşfi',
     description:
       'Anlamsal dünyalardan çok-parçalı şema madenciliği ("seyyar" + <MESLEK(-CI)>), çapraz-yapı kavram birikimi ("midye" hem -CI kökünden hem "Midye Lokantası"ndan) ve tekrarlı yapısal işaretçiler.',
@@ -141,6 +159,7 @@ export function SemanticsDebugStage({
   // --- Batch mode state ---
   const [batchText, setBatchText] = useState<string>(BATCH_DEBUG_PRESETS[0].lines.join('\n'))
   const [minSupport, setMinSupport] = useState<number>(2)
+  const [minChainSupport, setMinChainSupport] = useState<number>(5)
   const [showSingletons, setShowSingletons] = useState<boolean>(false)
   const [batchData, setBatchData] = useState<SemanticsBatchDebugResponse | null>(null)
   const [batchLoading, setBatchLoading] = useState<boolean>(false)
@@ -203,6 +222,7 @@ export function SemanticsDebugStage({
       grammar_mode?: CYKGrammarMode
       softmax_temperature?: number
       min_pattern_support?: number
+      min_chain_support?: number
     }) => {
       const sourceText = overrides?.rawLinesText ?? batchText
       const lines = sourceText
@@ -229,6 +249,7 @@ export function SemanticsDebugStage({
             grammar_mode: overrides?.grammar_mode ?? grammarMode,
             softmax_temperature: overrides?.softmax_temperature ?? softmaxTemp,
             min_pattern_support: overrides?.min_pattern_support ?? minSupport,
+            min_chain_support: overrides?.min_chain_support ?? minChainSupport,
           },
           controller.signal,
         )
@@ -256,7 +277,7 @@ export function SemanticsDebugStage({
         }
       }
     },
-    [batchText, grammarMode, softmaxTemp, minSupport],
+    [batchText, grammarMode, softmaxTemp, minSupport, minChainSupport],
   )
 
   useEffect(() => {
@@ -360,6 +381,11 @@ export function SemanticsDebugStage({
 
   const crossConcepts = useMemo(
     () => batchData?.cross_construction_concepts ?? [],
+    [batchData],
+  )
+
+  const chainCandidates = useMemo(
+    () => batchData?.chain_brand_candidates ?? [],
     [batchData],
   )
 
@@ -675,6 +701,26 @@ export function SemanticsDebugStage({
                     }}
                   >
                     ≥ {ms} POI
+                  </button>
+                ))}
+              </div>
+
+              <div
+                className="dbg-param-item"
+                title="Özel işletme adının (örn. Köfteci Yusuf) zincir marka kavramı olarak önerilmesi için gereken en az şube/POI sayısı"
+              >
+                <span>Min. Zincir Eşiği:</span>
+                {[3, 5, 10].map((mc) => (
+                  <button
+                    key={mc}
+                    type="button"
+                    className={`dbg-chip ${minChainSupport === mc ? 'dbg-chip--active' : ''}`}
+                    onClick={() => {
+                      setMinChainSupport(mc)
+                      void executeBatch({ min_chain_support: mc })
+                    }}
+                  >
+                    ≥ {mc} şube
                   </button>
                 ))}
               </div>
@@ -2198,104 +2244,189 @@ export function SemanticsDebugStage({
             </div>
           )}
 
-          {/* BATCH TAB 0B: PREDICATE-GROUNDED CROSS-CONSTRUCTION CONCEPT DISCOVERY */}
+          {/* BATCH TAB 0B: PREDICATE-GROUNDED CROSS-CONSTRUCTION CONCEPT DISCOVERY + TWO-TIER CHAIN GATE */}
           {batchTab === 'cross_concepts' && (
-            <div className="dbg-layer-card">
-              <div className="dbg-section-head">
-                <h3 className="dbg-section-title">
-                  <span className="dbg-step-tag dbg-mono">ÇAPRAZ-YAPI KAVRAM KEŞFİ</span>
-                  Mantıksal Yüklemlerden (SATAR_SUNAR · UZMANLIK · BİRLEŞİK_KAVRAM) Biriken Kavramlar
-                </h3>
-                <span className="dbg-mono" style={{ fontSize: 11.5, color: '#4d6a5e' }}>
-                  Farklı dilbilgisel kalıplardan gelen ortak kök kanıtları tek kavramda birleşir
-                </span>
-              </div>
-              {crossConcepts.length === 0 ? (
-                <div className="dbg-empty">
-                  Bu kümede mantıksal yüklemlerden çıkarılan kavram adayı bulunamadı.
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div className="dbg-layer-card">
+                <div className="dbg-section-head">
+                  <h3 className="dbg-section-title">
+                    <span className="dbg-step-tag dbg-mono">KATMAN 1 · TÜR KAVRAMLARI</span>
+                    Mantıksal Yüklemlerden (SATAR_SUNAR · UZMANLIK · BİRLEŞİK_KAVRAM) Biriken Saf Kavramlar
+                  </h3>
+                  <span className="dbg-mono" style={{ fontSize: 11.5, color: '#4d6a5e' }}>
+                    Özel ad/toponim içermez → az sayıda örnekten bile mantıksal analizle önerilebilir
+                  </span>
                 </div>
-              ) : (
-                <div className="dbg-table-wrap">
-                  <table className="dbg-table">
-                    <thead>
-                      <tr>
-                        <th>Kavram &amp; Türü</th>
-                        <th>Keşif Durumu &amp; Ontoloji</th>
-                        <th>Destek &amp; Yapı Çeşitliliği</th>
-                        <th>Çapraz Mantıksal Kanıtlar (Hangi İfade · Hangi Yapı · Hangi Yüklem)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {crossConcepts.map((cc) => (
-                        <tr key={`${cc.concept_term}-${cc.concept_kind}`}>
-                          <td>
-                            <div className="dbg-mono" style={{ fontSize: 13.5, fontWeight: 700 }}>
-                              {cc.concept_term}
-                            </div>
-                            <span className="dbg-badge dbg-badge--info" style={{ marginTop: 4 }}>
-                              {cc.concept_kind_label_tr}
-                            </span>
-                          </td>
-                          <td>
-                            <div className="dbg-flag-row">
-                              <span
-                                className={`dbg-badge ${
-                                  cc.status === 'cross_construction_verified'
-                                    ? 'dbg-badge--ok'
-                                    : cc.status === 'recurring_concept'
-                                      ? 'dbg-badge--info'
-                                      : 'dbg-badge--muted'
-                                }`}
-                              >
-                                {cc.status_label_tr}
-                              </span>
-                              <span
-                                className={`dbg-badge ${
-                                  cc.known_in_ontology ? 'dbg-badge--muted' : 'dbg-badge--warn'
-                                }`}
-                              >
-                                {cc.known_in_ontology
-                                  ? 'Ontolojide Kayıtlı'
-                                  : 'Yeni Kavram Adayı'}
-                              </span>
-                            </div>
-                            <div style={{ fontSize: 11, color: '#3b584d', marginTop: 4 }}>
-                              {cc.rationale_tr}
-                            </div>
-                          </td>
-                          <td className="dbg-mono">
-                            <div>
-                              <strong>{cc.poi_support} POI</strong> · Σp={cc.weighted_support.toFixed(2)}
-                            </div>
-                            <div style={{ fontSize: 10.5, color: '#1b5e40', marginTop: 2 }}>
-                              {cc.distinct_construction_count} farklı yapı:{' '}
-                              {cc.construction_types.join(' + ')}
-                            </div>
-                          </td>
-                          <td>
-                            <div className="dbg-evidence-list">
-                              {cc.evidence.map((ev, eIdx) => (
-                                <button
-                                  key={`${ev.poi_text}-${ev.construction_type}-${eIdx}`}
-                                  type="button"
-                                  className="dbg-evidence-pill dbg-mono"
-                                  title={`${ev.source_brackets} — Tekli analizde incele`}
-                                  onClick={() => handleDrillDownSingle(ev.poi_text)}
-                                >
-                                  <strong>{ev.poi_text}</strong>
-                                  <span>{ev.construction_type}</span>
-                                  <code>{ev.predicate_notation}</code>
-                                  <span>({(ev.world_posterior * 100).toFixed(0)}%)</span>
-                                </button>
-                              ))}
-                            </div>
-                          </td>
+                {crossConcepts.length === 0 ? (
+                  <div className="dbg-empty">
+                    Bu kümede mantıksal yüklemlerden çıkarılan kavram adayı bulunamadı.
+                  </div>
+                ) : (
+                  <div className="dbg-table-wrap">
+                    <table className="dbg-table">
+                      <thead>
+                        <tr>
+                          <th>Kavram &amp; Türü</th>
+                          <th>Keşif Durumu &amp; Ontoloji</th>
+                          <th>Destek &amp; Yapı Çeşitliliği</th>
+                          <th>Çapraz Mantıksal Kanıtlar (Hangi İfade · Hangi Yapı · Hangi Yüklem)</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {crossConcepts.map((cc) => (
+                          <tr key={`${cc.concept_term}-${cc.concept_kind}`}>
+                            <td>
+                              <div className="dbg-mono" style={{ fontSize: 13.5, fontWeight: 700 }}>
+                                {cc.concept_term}
+                              </div>
+                              <span className="dbg-badge dbg-badge--info" style={{ marginTop: 4 }}>
+                                {cc.concept_kind_label_tr}
+                              </span>
+                            </td>
+                            <td>
+                              <div className="dbg-flag-row">
+                                <span
+                                  className={`dbg-badge ${
+                                    cc.status === 'cross_construction_verified'
+                                      ? 'dbg-badge--ok'
+                                      : cc.status === 'recurring_concept'
+                                        ? 'dbg-badge--info'
+                                        : 'dbg-badge--muted'
+                                  }`}
+                                >
+                                  {cc.status_label_tr}
+                                </span>
+                                <span
+                                  className={`dbg-badge ${
+                                    cc.known_in_ontology ? 'dbg-badge--muted' : 'dbg-badge--warn'
+                                  }`}
+                                >
+                                  {cc.known_in_ontology
+                                    ? 'Ontolojide Kayıtlı'
+                                    : 'Yeni Kavram Adayı'}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 11, color: '#3b584d', marginTop: 4 }}>
+                                {cc.rationale_tr}
+                              </div>
+                            </td>
+                            <td className="dbg-mono">
+                              <div>
+                                <strong>{cc.poi_support} POI</strong> · Σp={cc.weighted_support.toFixed(2)}
+                              </div>
+                              <div style={{ fontSize: 10.5, color: '#1b5e40', marginTop: 2 }}>
+                                {cc.distinct_construction_count} farklı yapı:{' '}
+                                {cc.construction_types.join(' + ')}
+                              </div>
+                            </td>
+                            <td>
+                              <div className="dbg-evidence-list">
+                                {cc.evidence.map((ev, eIdx) => (
+                                  <button
+                                    key={`${ev.poi_text}-${ev.construction_type}-${eIdx}`}
+                                    type="button"
+                                    className="dbg-evidence-pill dbg-mono"
+                                    title={`${ev.source_brackets} — Tekli analizde incele`}
+                                    onClick={() => handleDrillDownSingle(ev.poi_text)}
+                                  >
+                                    <strong>{ev.poi_text}</strong>
+                                    <span>{ev.construction_type}</span>
+                                    <code>{ev.predicate_notation}</code>
+                                    <span>({(ev.world_posterior * 100).toFixed(0)}%)</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Tier 2: Named Business / Chain Brand Evidence Gate */}
+              <div className="dbg-layer-card">
+                <div className="dbg-section-head">
+                  <h3 className="dbg-section-title">
+                    <span className="dbg-step-tag dbg-mono">KATMAN 2 · ZİNCİR / ÖZEL İŞLETME KAPISI</span>
+                    Özel Ad &amp; Toponim Taşıyan Bütün İfadeler (Zincir Eşiği: ≥
+                    {batchData.min_chain_support ?? minChainSupport} POI)
+                  </h3>
+                  <span className="dbg-mono" style={{ fontSize: 11.5, color: '#4d6a5e' }}>
+                    Tekil/az şubeli özel işletmeler önerilmez; yaygın zincirler yüksek tekrarla adaylaşır
+                  </span>
                 </div>
-              )}
+                {chainCandidates.length === 0 ? (
+                  <div className="dbg-empty">
+                    Bu kümede özel ad veya toponimle sabitlenen bütün işletme ifadesi yok.
+                  </div>
+                ) : (
+                  <div className="dbg-table-wrap">
+                    <table className="dbg-table">
+                      <thead>
+                        <tr>
+                          <th>Özel İşletme / Kurum Adı</th>
+                          <th>İki Katmanlı Kapı Kararı</th>
+                          <th>Tekrar (Şube)</th>
+                          <th>Ayrıştırılan Saf Tür Kavramları &amp; Gerekçe</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {chainCandidates.map((ch) => (
+                          <tr key={ch.entity_text}>
+                            <td className="dbg-mono">
+                              <strong style={{ fontSize: 13 }}>{ch.entity_text}</strong>
+                              {ch.has_toponym_anchor && ch.toponym_anchor_text && (
+                                <div style={{ marginTop: 3 }}>
+                                  <span className="dbg-badge dbg-badge--muted">
+                                    Toponim: {ch.toponym_anchor_text}
+                                  </span>
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              <span
+                                className={`dbg-badge ${
+                                  ch.status === 'chain_brand_candidate'
+                                    ? 'dbg-badge--ok'
+                                    : ch.status === 'small_multi_branch_observing'
+                                      ? 'dbg-badge--info'
+                                      : 'dbg-badge--warn'
+                                }`}
+                              >
+                                {ch.status_label_tr}
+                              </span>
+                            </td>
+                            <td className="dbg-mono">
+                              <strong>
+                                {ch.exact_poi_count} / {ch.min_chain_support}
+                              </strong>
+                              <div style={{ fontSize: 10.5, color: '#4c695d' }}>
+                                Σp={ch.weighted_support.toFixed(2)}
+                              </div>
+                            </td>
+                            <td>
+                              <div style={{ fontSize: 11.5, color: '#27463c', lineHeight: 1.45 }}>
+                                {ch.rationale_tr}
+                              </div>
+                              {ch.decomposed_generic_concepts.length > 0 && (
+                                <div className="dbg-flag-row dbg-mono" style={{ marginTop: 4 }}>
+                                  {ch.decomposed_generic_concepts.map((dc) => (
+                                    <span key={dc} className="dbg-pred-chip">
+                                      → {dc}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

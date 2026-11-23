@@ -183,6 +183,7 @@ class GrammaticalPatternInstance:
     concept_label_tr: str | None
     head_surface: str | None
     head_lemma: str | None
+    has_proper_or_toponym_anchor: bool = False
 
 
 @dataclass(frozen=True)
@@ -333,6 +334,33 @@ class CrossConstructionConceptCandidate:
 
 
 @dataclass(frozen=True)
+class ChainEntityCandidate:
+    """Named business or localized entity evaluated under high-evidence chain thresholds.
+
+    Separates generic type concepts (low threshold: e.g. 'köfteci', 'açık ceza infaz kurumu')
+    from named businesses / localized institutions ('köfteci yusuf', 'aydın açık ceza infaz kurumu'),
+    requiring strong exact-name recurrence (>= min_chain_support) before proposing a chain brand!
+    """
+
+    entity_text: str
+    exact_poi_count: int
+    weighted_support: float
+    min_chain_support: int
+    has_toponym_anchor: bool
+    toponym_anchor_text: str | None
+    decomposed_generic_concepts: tuple[str, ...]
+    status: Literal[
+        "chain_brand_candidate",
+        "small_multi_branch_observing",
+        "localized_instance_suppressed",
+        "singleton_named_suppressed",
+    ]
+    status_label_tr: str
+    example_pois: tuple[str, ...]
+    rationale_tr: str
+
+
+@dataclass(frozen=True)
 class BatchPOIInput:
     """One analyzed POI item passed into the batch pattern induction engine."""
 
@@ -343,6 +371,8 @@ class BatchPOIInput:
     candidates: Sequence[EvaluatedSemanticCandidate]
     clause_start: int
     world_inference: MarginalizedSemanticInference | None = None
+    toponym_indices: frozenset[int] = frozenset()
+    title_indices: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -360,6 +390,8 @@ class BatchPatternInductionResult:
     world_schema_patterns: tuple[MinedSemanticWorldPattern, ...] = ()
     anchored_slot_motifs: tuple[AnchoredSlotMotif, ...] = ()
     cross_construction_concepts: tuple[CrossConstructionConceptCandidate, ...] = ()
+    chain_brand_candidates: tuple[ChainEntityCandidate, ...] = ()
+    min_chain_support: int = 5
 
 
 # ---------------------------------------------------------------------------
@@ -928,6 +960,7 @@ def induce_batch_grammatical_and_semantic_patterns(
     ontology_label_by_id: Mapping[str, str],
     min_pattern_support: int = 2,
     known_ontology_terms: frozenset[str] = frozenset(),
+    min_chain_support: int = 5,
 ) -> BatchPatternInductionResult:
     """Mine pure grammatical subtree patterns and specialize them semantically across a batch."""
     total_trees = 0
@@ -948,6 +981,18 @@ def induce_batch_grammatical_and_semantic_patterns(
     concept_all_pois: dict[str, set[int]] = defaultdict(set)
     concept_examples: dict[str, list[str]] = defaultdict(list)
     concept_brackets: dict[str, list[str]] = defaultdict(list)
+
+    # Track named/toponym-anchored full POI names so generic concept discovery NEVER conflates
+    # single/low-count named businesses or localized institutions with generic type concepts!
+    named_full_poi_texts: set[str] = set()
+    for item in items:
+        wi0 = item.world_inference
+        if wi0 is not None and wi0.worlds:
+            top_w = wi0.worlds[0]
+            if top_w.named_instance_text:
+                named_full_poi_texts.add(top_w.named_instance_text)
+        if item.toponym_indices:
+            named_full_poi_texts.add(normalize_label(item.poi_text))
 
     for item in items:
         for cand in item.candidates:
@@ -972,6 +1017,23 @@ def induce_batch_grammatical_and_semantic_patterns(
                     if cid not in cand_cids:
                         cand_cids.append(cid)
 
+            def _span_has_anchor(s_tok: int, e_tok: int) -> bool:
+                for k in range(s_tok, e_tok):
+                    if k in item.toponym_indices or k in item.title_indices:
+                        return True
+                    ch_h = chosen_map.get(k) if chosen_map is not None else None
+                    if ch_h is None:
+                        raw_k = (
+                            item.raw_hyps_per_token[k]
+                            if k < len(item.raw_hyps_per_token)
+                            else ()
+                        )
+                        if not raw_k or chosen_map is not None:
+                            return True
+                    elif ch_h.effective_pos == "PROPER":
+                        return True
+                return False
+
             for sub in subtrees:
                 effective_cids = sub.concept_ids or (
                     tuple(cand_cids) if sub.is_root else ()
@@ -985,6 +1047,7 @@ def induce_batch_grammatical_and_semantic_patterns(
                     ontology_root_by_id=ontology_root_by_id,
                     ontology_label_by_id=ontology_label_by_id,
                 )
+                span_anchored = _span_has_anchor(sub.start_token, sub.end_token)
                 inst = GrammaticalPatternInstance(
                     poi_index=item.poi_index,
                     poi_text=item.poi_text,
@@ -1007,6 +1070,7 @@ def induce_batch_grammatical_and_semantic_patterns(
                     concept_label_tr=c_lbl,
                     head_surface=sub.head_surface,
                     head_lemma=sub.head_lemma,
+                    has_proper_or_toponym_anchor=span_anchored,
                 )
                 dedup_key = (
                     sub.canonical_pattern,
@@ -1067,19 +1131,29 @@ def induce_batch_grammatical_and_semantic_patterns(
             concept_label_tr=inst.concept_label_tr,
             head_surface=inst.head_surface,
             head_lemma=inst.head_lemma,
+            has_proper_or_toponym_anchor=inst.has_proper_or_toponym_anchor,
         )
         grouped_by_pattern[canon_pat].append(inst_marg)
 
     mined_patterns: list[MinedGrammaticalPattern] = []
     all_proposals: list[InductiveConceptProposal] = []
-    seen_proposal_keys: set[tuple[str, str]] = set()
+    seen_proposal_terms: set[str] = set()
 
     for idx_pat, (canon_pat, raw_insts) in enumerate(grouped_by_pattern.items()):
-        # Keep highest-posterior span per POI for POI-level support counts, while keeping all spans
+        # Keep highest-posterior span per POI for POI-level support counts.
+        # Prefer pure-generic spans over toponym/proper-anchored outer roots when both exist
+        # inside the same POI (e.g. "[Açık Ceza İnfaz Kurumu]" over "[Aydın Açık Ceza İnfaz Kurumu]")!
         per_poi_best: dict[int, GrammaticalPatternInstance] = {}
         for inst in raw_insts:
             p = per_poi_best.get(inst.poi_index)
-            if p is None or inst.candidate_posterior > p.candidate_posterior:
+            if p is None:
+                per_poi_best[inst.poi_index] = inst
+            elif p.has_proper_or_toponym_anchor and not inst.has_proper_or_toponym_anchor and inst.candidate_posterior >= 0.15:
+                per_poi_best[inst.poi_index] = inst
+            elif (
+                p.has_proper_or_toponym_anchor == inst.has_proper_or_toponym_anchor
+                and inst.candidate_posterior > p.candidate_posterior
+            ):
                 per_poi_best[inst.poi_index] = inst
 
         poi_support = len(per_poi_best)
@@ -1173,9 +1247,13 @@ def induce_batch_grammatical_and_semantic_patterns(
             )
 
         # Stage B3: Distributional Analogical Concept Proposals!
-        # Strictly require a STRUCTURALLY MARKED Turkish grammatical pattern (e.g. AGENTIVE,
-        # POSS3, GEN, NESS, SPATIAL, COORD) so generic unmarked pairs like [NOM_BARE]+[NOM_BARE]
-        # never emit noisy false-positive proposals on arbitrary adjacent brand/foreign words!
+        # Two-Tier Ontological Purity Law:
+        #   1. Strictly require a STRUCTURALLY MARKED Turkish grammatical pattern.
+        #   2. Scan ALL unseen nested + root spans per POI (so "[Açık Ceza İnfaz Kurumu]"
+        #      and "[Ceza İnfaz Kurumu]" are NEVER overwritten by outer "[Aydın Açık Ceza İnfaz Kurumu]").
+        #   3. For non-agentive full-span proposals, FORBID spans containing a toponym or proper/person
+        #      anchor (e.g. "aydın açık ceza infaz kurumu", "köfteci yusuf"); named businesses/chains
+        #      are evaluated strictly under Channel 4's high-recurrence chain_brand_candidates gate!
         is_marked = is_structurally_marked_pattern(canon_pat)
         pat_proposals: list[InductiveConceptProposal] = []
         if (
@@ -1187,7 +1265,23 @@ def induce_batch_grammatical_and_semantic_patterns(
             anchor_insts = [
                 i for i in ordered_insts if i.domain_root not in {"unseen", "location_only"} and i.concept_id
             ]
-            unseen_insts = [i for i in ordered_insts if i.domain_root == "unseen"]
+            # Collect ALL distinct (poi_index, matched_span) unseen subtrees from raw_insts
+            unseen_by_span: dict[tuple[int, str], GrammaticalPatternInstance] = {}
+            for ri in raw_insts:
+                if ri.domain_root != "unseen":
+                    continue
+                ukey = (ri.poi_index, normalize_label(ri.matched_span))
+                prev_u = unseen_by_span.get(ukey)
+                if prev_u is None or ri.candidate_posterior > prev_u.candidate_posterior:
+                    unseen_by_span[ukey] = ri
+            unseen_insts = sorted(
+                unseen_by_span.values(),
+                key=lambda x: (
+                    x.has_proper_or_toponym_anchor,
+                    -len(x.matched_span.split()),
+                    -x.candidate_posterior,
+                ),
+            )
             anchors_fmt = tuple(
                 dict.fromkeys(
                     f"{i.head_surface or i.matched_span} → {i.concept_id}"
@@ -1195,26 +1289,26 @@ def induce_batch_grammatical_and_semantic_patterns(
                 )
             )
             anchor_doms = tuple(dict.fromkeys(g.domain_root_label_tr for g in known_domains))
+            is_agentive_pat = "AGENTIVE" in canon_pat
             for u_inst in unseen_insts:
-                if u_inst.candidate_posterior < 0.25:
+                is_agentive_inst = is_agentive_pat or u_inst.operator == "APPOSITIVE_PROFESSION_NAME"
+                min_p_req = 0.25 if is_agentive_inst else 0.15
+                if u_inst.candidate_posterior < min_p_req:
+                    continue
+                if not is_agentive_inst and u_inst.has_proper_or_toponym_anchor:
+                    # Reject toponym/proper-anchored full names as 1-POI generic proposals!
                     continue
                 cand_term = normalize_label(
-                    u_inst.head_surface
-                    if (
-                        u_inst.operator == "APPOSITIVE_PROFESSION_NAME"
-                        or "AGENTIVE" in canon_pat
-                    )
-                    else u_inst.matched_span
+                    u_inst.head_surface if is_agentive_inst else u_inst.matched_span
                 )
                 if not cand_term or len(cand_term) < 3 or not _is_turkish_latin_text(cand_term):
                     continue
-                prop_key = (cand_term, canon_pat)
-                if prop_key in seen_proposal_keys:
+                if cand_term in seen_proposal_terms:
                     continue
-                seen_proposal_keys.add(prop_key)
+                seen_proposal_terms.add(cand_term)
                 inferred_role = (
                     "Meslek / Uzmanlık (-CI) İşletmesi"
-                    if "AGENTIVE" in canon_pat or u_inst.operator == "APPOSITIVE_PROFESSION_NAME"
+                    if is_agentive_inst
                     else f"{induced_frame} Kavramı"
                 )
                 conf = round(
@@ -1232,10 +1326,10 @@ def induce_batch_grammatical_and_semantic_patterns(
                     anchor_domains=anchor_doms,
                     confidence=conf,
                     rationale_tr=(
-                        f"'{cand_term}' sözcüğü ontolojide henüz kayıtlı olmasa da, "
-                        f"{len(anchor_insts)} bilinen işletme ({', '.join(anchors_fmt[:3])}) ile "
-                        f"aynı saf dilbilgisel örüntüyü ({canon_pat}) paylaştığı için "
-                        f"'{inferred_role}' adayı olarak önerildi."
+                        f"'{cand_term}' özel ad/toponim içermeyen saf tür adayıdır; "
+                        f"{len(anchor_insts)} bilinen kavram ({', '.join(anchors_fmt[:3])}) ile "
+                        f"aynı dilbilgisel örüntüyü ({canon_pat}) paylaştığı için "
+                        f"'{inferred_role}' olarak önerildi."
                     ),
                 )
                 pat_proposals.append(prop)
@@ -1309,6 +1403,9 @@ def induce_batch_grammatical_and_semantic_patterns(
     ]
 
     # 3. Build cross-POI N-best weighted concept emergence list
+    #    Two-Tier Guard: full named/toponym-anchored POI strings (e.g. 'köfteci yusuf',
+    #    'aydın açık ceza infaz kurumu') must NEVER be promoted as generic emerging concepts
+    #    below min_chain_support — they are routed to Channel 4 (chain_brand_candidates)!
     emergence_list: list[WeightedConceptEmergence] = []
     for norm_dc, poi_w_map in concept_poi_weights.items():
         raw_cnt = len(concept_all_pois[norm_dc])
@@ -1316,6 +1413,9 @@ def induce_batch_grammatical_and_semantic_patterns(
         alt_only_cnt = len(concept_all_pois[norm_dc] - concept_winner_pois[norm_dc])
         w_sup = round(sum(poi_w_map.values()), 4)
         max_p = round(max(poi_w_map.values()), 4) if poi_w_map else 0.0
+
+        if norm_dc in named_full_poi_texts and raw_cnt < min_chain_support:
+            continue
 
         if raw_cnt >= 2 and w_sup >= 0.60:
             status: Literal["strong_recurring", "emerging_candidate", "low_prob_alternative"] = (
@@ -1681,6 +1781,114 @@ def induce_batch_grammatical_and_semantic_patterns(
         )
     )
 
+    # C4: Two-Tier Named Business / Chain Brand Entity Gate
+    #     Tracks every named/toponym-anchored full expression separately from generic type concepts:
+    #       - Single/few-branch named businesses ('köfteci yusuf' x1..4) -> suppressed/observing
+    #       - Localized toponym institutions ('aydın açık ceza infaz kurumu') -> suppressed (generic core extracted!)
+    #       - High-recurrence chains ('köfteci yusuf' x >= min_chain_support) -> promoted as Chain Brand Candidate!
+    chain_poi_weights: dict[str, dict[int, float]] = defaultdict(dict)
+    chain_has_toponym: dict[str, bool] = {}
+    chain_toponym_text: dict[str, str | None] = {}
+    chain_decomposed: dict[str, list[str]] = defaultdict(list)
+    chain_examples: dict[str, list[str]] = defaultdict(list)
+
+    for item in items:
+        wi = item.world_inference
+        if wi is None or not wi.worlds:
+            continue
+        top_w = wi.worlds[0]
+        if top_w.named_instance_text:
+            ent_txt = top_w.named_instance_text
+            chain_poi_weights[ent_txt][item.poi_index] = round(
+                max(
+                    chain_poi_weights[ent_txt].get(item.poi_index, 0.0),
+                    float(top_w.world_posterior),
+                ),
+                4,
+            )
+            if ent_txt not in chain_has_toponym or top_w.has_toponym_anchor:
+                chain_has_toponym[ent_txt] = bool(top_w.has_toponym_anchor)
+                chain_toponym_text[ent_txt] = top_w.toponym_anchor_text
+            for c_term, _ck, _cc, _cp in top_w.extracted_concepts:
+                nt = normalize_label(c_term)
+                if nt and nt not in chain_decomposed[ent_txt]:
+                    chain_decomposed[ent_txt].append(nt)
+            if item.poi_text not in chain_examples[ent_txt]:
+                chain_examples[ent_txt].append(item.poi_text)
+
+    chain_candidates_out: list[ChainEntityCandidate] = []
+    for ent_txt, poi_w_map in chain_poi_weights.items():
+        cnt = len(poi_w_map)
+        w_sup = round(sum(poi_w_map.values()), 4)
+        has_topo = chain_has_toponym.get(ent_txt, False)
+        topo_txt = chain_toponym_text.get(ent_txt)
+        decomp = tuple(chain_decomposed[ent_txt][:5])
+        decomp_str = ", ".join(f"'{d}'" for d in decomp[:3]) if decomp else "yok"
+        if not has_topo and cnt >= min_chain_support:
+            st: Literal[
+                "chain_brand_candidate",
+                "small_multi_branch_observing",
+                "localized_instance_suppressed",
+                "singleton_named_suppressed",
+            ] = "chain_brand_candidate"
+            st_lbl = "Yaygın Zincir / Marka Kavram Adayı"
+            rat = (
+                f"'{ent_txt}' özel işletme adı tam {cnt} farklı POI'de yinelendi "
+                f"(zincir eşiği ≥{min_chain_support} aşıldı, Σp={w_sup:.2f}) → "
+                "yaygın zincir/marka kavramı olarak önerilmeye hak kazandı."
+            )
+        elif has_topo:
+            st = "localized_instance_suppressed"
+            st_lbl = "Toponimli Yerel Örnek (Bütün Önerilmedi)"
+            rat = (
+                f"'{ent_txt}' yer adı/toponim ('{topo_txt}') içerdiği için tek başına genel "
+                f"kavram olarak önerilmedi; içindeki saf tür kavramları ({decomp_str}) ayrıştırıldı."
+            )
+        elif cnt >= 2:
+            st = "small_multi_branch_observing"
+            st_lbl = f"Az Şubeli Özel İşletme ({cnt}/{min_chain_support} · Gözlemde)"
+            rat = (
+                f"'{ent_txt}' {cnt} POI'de görüldü ancak zincir eşiğinin (≥{min_chain_support}) "
+                f"altında kaldığı için bütün olarak önerilmedi; iç tür bileşenleri ({decomp_str}) çıkarıldı."
+            )
+        else:
+            st = "singleton_named_suppressed"
+            st_lbl = "Tekil Özel İşletme (Kavram Olarak Önerilmedi)"
+            rat = (
+                f"'{ent_txt}' yalnızca 1 POI'de görülen özel bir işletme adıdır; "
+                f"tek başına kavram olarak önerilmedi, içindeki genel tür bileşenleri ({decomp_str}) ayrıştırıldı."
+            )
+        chain_candidates_out.append(
+            ChainEntityCandidate(
+                entity_text=ent_txt,
+                exact_poi_count=cnt,
+                weighted_support=w_sup,
+                min_chain_support=min_chain_support,
+                has_toponym_anchor=has_topo,
+                toponym_anchor_text=topo_txt,
+                decomposed_generic_concepts=decomp,
+                status=st,
+                status_label_tr=st_lbl,
+                example_pois=tuple(chain_examples[ent_txt][:5]),
+                rationale_tr=rat,
+            )
+        )
+
+    _CHAIN_STATUS_PRIORITY = {
+        "chain_brand_candidate": 3,
+        "small_multi_branch_observing": 2,
+        "localized_instance_suppressed": 1,
+        "singleton_named_suppressed": 0,
+    }
+    chain_candidates_out.sort(
+        key=lambda c: (
+            -_CHAIN_STATUS_PRIORITY[c.status],
+            -c.exact_poi_count,
+            -c.weighted_support,
+            c.entity_text,
+        )
+    )
+
     recurring_cnt = sum(1 for p in mined_patterns if p.poi_support >= min_pattern_support)
     return BatchPatternInductionResult(
         total_pois=len(items),
@@ -1694,4 +1902,6 @@ def induce_batch_grammatical_and_semantic_patterns(
         world_schema_patterns=tuple(world_schemas[:30]),
         anchored_slot_motifs=tuple(anchored_motifs_out),
         cross_construction_concepts=tuple(cross_concepts_out[:40]),
+        chain_brand_candidates=tuple(chain_candidates_out[:40]),
+        min_chain_support=min_chain_support,
     )
