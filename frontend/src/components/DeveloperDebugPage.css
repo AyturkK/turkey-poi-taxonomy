@@ -1861,3 +1861,58 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Stage 3.2 World-Driven Batch Motifs & Cross-Construction Evidence */
+.dbg-motif-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 10px;
+}
+
+.dbg-motif-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #d5e2db;
+  background: #f9fcfa;
+}
+
+.dbg-motif-card--recurring {
+  border-color: #67b08e;
+  background: #f0faf4;
+}
+
+.dbg-evidence-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dbg-evidence-pill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid #cde0d6;
+  background: #f4faf7;
+  color: #1a3f34;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dbg-evidence-pill:hover {
+  border-color: #2f7d5b;
+  background: #e6f5ec;
+}
+
+.dbg-evidence-pill code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #e3f0ea;
+  color: #134634;
+}

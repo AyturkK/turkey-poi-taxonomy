@@ -568,6 +568,12 @@ class SemanticWorld:
     world_posterior: float
     gloss_tr: str
     plausibility_tier: Literal["high", "medium", "low_rare"]
+    semantic_schema_signature: str = ""
+    # Structured tuples for world-driven multi-expression discovery:
+    # anchored_motifs: (motif_key, slot_position, lexical_anchor, matched_span)
+    anchored_motifs: tuple[tuple[str, str, str, str], ...] = ()
+    # extracted_concepts: (concept_term, concept_kind, construction_type, predicate_notation)
+    extracted_concepts: tuple[tuple[str, str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -763,6 +769,43 @@ class ProbabilisticSemanticWorldReasoner:
         )
 
         return normalize_label(norm_word) in _NON_SPECIALIZING_GENERIC_MODIFIERS
+
+    @staticmethod
+    def _extract_agentive_product_stem(la: object) -> str | None:
+        """Derive the sold/practiced product or activity stem from a Turkish -CI leaf."""
+        raw_norm = normalize_label(getattr(la, "raw_token", ""))
+        lemma = normalize_label(getattr(la, "lemma", ""))
+        chain = getattr(la, "annotated_chain", "")
+        if not getattr(la, "has_agentive", False):
+            return None
+        # Verbal-noun + agentive ("haşla + -ma[VERBAL_NOUN] + -cı[AGENTIVE]" -> "haşlama")
+        if "[VERBAL_NOUN]" in chain:
+            for suf in ("cı", "ci", "cu", "cü", "çı", "çi", "çu", "çü"):
+                if raw_norm.endswith(suf) and len(raw_norm) - len(suf) >= 3:
+                    return raw_norm[: -len(suf)]
+        # Standard noun + agentive ("midye + -ci" -> "midye", "kokoreç + -çi" -> "kokoreç")
+        if len(lemma) >= 3:
+            return lemma
+        return None
+
+    @staticmethod
+    def _is_lexical_adj_leaf(
+        node: SemanticTreeNodeTrace | None,
+        morph_by_tok: Mapping[int, object],
+    ) -> tuple[bool, str, str]:
+        """Return ``(is_adj, raw_surface, norm_lemma)`` when node is a 1-token bare ADJ modifier."""
+        if node is None or (node.end_token - node.start_token) != 1:
+            return False, "", ""
+        la = morph_by_tok.get(node.start_token)
+        if la is None:
+            return False, "", ""
+        if (
+            getattr(la, "effective_pos", "") == "ADJ"
+            and not getattr(la, "has_agentive", False)
+            and not getattr(la, "has_possessive_3sg", False)
+        ):
+            return True, node.raw_text, normalize_label(getattr(la, "lemma", node.raw_text))
+        return False, "", ""
 
     @staticmethod
     def _make_predicate(
@@ -1064,6 +1107,45 @@ class ProbabilisticSemanticWorldReasoner:
         base_w = max(cand.posterior_prob, 1e-4)
         sample_n = 219 if is_indefinite_poss else 19888
         constr_id = "MOD_MARKETI" if is_indefinite_poss else "MOD_MARKET"
+        head_tag = "TİCARİ_BAŞ(+I)" if is_indefinite_poss else "TİCARİ_BAŞ"
+        head_surf_norm = normalize_label(head_surface)
+        if outer_brand:
+            schema_a = f"[ÖZEL_AD + [ÜRÜN/ALAN + {head_tag}]] → SATAR_SUNAR"
+            schema_b = f"[ÖZEL_AD + {head_tag}] → ÖZEL_MARKA"
+        else:
+            schema_a = f"[ÜRÜN/ALAN + {head_tag}] → SATAR_SUNAR"
+            schema_b = f"[ÖZEL_AD + {head_tag}] → ÖZEL_MARKA"
+
+        motifs_a = (
+            (
+                f'<ÜRÜN/ALAN> + "{head_surf_norm}"',
+                "HEAD_CARRIER",
+                head_surf_norm,
+                f"{inner_mod_text} {head_surface}".strip(),
+            ),
+        )
+        motifs_b = (
+            (
+                f'<ÖZEL_AD> + "{head_surf_norm}"',
+                "HEAD_CARRIER",
+                head_surf_norm,
+                f"{brand_name} {head_surface}".strip(),
+            ),
+        )
+        concepts_a: list[tuple[str, str, str, str]] = [
+            (
+                mod_norm,
+                "PRODUCT_OR_DOMAIN",
+                "POLYMORPHIC_SPEC",
+                f"SATAR_SUNAR(m, {mod_norm})",
+            ),
+            (
+                normalize_label(f"{inner_mod_text} {head_surface}"),
+                "COMPOUND_CONCEPT",
+                "POLYMORPHIC_SPEC",
+                f'BİRLEŞİK_KAVRAM(m, "{normalize_label(f"{inner_mod_text} {head_surface}")}")',
+            ),
+        ]
 
         world_a = SemanticWorld(
             world_rank=0,
@@ -1099,6 +1181,9 @@ class ProbabilisticSemanticWorldReasoner:
             world_posterior=0.0,
             gloss_tr=gloss_a,
             plausibility_tier="high",
+            semantic_schema_signature=schema_a,
+            anchored_motifs=motifs_a,
+            extracted_concepts=tuple(concepts_a),
         )
         world_b = SemanticWorld(
             world_rank=0,
@@ -1134,6 +1219,9 @@ class ProbabilisticSemanticWorldReasoner:
             world_posterior=0.0,
             gloss_tr=gloss_b,
             plausibility_tier="medium",
+            semantic_schema_signature=schema_b,
+            anchored_motifs=motifs_b,
+            extracted_concepts=(),
         )
         return [(base_w * p_spec, world_a), (base_w * p_named, world_b)]
 
@@ -1145,12 +1233,14 @@ class ProbabilisticSemanticWorldReasoner:
         norm_tokens: Sequence[str],
         candidate_title_indices: set[int],
         unconditional_title_indices: set[int],
+        candidate_toponym_indices: set[int] | None = None,
     ) -> tuple[list[tuple[float, SemanticWorld]], list[EliminatedSemanticWorld]]:
         """Operator 2 (TOKEN_ROLE) + Underspecified Container Resolution + General Grounded Worlds."""
         interp = cand.interpretation
         sem_tree = cand.semantic_tree
         base_w = max(cand.posterior_prob, 1e-4)
         eliminated: list[EliminatedSemanticWorld] = []
+        toponym_set = candidate_toponym_indices or set()
 
         # Location-only reference (e.g. "Adalet Sarayı Karşısı")
         if interp.is_location_only_reference:
@@ -1196,6 +1286,9 @@ class ProbabilisticSemanticWorldReasoner:
                 world_posterior=0.0,
                 gloss_tr=f"'{sem_tree.raw_text}' yalnızca bir yer/konum tarifidir; bir işletme türü bildirmez.",
                 plausibility_tier="high",
+                semantic_schema_signature="[YER_İŞARETİ + KONUM_İLİŞKİSİ] → KONUM_REFERANSI",
+                anchored_motifs=(),
+                extracted_concepts=(),
             )
             return [(base_w, w)], eliminated
 
@@ -1237,21 +1330,72 @@ class ProbabilisticSemanticWorldReasoner:
             sem_tree.left is not None
             and (
                 sem_tree.left.category == "NP_GEN"
-                or "DEFINITE" in interp.winning_root_rule
+                or interp.winning_root_rule == "DEFINITE_COMPOUND"
             )
         )
 
-        # Determine owner / proper name span cleanly from left subtree or appositive right
+        # Map chosen leaf morphology + spatial token indices first so modifier/owner resolution is 100% morph-aware
+        spatial_tok_indices: set[int] = set()
+        for adj in interp.spatial_adjuncts:
+            for k in range(adj.start_token, adj.end_token):
+                spatial_tok_indices.add(k)
+        morph_chain_by_tok = {la.token_index: la for la in cand.leaf_morph_assignments}
+
+        # Determine owner / proper name / manner-adjective modifier cleanly across 2- and 3-part trees
         owner_span: str | None = None
         proper_span: str | None = None
+        manner_mod_raw: str | None = None
+        manner_mod_lemma: str | None = None
+        modified_prof_compound: str | None = None
+        inner_appositive_span: str | None = None
+        has_appositive_owner = False
+
         if head_beh == "PERSONAL_POSS_MODIFIER":
             # 1st/2nd-person possessive head (e.g. "Haşlamacı + hasa-n[2SG]", "Güzel Evim"):
             # do not falsely rebrand the left modifier as a proper venue name!
             owner_span = None
             proper_span = None
         elif sem_tree.operator == "APPOSITIVE_PROFESSION_NAME" and sem_tree.right is not None:
+            # Handles both "[Midyeci] [Ahmet]" and "[[Seyyar Midyeci] Hüseyin]"!
             owner_span = sem_tree.right.raw_text
             proper_span = sem_tree.right.raw_text
+            has_appositive_owner = True
+            if (
+                sem_tree.left is not None
+                and sem_tree.left.left is not None
+                and sem_tree.left.right is not None
+                and (sem_tree.left.end_token - sem_tree.left.start_token) == 2
+            ):
+                modified_prof_compound = normalize_label(sem_tree.left.raw_text)
+                is_adj_l, adj_raw, adj_lem = self._is_lexical_adj_leaf(
+                    sem_tree.left.left, morph_chain_by_tok
+                )
+                if is_adj_l:
+                    manner_mod_raw = adj_raw
+                    manner_mod_lemma = adj_lem
+        elif (
+            sem_tree.right is not None
+            and sem_tree.right.operator == "APPOSITIVE_PROFESSION_NAME"
+            and sem_tree.right.right is not None
+        ):
+            # Handles "[Seyyar [Midyeci Hüseyin]]" and "[Özkanlar [Midyeci Hüseyin]]"!
+            inner_owner = sem_tree.right.right.raw_text
+            inner_appositive_span = sem_tree.right.raw_text
+            has_appositive_owner = True
+            is_adj_l, adj_raw, adj_lem = self._is_lexical_adj_leaf(
+                sem_tree.left, morph_chain_by_tok
+            )
+            if is_adj_l:
+                manner_mod_raw = adj_raw
+                manner_mod_lemma = adj_lem
+                owner_span = inner_owner
+                proper_span = inner_owner
+            elif sem_tree.left is not None:
+                owner_span = inner_owner
+                proper_span = f"{sem_tree.left.raw_text} {inner_owner}"
+            else:
+                owner_span = inner_owner
+                proper_span = inner_owner
         elif sem_tree.left is not None and sem_tree.operator not in {
             "ATTACH_SPATIAL",
             "ATTACH_INSTRUMENTAL",
@@ -1259,13 +1403,24 @@ class ProbabilisticSemanticWorldReasoner:
             "MULTI_VENUE_COORDINATION",
             "COMPOUND_TEMPLATE",
         }:
-            # Strip trailing Turkish genitive apostrophe clitic for clean owner name display
-            raw_left = sem_tree.left.raw_text
-            if "'" in raw_left:
-                owner_span = raw_left.rsplit("'", 1)[0].strip()
+            is_adj_l, adj_raw, adj_lem = self._is_lexical_adj_leaf(
+                sem_tree.left, morph_chain_by_tok
+            )
+            if is_adj_l and not is_underspecified_container:
+                # Qualitative adjective modifying a concrete venue (e.g. "[Seyyar [Midye Lokantası]]"):
+                # treat as NİTELİK, NOT a proper brand name!
+                manner_mod_raw = adj_raw
+                manner_mod_lemma = adj_lem
+                owner_span = None
+                proper_span = None
             else:
-                owner_span = raw_left
-            proper_span = owner_span
+                # Strip trailing Turkish genitive apostrophe clitic for clean owner name display
+                raw_left = sem_tree.left.raw_text
+                if "'" in raw_left:
+                    owner_span = raw_left.rsplit("'", 1)[0].strip()
+                else:
+                    owner_span = raw_left
+                proper_span = owner_span
         elif sem_tree.operator == "ATTACH_SPATIAL" and sem_tree.right is not None:
             # Look inside the venue subject right of the spatial adjunct
             if sem_tree.right.left is not None and sem_tree.right.operator not in {
@@ -1275,12 +1430,90 @@ class ProbabilisticSemanticWorldReasoner:
                 raw_inner_l = sem_tree.right.left.raw_text
                 proper_span = raw_inner_l.rsplit("'", 1)[0].strip() if "'" in raw_inner_l else raw_inner_l
 
-        # Check if this candidate uses a spatial adjunct or non-title morphological split (e.g. ha+-cı, us+-ta)
-        spatial_tok_indices: set[int] = set()
-        for adj in interp.spatial_adjuncts:
-            for k in range(adj.start_token, adj.end_token):
-                spatial_tok_indices.add(k)
-        morph_chain_by_tok = {la.token_index: la for la in cand.leaf_morph_assignments}
+        # Collect universal agentive (-CI) and specializing-noun concept facts from this tree
+        agentive_facts: list[tuple[str, str, str]] = []  # (product_stem, profession_term, raw_tok)
+        for tok_i in sorted(morph_chain_by_tok):
+            if tok_i in spatial_tok_indices:
+                continue
+            la = morph_chain_by_tok[tok_i]
+            prod_stem = self._extract_agentive_product_stem(la)
+            if prod_stem is not None:
+                prof_term = normalize_label(la.raw_token)
+                agentive_facts.append((prod_stem, prof_term, la.raw_token))
+
+        # Collect noun-compound specialization facts (e.g. "Midye Lokantası", "[[Özkanlar Midye] Lokantası]")
+        spec_noun_facts: list[tuple[str, str, str, str]] = []  # (mod_lemma, head_surf_norm, compound_norm, constr)
+        institutional_roots = {"health", "public", "education", "religion", "transport", "nature"}
+        primary_domain_root = primary_cids[0].split(".")[0] if primary_cids else "unseen"
+
+        def _scan_noun_specializations(node: SemanticTreeNodeTrace) -> None:
+            if node.left is None or node.right is None:
+                return
+            if node.operator in {"ATTACH_SPATIAL", "LOCATION_ONLY_REF", "ATTACH_INSTRUMENTAL"}:
+                if node.right is not None and node.operator != "LOCATION_ONLY_REF":
+                    _scan_noun_specializations(node.right)
+                return
+            r_n = node.right
+            l_n = node.left
+            # Direct 2-token compound "[Midye] + [Lokantası]" / "[Çocuk] + [Hastanesi]"
+            if (
+                (r_n.end_token - r_n.start_token) == 1
+                and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL"}
+                and (l_n.end_token - l_n.start_token) == 1
+                and l_n.start_token not in spatial_tok_indices
+                and l_n.start_token not in candidate_title_indices
+                and l_n.start_token not in toponym_set
+            ):
+                l_la = morph_chain_by_tok.get(l_n.start_token)
+                if (
+                    l_la is not None
+                    and l_la.effective_pos == "NOUN"
+                    and not l_la.has_agentive
+                    and not l_la.has_possessive_3sg
+                    and len(normalize_label(l_la.lemma)) >= 3
+                    and not self._is_non_specializing_evaluative(l_la.lemma)
+                ):
+                    mod_l = normalize_label(l_la.lemma)
+                    head_s = normalize_label(r_n.raw_text)
+                    comp_s = normalize_label(node.raw_text)
+                    constr_tag = (
+                        "INDEFINITE_COMPOUND"
+                        if (node.category == "NP_POSS" or "COMPOUND" in node.rule)
+                        else "NOUN_COMPOUND"
+                    )
+                    spec_noun_facts.append((mod_l, head_s, comp_s, constr_tag))
+            # Left-branching "[Özkanlar Midye] + [Lokantası]" where inner right token is common noun "Midye"
+            elif (
+                (r_n.end_token - r_n.start_token) == 1
+                and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL"}
+                and (l_n.end_token - l_n.start_token) >= 2
+                and (node.category == "NP_POSS" or "COMPOUND" in node.rule)
+            ):
+                inner_idx = l_n.end_token - 1
+                if (
+                    inner_idx not in spatial_tok_indices
+                    and inner_idx not in candidate_title_indices
+                    and inner_idx not in toponym_set
+                ):
+                    l_la = morph_chain_by_tok.get(inner_idx)
+                    if (
+                        l_la is not None
+                        and l_la.effective_pos == "NOUN"
+                        and not l_la.has_agentive
+                        and not l_la.has_possessive_3sg
+                        and len(normalize_label(l_la.lemma)) >= 3
+                        and not self._is_non_specializing_evaluative(l_la.lemma)
+                    ):
+                        mod_l = normalize_label(l_la.lemma)
+                        head_s = normalize_label(r_n.raw_text)
+                        spec_noun_facts.append((mod_l, head_s, "", "INDEFINITE_COMPOUND"))
+
+            _scan_noun_specializations(l_n)
+            _scan_noun_specializations(r_n)
+
+        if head_beh != "PERSONAL_POSS_MODIFIER":
+            _scan_noun_specializations(sem_tree)
+
         active_ambig_titles = [
             i
             for i in ambig_titles
@@ -1411,7 +1644,7 @@ class ProbabilisticSemanticWorldReasoner:
                     )
 
             if owner_span:
-                if has_genitive_left or sem_tree.operator == "APPOSITIVE_PROFESSION_NAME":
+                if has_genitive_left or has_appositive_owner:
                     preds.append(
                         self._make_predicate(
                             "SAHİBİ",
@@ -1444,8 +1677,178 @@ class ProbabilisticSemanticWorldReasoner:
                     )
                 )
 
+            # Emit qualitative/manner modifier predicate (e.g. NİTELİK(m, "seyyar"))
+            world_motifs: list[tuple[str, str, str, str]] = []
+            world_concepts: list[tuple[str, str, str, str]] = []
+            seen_pred_notations: set[str] = {p.notation for p in preds}
+
+            def _add_unique_pred(p_obj: LogicalPredicate) -> None:
+                if p_obj.notation not in seen_pred_notations:
+                    seen_pred_notations.add(p_obj.notation)
+                    preds.append(p_obj)
+
+            if manner_mod_lemma and manner_mod_raw:
+                _add_unique_pred(
+                    self._make_predicate(
+                        "NİTELİK",
+                        ("m", f'"{manner_mod_lemma}"'),
+                        explanation_tr=(
+                            f"'{manner_mod_raw}' sıfatı işletmenin biçimini/niteliğini belirtiyor "
+                            "(özel ad olarak tüketilmedi)."
+                        ),
+                    )
+                )
+
+            if modified_prof_compound:
+                _add_unique_pred(
+                    self._make_predicate(
+                        "BİRLEŞİK_KAVRAM",
+                        ("m", f'"{modified_prof_compound}"'),
+                        explanation_tr=(
+                            f"'{modified_prof_compound}' niteleyici + uzmanlık birleşik kavram öbeği oluşturuyor."
+                        ),
+                    )
+                )
+                world_concepts.append(
+                    (
+                        modified_prof_compound,
+                        "COMPOUND_CONCEPT",
+                        "MODIFIED_AGENTIVE",
+                        f'BİRLEŞİK_KAVRAM(m, "{modified_prof_compound}")',
+                    )
+                )
+                if manner_mod_lemma:
+                    world_motifs.append(
+                        (
+                            f'"{manner_mod_lemma}" + <MESLEK(-CI)>',
+                            "PREFIX_MODIFIER",
+                            manner_mod_lemma,
+                            sem_tree.left.raw_text if sem_tree.left is not None else modified_prof_compound,
+                        )
+                    )
+                    if owner_span:
+                        world_motifs.append(
+                            (
+                                f'"{manner_mod_lemma}" + <MESLEK(-CI)> + <ÖZEL_AD>',
+                                "PREFIX_MODIFIER",
+                                manner_mod_lemma,
+                                sem_tree.raw_text,
+                            )
+                        )
+            elif inner_appositive_span and manner_mod_lemma:
+                _add_unique_pred(
+                    self._make_predicate(
+                        "İŞLETME_ÖBEĞİ",
+                        ("m", f'"{normalize_label(inner_appositive_span)}"'),
+                        explanation_tr=(
+                            f"'{inner_appositive_span}' iç meslek+kişi işletme öbeği, "
+                            f"'{manner_mod_raw}' niteleyicisiyle bütünleşiyor."
+                        ),
+                    )
+                )
+                world_motifs.append(
+                    (
+                        f'"{manner_mod_lemma}" + <İŞLETME_ÖBEĞİ>',
+                        "PREFIX_MODIFIER",
+                        manner_mod_lemma,
+                        sem_tree.raw_text,
+                    )
+                )
+            elif manner_mod_lemma:
+                world_motifs.append(
+                    (
+                        f'"{manner_mod_lemma}" + <MEKÂN>',
+                        "PREFIX_MODIFIER",
+                        manner_mod_lemma,
+                        sem_tree.raw_text,
+                    )
+                )
+
+            # Emit universal agentive (-CI) product + specialty concepts (works for SEEN and UNSEEN!)
+            if head_beh != "PERSONAL_POSS_MODIFIER":
+                for prod_stem, prof_term, raw_ag in agentive_facts:
+                    p_sell = self._make_predicate(
+                        "SATAR_SUNAR",
+                        ("m", prod_stem),
+                        explanation_tr=(
+                            f"'{raw_ag}' (-CI uzmanlık eki) kök çözümlemesi: "
+                            f"mekân '{prod_stem}' ürünü/alanında uzmanlaşmıştır."
+                        ),
+                    )
+                    _add_unique_pred(p_sell)
+                    world_concepts.append(
+                        (prod_stem, "PRODUCT_OR_DOMAIN", "AGENTIVE(-CI)", p_sell.notation)
+                    )
+                    p_occ = self._make_predicate(
+                        "UZMANLIK",
+                        ("m", prof_term),
+                        explanation_tr=f"'{raw_ag}' meslek/uzmanlık kavramı (-CI türetimi).",
+                    )
+                    _add_unique_pred(p_occ)
+                    world_concepts.append(
+                        (prof_term, "OCCUPATION_SPECIALTY", "AGENTIVE(-CI)", p_occ.notation)
+                    )
+
+                # Emit noun-compound specialization concepts ("Midye Lokantası", "Çocuk Hastanesi")
+                for mod_l, head_s, comp_s, constr_tag in spec_noun_facts:
+                    pred_name = (
+                        "ALAN" if primary_domain_root in institutional_roots else "SATAR_SUNAR"
+                    )
+                    p_spec = self._make_predicate(
+                        pred_name,
+                        ("m", mod_l),
+                        explanation_tr=(
+                            f"'{mod_l}' ortak adı '{head_s}' başını ürün/alan bakımından özelleştiriyor."
+                        ),
+                    )
+                    _add_unique_pred(p_spec)
+                    world_concepts.append(
+                        (mod_l, "PRODUCT_OR_DOMAIN", constr_tag, p_spec.notation)
+                    )
+                    if comp_s:
+                        p_comp = self._make_predicate(
+                            "BİRLEŞİK_KAVRAM",
+                            ("m", f'"{comp_s}"'),
+                            explanation_tr=f"'{comp_s}' yerleşik/aday birleşik mekân kavramı.",
+                        )
+                        _add_unique_pred(p_comp)
+                        world_concepts.append(
+                            (comp_s, "COMPOUND_CONCEPT", constr_tag, p_comp.notation)
+                        )
+                    world_motifs.append(
+                        (
+                            f'<ÜRÜN/ALAN> + "{head_s}"',
+                            "HEAD_CARRIER",
+                            head_s,
+                            comp_s or sem_tree.raw_text,
+                        )
+                    )
+
+            # Honorific & container anchored motifs
+            for _t_i, t_raw, t_norm, role in role_list:
+                if role == "HONORIFIC_TITLE":
+                    world_motifs.append(
+                        (
+                            f'"{t_norm}"(ÜNVAN) + <KİŞİ_ADI>',
+                            "TITLE_PREFIX",
+                            t_norm,
+                            owner_span or proper_span or t_raw,
+                        )
+                    )
+            if is_underspecified_container and sem_tree.right is not None:
+                c_head_s = normalize_label(sem_tree.right.raw_text)
+                prefix_lbl = "<KİŞİ_ADI>+GEN" if has_genitive_left else "<TAMLAYAN>"
+                world_motifs.append(
+                    (
+                        f'{prefix_lbl} + "{c_head_s}"',
+                        "HEAD_CARRIER",
+                        c_head_s,
+                        sem_tree.raw_text,
+                    )
+                )
+
             for adj in interp.spatial_adjuncts:
-                preds.append(
+                _add_unique_pred(
                     self._make_predicate(
                         "KONUMU",
                         ("m", f'"{adj.raw_text}"'),
@@ -1605,12 +2008,17 @@ class ProbabilisticSemanticWorldReasoner:
                     venues = tuple(v_list)
                     top_lbl = ", ".join(v.label_tr for v in venues)
                 else:
-                    # Unseen agentive / unseen concept head (e.g. "Haşlamacı Hasan", "Hamsici Osman")
-                    agent_lbl = (
-                        f"{sem_tree.left.raw_text.title()} İşletmesi"
-                        if (sem_tree.operator == "APPOSITIVE_PROFESSION_NAME" and sem_tree.left)
-                        else f"Ontoloji Dışı Mekân ({head_lemma or sem_tree.raw_text})"
-                    )
+                    # Unseen agentive / unseen concept head (e.g. "Haşlamacı Hasan", "[Seyyar [Pilavcı Murat]]")
+                    if sem_tree.operator == "APPOSITIVE_PROFESSION_NAME" and sem_tree.left is not None:
+                        agent_lbl = f"{sem_tree.left.raw_text.title()} İşletmesi"
+                    elif (
+                        sem_tree.right is not None
+                        and sem_tree.right.operator == "APPOSITIVE_PROFESSION_NAME"
+                        and sem_tree.right.left is not None
+                    ):
+                        agent_lbl = f"{sem_tree.right.left.raw_text.title()} İşletmesi"
+                    else:
+                        agent_lbl = f"Ontoloji Dışı Mekân ({head_lemma or sem_tree.raw_text})"
                     venues = (
                         VenueHypothesisItem(
                             concept_id=f"unseen:{normalize_label(head_lemma or sem_tree.raw_text)}",
@@ -1631,10 +2039,85 @@ class ProbabilisticSemanticWorldReasoner:
                     )
                     top_lbl = agent_lbl
 
-                if proper_span:
+                if manner_mod_raw and proper_span and modified_prof_compound:
+                    gloss = (
+                        f"'{manner_mod_raw}' nitelikli, özel ismi/sahibi '{proper_span}' olan "
+                        f"{top_lbl} (birleşik kavram: '{modified_prof_compound}')."
+                    )
+                elif manner_mod_raw and proper_span and inner_appositive_span:
+                    gloss = (
+                        f"'{manner_mod_raw}' nitelikli, özel ismi/sahibi '{proper_span}' olan "
+                        f"{top_lbl} (iç işletme öbeği: '{inner_appositive_span}')."
+                    )
+                elif manner_mod_raw and proper_span:
+                    gloss = f"'{manner_mod_raw}' nitelikli, özel ismi '{proper_span}' olan {top_lbl}."
+                elif manner_mod_raw:
+                    gloss = f"'{manner_mod_raw}' nitelikli, özel ismi belirtilmemiş {top_lbl}."
+                elif proper_span:
                     gloss = f"Özel ismi '{proper_span}' olan {top_lbl}."
                 else:
                     gloss = f"Özel ismi belirtilmemiş {top_lbl}."
+
+            # Build structured multi-part semantic schema signature for cross-POI world mining!
+            if head_beh == "PERSONAL_POSS_MODIFIER" and not primary_cids:
+                world_schema = "[NİTELEYİCİ + İYELİKLİ_AD(1./2. Kişi)] → MEKÂN_BAŞSIZ"
+            elif modified_prof_compound and owner_span:
+                l_tag = "NİTELİK(ADJ)" if manner_mod_lemma else "NİTELEYİCİ"
+                world_schema = f"[[{l_tag} + MESLEK(-CI)] + ÖZEL_AD]"
+            elif inner_appositive_span and owner_span:
+                l_tag = "NİTELİK(ADJ)" if manner_mod_lemma else "ÖZEL_AD/YER"
+                world_schema = f"[{l_tag} + [MESLEK(-CI) + ÖZEL_AD]]"
+            elif sem_tree.operator == "APPOSITIVE_PROFESSION_NAME":
+                world_schema = "[MESLEK(-CI) + ÖZEL_AD]"
+            elif is_underspecified_container:
+                carrier_tag = "BELİRSİZ_TAŞIYICI(+I)" if (sem_tree.category == "NP_POSS") else "BELİRSİZ_TAŞIYICI"
+                if role_list and has_title_role:
+                    world_schema = (
+                        f"[[ÜNVAN + KİŞİ_ADI(+GEN)] + {carrier_tag}]"
+                        if has_genitive_left
+                        else f"[[ÜNVAN + KİŞİ_ADI] + {carrier_tag}]"
+                    )
+                elif role_list:
+                    world_schema = (
+                        f"[[ÖZEL_AD + KİŞİ_ADI(+GEN)] + {carrier_tag}]"
+                        if has_genitive_left
+                        else f"[[ÖZEL_AD + KİŞİ_ADI] + {carrier_tag}]"
+                    )
+                elif interp.spatial_adjuncts:
+                    world_schema = f"[KONUM(WHERE) + [KİŞİ_ADI + {carrier_tag}]]"
+                elif has_genitive_left:
+                    world_schema = f"[KİŞİ_ADI(+GEN) + {carrier_tag}]"
+                else:
+                    world_schema = f"[TAMLAYAN + {carrier_tag}]"
+            elif interp.spatial_adjuncts:
+                world_schema = "[KONUM(WHERE) + MEKÂN]"
+            elif spec_noun_facts:
+                head_poss_tag = "MEKÂN_TÜRÜ(+I)" if sem_tree.category == "NP_POSS" else "MEKÂN_TÜRÜ"
+                if sem_tree.left is not None and sem_tree.right is not None:
+                    if (sem_tree.right.end_token - sem_tree.right.start_token) >= 2:
+                        l_role_tag = (
+                            "ÜNVANLI_KİŞİ"
+                            if (hard_titles or has_title_role)
+                            else ("NİTELİK(ADJ)" if manner_mod_lemma else "ÖZEL_AD")
+                        )
+                        world_schema = f"[{l_role_tag} + [ÜRÜN/ALAN + {head_poss_tag}]]"
+                    elif (sem_tree.left.end_token - sem_tree.left.start_token) >= 2:
+                        l_role_tag = "ÜNVANLI_KİŞİ" if (hard_titles or has_title_role) else "ÖZEL_AD"
+                        world_schema = f"[[{l_role_tag} + ÜRÜN/ALAN] + {head_poss_tag}]"
+                    else:
+                        world_schema = f"[ÜRÜN/ALAN + {head_poss_tag}]"
+                else:
+                    world_schema = f"[ÜRÜN/ALAN + {head_poss_tag}]"
+            elif hard_titles or has_title_role:
+                world_schema = "[ÜNVANLI_KİŞİ + MEKÂN_TÜRÜ]"
+            elif proper_span:
+                world_schema = "[ÖZEL_AD + MEKÂN_TÜRÜ]"
+            else:
+                world_schema = "[MEKÂN_TÜRÜ]"
+
+            # Deduplicate motifs and concepts cleanly within this world
+            dedup_motifs = tuple(dict.fromkeys(world_motifs))
+            dedup_concepts = tuple(dict.fromkeys(world_concepts))
 
             world_w = base_w * role_prior
             out_worlds.append(
@@ -1663,6 +2146,9 @@ class ProbabilisticSemanticWorldReasoner:
                         world_posterior=0.0,
                         gloss_tr=gloss,
                         plausibility_tier="high",
+                        semantic_schema_signature=world_schema,
+                        anchored_motifs=dedup_motifs,
+                        extracted_concepts=dedup_concepts,
                     ),
                 )
             )
@@ -1748,6 +2234,7 @@ class ProbabilisticSemanticWorldReasoner:
                     norm_tokens=norm_tokens,
                     candidate_title_indices=candidate_title_indices,
                     unconditional_title_indices=unconditional_title_indices,
+                    candidate_toponym_indices=candidate_toponym_indices,
                 )
                 raw_worlds.extend(role_worlds)
                 eliminated_all.extend(elim)
@@ -1770,7 +2257,7 @@ class ProbabilisticSemanticWorldReasoner:
             )
 
         # Deduplicate equivalent SemanticWorlds (identical logical predicates, branch kind,
-        # and gloss arising from equivalent binary bracketings or POS ties) by summing mass!
+        # and semantic schema arising from equivalent binary bracketings or POS ties) by summing mass!
         merged_map: dict[tuple[object, ...], list[object]] = {}
         for weight, world in raw_worlds:
             sig = (
@@ -1778,6 +2265,7 @@ class ProbabilisticSemanticWorldReasoner:
                 world.branch_label_tr,
                 world.has_proper_name,
                 world.proper_name_text,
+                world.semantic_schema_signature,
                 tuple(pr.notation for pr in world.predicates),
             )
             if sig in merged_map:
@@ -1838,6 +2326,9 @@ class ProbabilisticSemanticWorldReasoner:
                     world_posterior=post,
                     gloss_tr=world.gloss_tr,
                     plausibility_tier=tier,
+                    semantic_schema_signature=world.semantic_schema_signature,
+                    anchored_motifs=world.anchored_motifs,
+                    extracted_concepts=world.extracted_concepts,
                 )
             )
 

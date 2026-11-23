@@ -26,6 +26,9 @@ from typing import TYPE_CHECKING, Literal
 from poi_classifier.text import normalize_label
 
 if TYPE_CHECKING:
+    from poi_classifier.domain.semantic_world_reasoner import (
+        MarginalizedSemanticInference,
+    )
     from poi_classifier.domain.turkish_compositional_semantics import (
         EvaluatedSemanticCandidate,
         SemanticTreeNodeTrace,
@@ -253,6 +256,83 @@ class WeightedConceptEmergence:
 
 
 @dataclass(frozen=True)
+class SemanticWorldPatternInstance:
+    """One surviving SemanticWorld matching a multi-part semantic schema pattern."""
+
+    poi_index: int
+    poi_text: str
+    world_rank: int
+    world_posterior: float
+    branch_kind: str
+    source_brackets: str
+    gloss_tr: str
+    predicates: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class MinedSemanticWorldPattern:
+    """Recurring multi-part semantic schema mined across all surviving SemanticWorlds."""
+
+    schema_id: str
+    schema_signature: str
+    poi_support: int
+    weighted_support: float
+    branch_kinds: tuple[str, ...]
+    dominant_predicates: tuple[str, ...]
+    dominant_venues: tuple[str, ...]
+    summary_tr: str
+    instances: tuple[SemanticWorldPatternInstance, ...]
+
+
+@dataclass(frozen=True)
+class AnchoredSlotMotif:
+    """Semi-lexicalized structural cue anchored to a recurring semantic slot (e.g. '"seyyar" + <MESLEK(-CI)>')."""
+
+    motif_id: str
+    motif_key: str
+    slot_position: Literal["PREFIX_MODIFIER", "HEAD_CARRIER", "TITLE_PREFIX"]
+    slot_position_label_tr: str
+    lexical_anchor: str
+    poi_support: int
+    weighted_support: float
+    status: Literal["recurring_motif", "observing"]
+    status_label_tr: str
+    example_spans: tuple[str, ...]
+    example_pois: tuple[str, ...]
+    rationale_tr: str
+
+
+@dataclass(frozen=True)
+class CrossConstructionEvidence:
+    """One world-level logical-predicate attestation supporting a discovered concept."""
+
+    poi_text: str
+    construction_type: str
+    predicate_notation: str
+    world_posterior: float
+    source_brackets: str
+
+
+@dataclass(frozen=True)
+class CrossConstructionConceptCandidate:
+    """Predicate-grounded concept accumulated across distinct grammatical constructions & competing worlds."""
+
+    concept_term: str
+    concept_kind: Literal["PRODUCT_OR_DOMAIN", "OCCUPATION_SPECIALTY", "COMPOUND_CONCEPT"]
+    concept_kind_label_tr: str
+    poi_support: int
+    weighted_support: float
+    construction_types: tuple[str, ...]
+    distinct_construction_count: int
+    known_in_ontology: bool
+    status: Literal["cross_construction_verified", "recurring_concept", "emerging_single"]
+    status_label_tr: str
+    example_pois: tuple[str, ...]
+    evidence: tuple[CrossConstructionEvidence, ...]
+    rationale_tr: str
+
+
+@dataclass(frozen=True)
 class BatchPOIInput:
     """One analyzed POI item passed into the batch pattern induction engine."""
 
@@ -262,11 +342,12 @@ class BatchPOIInput:
     raw_hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]]
     candidates: Sequence[EvaluatedSemanticCandidate]
     clause_start: int
+    world_inference: MarginalizedSemanticInference | None = None
 
 
 @dataclass(frozen=True)
 class BatchPatternInductionResult:
-    """Complete Stage-A + Stage-B induction result over a batch of POIs."""
+    """Complete Stage-A + Stage-B + Stage-C (Semantic World) induction result over a batch of POIs."""
 
     total_pois: int
     total_candidate_trees_scanned: int
@@ -275,6 +356,10 @@ class BatchPatternInductionResult:
     grammatical_patterns: tuple[MinedGrammaticalPattern, ...]
     inductive_proposals: tuple[InductiveConceptProposal, ...]
     weighted_concept_emergence: tuple[WeightedConceptEmergence, ...]
+    total_semantic_worlds_scanned: int = 0
+    world_schema_patterns: tuple[MinedSemanticWorldPattern, ...] = ()
+    anchored_slot_motifs: tuple[AnchoredSlotMotif, ...] = ()
+    cross_construction_concepts: tuple[CrossConstructionConceptCandidate, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -438,6 +523,9 @@ def _tag_morph_leaf(
     elif h.effective_pos == "ADJ" and cat == "ADJP":
         exact_base = "ADJ_BARE"
         canon_base = "ADJ_BARE"
+    elif h.effective_pos == "ADJ" and not has_poss3 and outer_case is None:
+        exact_base = "ADJ_BARE"
+        canon_base = "NOM_BARE"
     else:
         exact_base = "NOUN_BARE"
         canon_base = "NOM_BARE"
@@ -839,6 +927,7 @@ def induce_batch_grammatical_and_semantic_patterns(
     ontology_root_by_id: Mapping[str, str],
     ontology_label_by_id: Mapping[str, str],
     min_pattern_support: int = 2,
+    known_ontology_terms: frozenset[str] = frozenset(),
 ) -> BatchPatternInductionResult:
     """Mine pure grammatical subtree patterns and specialize them semantically across a batch."""
     total_trees = 0
@@ -1259,6 +1348,339 @@ def induce_batch_grammatical_and_semantic_patterns(
         key=lambda e: (-e.raw_poi_count, -e.weighted_support, -e.winner_poi_count, e.concept_text)
     )
 
+    # 4. Stage C: Semantic-World-Driven Multi-Expression Discovery
+    #    Mines ALL surviving SemanticWorlds per POI across 3 complementary channels:
+    #      (C1) Multi-part Semantic World Schema Patterns
+    #      (C2) Semi-Lexicalized Anchored Slot Motifs (e.g. '"seyyar" + <MESLEK(-CI)>')
+    #      (C3) Predicate-Grounded Cross-Construction Concept Accumulation (e.g. 'midye' from -CI + X Lokantası)
+    total_worlds_scanned = 0
+    schema_poi_weights: dict[str, dict[int, float]] = defaultdict(dict)
+    schema_best_inst: dict[tuple[str, int], SemanticWorldPatternInstance] = {}
+    schema_branch_kinds: dict[str, list[str]] = defaultdict(list)
+    schema_pred_counts: dict[str, Counter[str]] = defaultdict(Counter)
+    schema_venue_counts: dict[str, Counter[str]] = defaultdict(Counter)
+
+    motif_poi_weights: dict[str, dict[int, float]] = defaultdict(dict)
+    motif_meta: dict[str, tuple[str, str]] = {}  # motif_key -> (slot_position, lexical_anchor)
+    motif_spans: dict[str, list[str]] = defaultdict(list)
+    motif_pois: dict[str, list[str]] = defaultdict(list)
+
+    concept_key_poi_weights: dict[tuple[str, str], dict[int, float]] = defaultdict(dict)
+    concept_key_constrs: dict[tuple[str, str], list[str]] = defaultdict(list)
+    concept_key_pois: dict[tuple[str, str], list[str]] = defaultdict(list)
+    concept_key_evidence: dict[tuple[str, str], list[CrossConstructionEvidence]] = defaultdict(list)
+
+    _SLOT_POS_LABELS: dict[str, str] = {
+        "PREFIX_MODIFIER": "Başa Gelen Niteleyici İşaretçisi",
+        "HEAD_CARRIER": "Taşıyıcı / Tür Başı Kalıbı",
+        "TITLE_PREFIX": "Ünvan Öneki Kalıbı",
+    }
+    _CONCEPT_KIND_LABELS: dict[str, str] = {
+        "PRODUCT_OR_DOMAIN": "Ürün / Alan Kavramı",
+        "OCCUPATION_SPECIALTY": "Meslek / Uzmanlık Kavramı (-CI)",
+        "COMPOUND_CONCEPT": "Bileşik Kavram Öbeği",
+    }
+    _CONSTR_LABELS_TR: dict[str, str] = {
+        "AGENTIVE(-CI)": "Meslek/Uzmanlık (-CI) Kökü",
+        "INDEFINITE_COMPOUND": "Belirtisiz İsim Tamlaması (X Y-sı)",
+        "NOUN_COMPOUND": "Ad Tamlaması (X Y)",
+        "POLYMORPHIC_SPEC": "Çok-Biçimli Ticari Uzmanlaşma",
+        "MODIFIED_AGENTIVE": "Niteleyicili Uzmanlık Öbeği",
+    }
+
+    for item in items:
+        wi = item.world_inference
+        if wi is None or not wi.worlds:
+            continue
+        for w in wi.worlds:
+            total_worlds_scanned += 1
+            wp = float(w.world_posterior)
+            if wp <= 0.0:
+                continue
+
+            # C1: Multi-part Semantic World Schema Patterns
+            sig = w.semantic_schema_signature.strip()
+            if sig:
+                prev_sw = schema_poi_weights[sig].get(item.poi_index, 0.0)
+                schema_poi_weights[sig][item.poi_index] = min(1.0, round(prev_sw + wp, 4))
+                inst_key = (sig, item.poi_index)
+                prev_inst = schema_best_inst.get(inst_key)
+                w_preds = tuple(p.notation for p in w.predicates)
+                if prev_inst is None or wp > prev_inst.world_posterior:
+                    schema_best_inst[inst_key] = SemanticWorldPatternInstance(
+                        poi_index=item.poi_index,
+                        poi_text=item.poi_text,
+                        world_rank=w.world_rank,
+                        world_posterior=round(wp, 4),
+                        branch_kind=w.branch_kind,
+                        source_brackets=w.source_brackets,
+                        gloss_tr=w.gloss_tr,
+                        predicates=w_preds,
+                    )
+                if w.branch_kind not in schema_branch_kinds[sig]:
+                    schema_branch_kinds[sig].append(w.branch_kind)
+                for p in w.predicates:
+                    schema_pred_counts[sig][p.predicate] += 1
+                if w.venue_distribution:
+                    schema_venue_counts[sig][w.venue_distribution[0].label_tr] += 1
+
+            # C2: Semi-Lexicalized Anchored Slot Motifs
+            seen_motifs_in_w: set[str] = set()
+            for motif_key, slot_pos, lex_anchor, m_span in w.anchored_motifs:
+                if not motif_key or motif_key in seen_motifs_in_w:
+                    continue
+                seen_motifs_in_w.add(motif_key)
+                prev_mw = motif_poi_weights[motif_key].get(item.poi_index, 0.0)
+                motif_poi_weights[motif_key][item.poi_index] = min(1.0, round(prev_mw + wp, 4))
+                if motif_key not in motif_meta:
+                    motif_meta[motif_key] = (slot_pos, lex_anchor)
+                if m_span and m_span not in motif_spans[motif_key]:
+                    motif_spans[motif_key].append(m_span)
+                if item.poi_text not in motif_pois[motif_key]:
+                    motif_pois[motif_key].append(item.poi_text)
+
+            # C3: Predicate-Grounded Cross-Construction Concept Accumulation
+            seen_c_in_w: set[tuple[str, str, str]] = set()
+            for c_term, c_kind, c_constr, c_pred_not in w.extracted_concepts:
+                norm_t = normalize_label(c_term)
+                if not norm_t or len(norm_t) < 3 or not _is_turkish_latin_text(norm_t):
+                    continue
+                if (norm_t, c_kind, c_constr) in seen_c_in_w:
+                    continue
+                seen_c_in_w.add((norm_t, c_kind, c_constr))
+                ckey = (norm_t, c_kind)
+                prev_cw = concept_key_poi_weights[ckey].get(item.poi_index, 0.0)
+                concept_key_poi_weights[ckey][item.poi_index] = min(1.0, round(prev_cw + wp, 4))
+                if c_constr not in concept_key_constrs[ckey]:
+                    concept_key_constrs[ckey].append(c_constr)
+                if item.poi_text not in concept_key_pois[ckey]:
+                    concept_key_pois[ckey].append(item.poi_text)
+                # Keep one clean evidence row per (POI, construction_type) keeping highest posterior
+                existing_ev = next(
+                    (
+                        idx_e
+                        for idx_e, ev in enumerate(concept_key_evidence[ckey])
+                        if ev.poi_text == item.poi_text and ev.construction_type == c_constr
+                    ),
+                    None,
+                )
+                new_ev = CrossConstructionEvidence(
+                    poi_text=item.poi_text,
+                    construction_type=c_constr,
+                    predicate_notation=c_pred_not,
+                    world_posterior=round(wp, 4),
+                    source_brackets=w.source_brackets,
+                )
+                if existing_ev is None:
+                    concept_key_evidence[ckey].append(new_ev)
+                elif wp > concept_key_evidence[ckey][existing_ev].world_posterior:
+                    concept_key_evidence[ckey][existing_ev] = new_ev
+
+    # Finalize C1: MinedSemanticWorldPattern
+    world_schemas: list[MinedSemanticWorldPattern] = []
+    for sig, poi_w_map in schema_poi_weights.items():
+        p_sup = len(poi_w_map)
+        w_sup = round(sum(poi_w_map.values()), 4)
+        insts = sorted(
+            (
+                SemanticWorldPatternInstance(
+                    poi_index=schema_best_inst[(sig, pidx)].poi_index,
+                    poi_text=schema_best_inst[(sig, pidx)].poi_text,
+                    world_rank=schema_best_inst[(sig, pidx)].world_rank,
+                    world_posterior=poi_w_map[pidx],
+                    branch_kind=schema_best_inst[(sig, pidx)].branch_kind,
+                    source_brackets=schema_best_inst[(sig, pidx)].source_brackets,
+                    gloss_tr=schema_best_inst[(sig, pidx)].gloss_tr,
+                    predicates=schema_best_inst[(sig, pidx)].predicates,
+                )
+                for pidx in poi_w_map
+            ),
+            key=lambda x: (-x.world_posterior, x.poi_index),
+        )
+        dom_preds = tuple(p for p, _c in schema_pred_counts[sig].most_common(5))
+        dom_venues = tuple(v for v, _c in schema_venue_counts[sig].most_common(4))
+        if p_sup >= min_pattern_support:
+            sum_tr = (
+                f"{p_sup} farklı ifadede (toplam olasılık kütlesi Σp={w_sup:.2f}) tekrar eden "
+                f"çok-parçalı anlamsal dünya şeması; baskın yüklemler: {', '.join(dom_preds[:4])}."
+            )
+        else:
+            sum_tr = (
+                f"Şimdilik tek ifadede gözlenen anlamsal dünya şeması (Σp={w_sup:.2f}); "
+                "benzer ifadeler geldikçe tekrarlı şema olarak güçlenir."
+            )
+        world_schemas.append(
+            MinedSemanticWorldPattern(
+                schema_id="SW-00",
+                schema_signature=sig,
+                poi_support=p_sup,
+                weighted_support=w_sup,
+                branch_kinds=tuple(schema_branch_kinds[sig]),
+                dominant_predicates=dom_preds,
+                dominant_venues=dom_venues,
+                summary_tr=sum_tr,
+                instances=tuple(insts),
+            )
+        )
+    world_schemas.sort(
+        key=lambda s: (
+            -(1 if s.poi_support >= min_pattern_support else 0),
+            -s.poi_support,
+            -s.weighted_support,
+            s.schema_signature,
+        )
+    )
+    world_schemas = [
+        MinedSemanticWorldPattern(
+            schema_id=f"SW-{i + 1:02d}",
+            schema_signature=s.schema_signature,
+            poi_support=s.poi_support,
+            weighted_support=s.weighted_support,
+            branch_kinds=s.branch_kinds,
+            dominant_predicates=s.dominant_predicates,
+            dominant_venues=s.dominant_venues,
+            summary_tr=s.summary_tr,
+            instances=s.instances,
+        )
+        for i, s in enumerate(world_schemas)
+    ]
+
+    # Finalize C2: AnchoredSlotMotif
+    anchored_motifs_out: list[AnchoredSlotMotif] = []
+    for m_key, poi_w_map in motif_poi_weights.items():
+        p_sup = len(poi_w_map)
+        w_sup = round(sum(poi_w_map.values()), 4)
+        slot_pos_raw, lex_anchor = motif_meta[m_key]
+        slot_pos: Literal["PREFIX_MODIFIER", "HEAD_CARRIER", "TITLE_PREFIX"] = (
+            slot_pos_raw  # type: ignore[assignment]
+        )
+        is_rec = p_sup >= min_pattern_support
+        m_status: Literal["recurring_motif", "observing"] = (
+            "recurring_motif" if is_rec else "observing"
+        )
+        m_status_lbl = (
+            "Tekrarlı Yapısal İşaretçi Adayı" if is_rec else "Gözlemde (Tekil Örnek)"
+        )
+        if is_rec:
+            rat = (
+                f"'{lex_anchor}' sözcüğü {p_sup} farklı ifadede (Σp={w_sup:.2f}) aynı "
+                f"yapısal konumda ({m_key}) yinelendi → öğrenilebilir kalıp işaretçisi adayı."
+            )
+        else:
+            rat = (
+                f"'{lex_anchor}' sözcüğü şu an 1 ifadede ({m_key}, Σp={w_sup:.2f}) gözlendi; "
+                "tekrar ettikçe kalıp işaretçisi olarak önerilir."
+            )
+        anchored_motifs_out.append(
+            AnchoredSlotMotif(
+                motif_id="M-00",
+                motif_key=m_key,
+                slot_position=slot_pos,
+                slot_position_label_tr=_SLOT_POS_LABELS.get(slot_pos, slot_pos),
+                lexical_anchor=lex_anchor,
+                poi_support=p_sup,
+                weighted_support=w_sup,
+                status=m_status,
+                status_label_tr=m_status_lbl,
+                example_spans=tuple(motif_spans[m_key][:5]),
+                example_pois=tuple(motif_pois[m_key][:5]),
+                rationale_tr=rat,
+            )
+        )
+    anchored_motifs_out.sort(
+        key=lambda m: (
+            -(1 if m.status == "recurring_motif" else 0),
+            -m.poi_support,
+            -m.weighted_support,
+            m.motif_key,
+        )
+    )
+    anchored_motifs_out = [
+        AnchoredSlotMotif(
+            motif_id=f"M-{i + 1:02d}",
+            motif_key=m.motif_key,
+            slot_position=m.slot_position,
+            slot_position_label_tr=m.slot_position_label_tr,
+            lexical_anchor=m.lexical_anchor,
+            poi_support=m.poi_support,
+            weighted_support=m.weighted_support,
+            status=m.status,
+            status_label_tr=m.status_label_tr,
+            example_spans=m.example_spans,
+            example_pois=m.example_pois,
+            rationale_tr=m.rationale_tr,
+        )
+        for i, m in enumerate(anchored_motifs_out[:30])
+    ]
+
+    # Finalize C3: CrossConstructionConceptCandidate
+    cross_concepts_out: list[CrossConstructionConceptCandidate] = []
+    for (c_term, c_kind_raw), poi_w_map in concept_key_poi_weights.items():
+        c_kind: Literal["PRODUCT_OR_DOMAIN", "OCCUPATION_SPECIALTY", "COMPOUND_CONCEPT"] = (
+            c_kind_raw  # type: ignore[assignment]
+        )
+        p_sup = len(poi_w_map)
+        w_sup = round(sum(poi_w_map.values()), 4)
+        constrs = tuple(concept_key_constrs[(c_term, c_kind_raw)])
+        dist_c = len(constrs)
+        is_known = c_term in known_ontology_terms
+        if dist_c >= 2 and p_sup >= 2:
+            c_status: Literal["cross_construction_verified", "recurring_concept", "emerging_single"] = (
+                "cross_construction_verified"
+            )
+            c_status_lbl = "Çapraz-Yapı Doğrulamalı Kavram"
+            constr_tr = " + ".join(_CONSTR_LABELS_TR.get(c, c) for c in constrs)
+            rat = (
+                f"'{c_term}' kavramı {dist_c} farklı dilbilgisel yapıdan ({constr_tr}) "
+                f"toplam {p_sup} ifadede (Σp={w_sup:.2f}) çapraz mantıksal kanıt topladı!"
+            )
+        elif p_sup >= min_pattern_support:
+            c_status = "recurring_concept"
+            c_status_lbl = "Yinelenen Kavram Adayı"
+            constr_tr = ", ".join(_CONSTR_LABELS_TR.get(c, c) for c in constrs)
+            rat = (
+                f"'{c_term}' kavramı {p_sup} ifadede ({constr_tr}, Σp={w_sup:.2f}) "
+                "aynı mantıksal rolde yinelendi."
+            )
+        else:
+            c_status = "emerging_single"
+            c_status_lbl = "Tekil Mantıksal Kavram (Gözlemde)"
+            constr_tr = ", ".join(_CONSTR_LABELS_TR.get(c, c) for c in constrs)
+            rat = (
+                f"'{c_term}' şu an 1 ifadede ({constr_tr}, Σp={w_sup:.2f}) mantıksal yüklemden "
+                "çıkarıldı; başka kalıplarda tekrar ettikçe adaya dönüşür."
+            )
+        ev_sorted = sorted(
+            concept_key_evidence[(c_term, c_kind_raw)],
+            key=lambda e: (-e.world_posterior, e.poi_text),
+        )
+        cross_concepts_out.append(
+            CrossConstructionConceptCandidate(
+                concept_term=c_term,
+                concept_kind=c_kind,
+                concept_kind_label_tr=_CONCEPT_KIND_LABELS.get(c_kind, c_kind),
+                poi_support=p_sup,
+                weighted_support=w_sup,
+                construction_types=constrs,
+                distinct_construction_count=dist_c,
+                known_in_ontology=is_known,
+                status=c_status,
+                status_label_tr=c_status_lbl,
+                example_pois=tuple(concept_key_pois[(c_term, c_kind_raw)][:6]),
+                evidence=tuple(ev_sorted[:8]),
+                rationale_tr=rat,
+            )
+        )
+    cross_concepts_out.sort(
+        key=lambda c: (
+            -(2 if c.status == "cross_construction_verified" else (1 if c.status == "recurring_concept" else 0)),
+            -c.distinct_construction_count,
+            -c.poi_support,
+            -c.weighted_support,
+            c.concept_term,
+        )
+    )
+
     recurring_cnt = sum(1 for p in mined_patterns if p.poi_support >= min_pattern_support)
     return BatchPatternInductionResult(
         total_pois=len(items),
@@ -1268,4 +1690,8 @@ def induce_batch_grammatical_and_semantic_patterns(
         grammatical_patterns=tuple(mined_patterns),
         inductive_proposals=tuple(all_proposals),
         weighted_concept_emergence=tuple(emergence_list[:40]),
+        total_semantic_worlds_scanned=total_worlds_scanned,
+        world_schema_patterns=tuple(world_schemas[:30]),
+        anchored_slot_motifs=tuple(anchored_motifs_out),
+        cross_construction_concepts=tuple(cross_concepts_out[:40]),
     )

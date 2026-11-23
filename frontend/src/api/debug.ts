@@ -896,6 +896,7 @@ export interface SemanticWorldDebug {
   world_posterior: number
   gloss_tr: string
   plausibility_tier: 'high' | 'medium' | 'low_rare'
+  semantic_schema_signature?: string
 }
 
 export interface MarginalizedSemanticInferenceDebug {
@@ -977,6 +978,10 @@ export interface BatchPOISummary {
   is_location_only_reference: boolean
   extracted_grammatical_patterns: string[]
   discovery_candidates: string[]
+  world_count?: number
+  consensus_kind?: string
+  executive_interpretation_tr?: string
+  top_world_schema?: string
 }
 
 export interface GrammaticalPatternInstanceDebug {
@@ -1063,6 +1068,68 @@ export interface WeightedConceptEmergenceDebug {
   source_brackets: string[]
 }
 
+export interface SemanticWorldPatternInstanceDebug {
+  poi_index: number
+  poi_text: string
+  world_rank: number
+  world_posterior: number
+  branch_kind: string
+  source_brackets: string
+  gloss_tr: string
+  predicates: string[]
+}
+
+export interface MinedSemanticWorldPatternDebug {
+  schema_id: string
+  schema_signature: string
+  poi_support: number
+  weighted_support: number
+  branch_kinds: string[]
+  dominant_predicates: string[]
+  dominant_venues: string[]
+  summary_tr: string
+  instances: SemanticWorldPatternInstanceDebug[]
+}
+
+export interface AnchoredSlotMotifDebug {
+  motif_id: string
+  motif_key: string
+  slot_position: 'PREFIX_MODIFIER' | 'HEAD_CARRIER' | 'TITLE_PREFIX'
+  slot_position_label_tr: string
+  lexical_anchor: string
+  poi_support: number
+  weighted_support: number
+  status: 'recurring_motif' | 'observing'
+  status_label_tr: string
+  example_spans: string[]
+  example_pois: string[]
+  rationale_tr: string
+}
+
+export interface CrossConstructionEvidenceDebug {
+  poi_text: string
+  construction_type: string
+  predicate_notation: string
+  world_posterior: number
+  source_brackets: string
+}
+
+export interface CrossConstructionConceptDebug {
+  concept_term: string
+  concept_kind: 'PRODUCT_OR_DOMAIN' | 'OCCUPATION_SPECIALTY' | 'COMPOUND_CONCEPT'
+  concept_kind_label_tr: string
+  poi_support: number
+  weighted_support: number
+  construction_types: string[]
+  distinct_construction_count: number
+  known_in_ontology: boolean
+  status: 'cross_construction_verified' | 'recurring_concept' | 'emerging_single'
+  status_label_tr: string
+  example_pois: string[]
+  evidence: CrossConstructionEvidenceDebug[]
+  rationale_tr: string
+}
+
 export interface SemanticsBatchDebugResponse {
   total_pois: number
   parsed_pois: number
@@ -1077,6 +1144,10 @@ export interface SemanticsBatchDebugResponse {
   grammatical_patterns: MinedGrammaticalPatternDebug[]
   inductive_proposals: InductiveConceptProposalDebug[]
   weighted_concept_emergence: WeightedConceptEmergenceDebug[]
+  total_semantic_worlds_scanned?: number
+  world_schema_patterns?: MinedSemanticWorldPatternDebug[]
+  anchored_slot_motifs?: AnchoredSlotMotifDebug[]
+  cross_construction_concepts?: CrossConstructionConceptDebug[]
 }
 
 export interface SemanticsCorpusSampleResponse {

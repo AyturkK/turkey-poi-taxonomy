@@ -3041,6 +3041,7 @@ class TurkishCompositionalSemanticsEngine:
                     head_behavior="CONCRETE_HEAD",
                     concept_ids=(chosen,),
                     is_complete_venue=True,
+                    has_agentive=right.has_agentive,
                     coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
                     operator="SUBTYPE_OR_SPONSOR",
                     role_overrides=(*left.role_overrides, *right.role_overrides),
@@ -3067,6 +3068,7 @@ class TurkishCompositionalSemanticsEngine:
                 head_behavior="CONCRETE_HEAD",
                 concept_ids=right.concept_ids,
                 is_complete_venue=True,
+                has_agentive=right.has_agentive,
                 coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
                 operator="SUBTYPE_OR_SPONSOR",
                 role_overrides=(*left.role_overrides, *right.role_overrides),
@@ -3144,6 +3146,8 @@ class TurkishCompositionalSemanticsEngine:
                 *right.role_overrides,
             ]
             for k in range(left.start_token, left.end_token):
+                if left.head_token_index is not None and k != left.head_token_index:
+                    continue
                 app_overrides.append(
                     TokenRoleOverride(
                         token_index=k,

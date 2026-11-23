@@ -3374,6 +3374,7 @@ class SemanticWorldDebugDTO(BaseModel):
     world_posterior: float
     gloss_tr: str
     plausibility_tier: Literal["high", "medium", "low_rare"]
+    semantic_schema_signature: str = ""
 
 
 class MarginalizedSemanticInferenceDebugDTO(BaseModel):
@@ -3459,6 +3460,10 @@ class BatchPOISummaryDTO(BaseModel):
     is_location_only_reference: bool = False
     extracted_grammatical_patterns: list[str] = Field(default_factory=list)
     discovery_candidates: list[str] = Field(default_factory=list)
+    world_count: int = 0
+    consensus_kind: str = ""
+    executive_interpretation_tr: str = ""
+    top_world_schema: str = ""
 
 
 class GrammaticalPatternInstanceDebugDTO(BaseModel):
@@ -3545,6 +3550,68 @@ class WeightedConceptEmergenceDebugDTO(BaseModel):
     source_brackets: list[str] = Field(default_factory=list)
 
 
+class SemanticWorldPatternInstanceDebugDTO(BaseModel):
+    poi_index: int
+    poi_text: str
+    world_rank: int
+    world_posterior: float
+    branch_kind: str
+    source_brackets: str
+    gloss_tr: str
+    predicates: list[str] = Field(default_factory=list)
+
+
+class MinedSemanticWorldPatternDebugDTO(BaseModel):
+    schema_id: str
+    schema_signature: str
+    poi_support: int
+    weighted_support: float
+    branch_kinds: list[str] = Field(default_factory=list)
+    dominant_predicates: list[str] = Field(default_factory=list)
+    dominant_venues: list[str] = Field(default_factory=list)
+    summary_tr: str
+    instances: list[SemanticWorldPatternInstanceDebugDTO] = Field(default_factory=list)
+
+
+class AnchoredSlotMotifDebugDTO(BaseModel):
+    motif_id: str
+    motif_key: str
+    slot_position: Literal["PREFIX_MODIFIER", "HEAD_CARRIER", "TITLE_PREFIX"]
+    slot_position_label_tr: str
+    lexical_anchor: str
+    poi_support: int
+    weighted_support: float
+    status: Literal["recurring_motif", "observing"]
+    status_label_tr: str
+    example_spans: list[str] = Field(default_factory=list)
+    example_pois: list[str] = Field(default_factory=list)
+    rationale_tr: str
+
+
+class CrossConstructionEvidenceDebugDTO(BaseModel):
+    poi_text: str
+    construction_type: str
+    predicate_notation: str
+    world_posterior: float
+    source_brackets: str
+
+
+class CrossConstructionConceptDebugDTO(BaseModel):
+    concept_term: str
+    concept_kind: Literal["PRODUCT_OR_DOMAIN", "OCCUPATION_SPECIALTY", "COMPOUND_CONCEPT"]
+    concept_kind_label_tr: str
+    poi_support: int
+    weighted_support: float
+    construction_types: list[str] = Field(default_factory=list)
+    distinct_construction_count: int
+    known_in_ontology: bool
+    status: Literal["cross_construction_verified", "recurring_concept", "emerging_single"]
+    status_label_tr: str
+    example_pois: list[str] = Field(default_factory=list)
+    evidence: list[CrossConstructionEvidenceDebugDTO] = Field(default_factory=list)
+    rationale_tr: str
+
+
 class SemanticsBatchDebugResponse(BaseModel):
     total_pois: int
     parsed_pois: int
@@ -3559,6 +3626,10 @@ class SemanticsBatchDebugResponse(BaseModel):
     grammatical_patterns: list[MinedGrammaticalPatternDebugDTO] = Field(default_factory=list)
     inductive_proposals: list[InductiveConceptProposalDebugDTO] = Field(default_factory=list)
     weighted_concept_emergence: list[WeightedConceptEmergenceDebugDTO] = Field(default_factory=list)
+    total_semantic_worlds_scanned: int = 0
+    world_schema_patterns: list[MinedSemanticWorldPatternDebugDTO] = Field(default_factory=list)
+    anchored_slot_motifs: list[AnchoredSlotMotifDebugDTO] = Field(default_factory=list)
+    cross_construction_concepts: list[CrossConstructionConceptDebugDTO] = Field(default_factory=list)
 
 
 class SemanticsCorpusSampleResponse(BaseModel):
@@ -4288,6 +4359,7 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
                 world_posterior=w.world_posterior,
                 gloss_tr=w.gloss_tr,
                 plausibility_tier=w.plausibility_tier,
+                semantic_schema_signature=w.semantic_schema_signature,
             )
             for w in world_inf.worlds
         ],
@@ -4350,7 +4422,11 @@ def inspect_semantics_batch_debug(
         extract_subtree_patterns_from_candidate,
         induce_batch_grammatical_and_semantic_patterns,
     )
+    from poi_classifier.domain.semantic_world_reasoner import (
+        ProbabilisticSemanticWorldReasoner,
+    )
     from poi_classifier.domain.turkish_morphosyntax import _is_toponym_token
+    from poi_classifier.text import normalize_label
 
     t_start = perf_counter()
     inducer = _get_inducer()
@@ -4358,6 +4434,19 @@ def inspect_semantics_batch_debug(
     assert resolver is not None
     ont_roots = resolver.semantics_engine.ontology_root_by_id
     ont_labels = {cid: spec.label for cid, spec in inducer.specs_by_id.items()}
+    all_specs = list(inducer.specs_by_id.values())
+    world_reasoner = ProbabilisticSemanticWorldReasoner(all_specs)
+
+    known_ont_terms_set: set[str] = set()
+    for spec in all_specs:
+        lbl_n = normalize_label(spec.label)
+        if lbl_n:
+            known_ont_terms_set.add(lbl_n)
+        for kw in (*spec.keywords, *spec.agentive_stems):
+            kw_n = normalize_label(kw)
+            if kw_n:
+                known_ont_terms_set.add(kw_n)
+    known_ont_terms = frozenset(known_ont_terms_set)
 
     clean_texts = [t.strip() for t in payload.texts if t and t.strip()]
     batch_inputs: list[BatchPOIInput] = []
@@ -4505,6 +4594,20 @@ def inspect_semantics_batch_debug(
         else:
             w_dom = "unseen"
 
+        world_inf = (
+            world_reasoner.reason(
+                evaluated,
+                raw_tokens=raw_tokens,
+                norm_tokens=norm_tokens,
+                raw_hyps_per_token=raw_hyps_per_token,
+                candidate_title_indices=title_indices,
+                unconditional_title_indices=unconditional_title_indices,
+                candidate_toponym_indices=toponym_indices,
+            )
+            if evaluated
+            else None
+        )
+
         poi_summaries.append(
             BatchPOISummaryDTO(
                 poi_index=poi_idx,
@@ -4533,6 +4636,16 @@ def inspect_semantics_batch_debug(
                 discovery_candidates=(
                     list(winner.discovery_candidates) if winner is not None else []
                 ),
+                world_count=world_inf.surviving_worlds_count if world_inf is not None else 0,
+                consensus_kind=world_inf.consensus_kind if world_inf is not None else "",
+                executive_interpretation_tr=(
+                    world_inf.executive_interpretation_tr if world_inf is not None else ""
+                ),
+                top_world_schema=(
+                    world_inf.worlds[0].semantic_schema_signature
+                    if (world_inf is not None and world_inf.worlds)
+                    else ""
+                ),
             )
         )
 
@@ -4544,6 +4657,7 @@ def inspect_semantics_batch_debug(
                 raw_hyps_per_token=raw_hyps_per_token,
                 candidates=evaluated,
                 clause_start=c_start,
+                world_inference=world_inf,
             )
         )
 
@@ -4552,6 +4666,7 @@ def inspect_semantics_batch_debug(
         ontology_root_by_id=ont_roots,
         ontology_label_by_id=ont_labels,
         min_pattern_support=payload.min_pattern_support,
+        known_ontology_terms=known_ont_terms,
     )
 
     def _ser_proposal(p: object) -> InductiveConceptProposalDebugDTO:
@@ -4668,6 +4783,77 @@ def inspect_semantics_batch_debug(
                 source_brackets=list(wc.source_brackets),
             )
             for wc in induction.weighted_concept_emergence
+        ],
+        total_semantic_worlds_scanned=induction.total_semantic_worlds_scanned,
+        world_schema_patterns=[
+            MinedSemanticWorldPatternDebugDTO(
+                schema_id=ws.schema_id,
+                schema_signature=ws.schema_signature,
+                poi_support=ws.poi_support,
+                weighted_support=ws.weighted_support,
+                branch_kinds=list(ws.branch_kinds),
+                dominant_predicates=list(ws.dominant_predicates),
+                dominant_venues=list(ws.dominant_venues),
+                summary_tr=ws.summary_tr,
+                instances=[
+                    SemanticWorldPatternInstanceDebugDTO(
+                        poi_index=inst.poi_index,
+                        poi_text=inst.poi_text,
+                        world_rank=inst.world_rank,
+                        world_posterior=inst.world_posterior,
+                        branch_kind=inst.branch_kind,
+                        source_brackets=inst.source_brackets,
+                        gloss_tr=inst.gloss_tr,
+                        predicates=list(inst.predicates),
+                    )
+                    for inst in ws.instances
+                ],
+            )
+            for ws in induction.world_schema_patterns
+        ],
+        anchored_slot_motifs=[
+            AnchoredSlotMotifDebugDTO(
+                motif_id=am.motif_id,
+                motif_key=am.motif_key,
+                slot_position=am.slot_position,
+                slot_position_label_tr=am.slot_position_label_tr,
+                lexical_anchor=am.lexical_anchor,
+                poi_support=am.poi_support,
+                weighted_support=am.weighted_support,
+                status=am.status,
+                status_label_tr=am.status_label_tr,
+                example_spans=list(am.example_spans),
+                example_pois=list(am.example_pois),
+                rationale_tr=am.rationale_tr,
+            )
+            for am in induction.anchored_slot_motifs
+        ],
+        cross_construction_concepts=[
+            CrossConstructionConceptDebugDTO(
+                concept_term=cc.concept_term,
+                concept_kind=cc.concept_kind,
+                concept_kind_label_tr=cc.concept_kind_label_tr,
+                poi_support=cc.poi_support,
+                weighted_support=cc.weighted_support,
+                construction_types=list(cc.construction_types),
+                distinct_construction_count=cc.distinct_construction_count,
+                known_in_ontology=cc.known_in_ontology,
+                status=cc.status,
+                status_label_tr=cc.status_label_tr,
+                example_pois=list(cc.example_pois),
+                evidence=[
+                    CrossConstructionEvidenceDebugDTO(
+                        poi_text=ev.poi_text,
+                        construction_type=ev.construction_type,
+                        predicate_notation=ev.predicate_notation,
+                        world_posterior=ev.world_posterior,
+                        source_brackets=ev.source_brackets,
+                    )
+                    for ev in cc.evidence
+                ],
+                rationale_tr=cc.rationale_tr,
+            )
+            for cc in induction.cross_construction_concepts
         ],
     )
 

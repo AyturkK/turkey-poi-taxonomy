@@ -150,3 +150,83 @@ def test_grounded_worlds_location_abstention_and_pipeline_attachment() -> None:
     assert analysis.world_inference is not None
     assert analysis.world_inference.consensus_kind == "reinforcing_consensus"
     assert analysis.world_inference.marginalized_venues[0].concept_id == "food.restaurants.lokanta"
+
+
+def test_modified_appositive_worlds_and_cross_construction_batch_discovery() -> None:
+    """Parça A + B: ADJ-modified appositive worlds & world-driven batch discovery (zero hacks)."""
+    # 1. Single-phrase check on "Seyyar Midyeci Hüseyin":
+    #    - BOTH [[Seyyar Midyeci] Hüseyin] AND [Seyyar [Midyeci Hüseyin]] survive with distinct schemas,
+    #    - "Seyyar" is NİTELİK (NEVER falsely ÖZEL_ADI!), owner/proper name is "Hüseyin",
+    #    - "Midyeci" decomposes into SATAR_SUNAR(m, midye) + UZMANLIK(m, midyeci).
+    r_sey = client.post("/api/debug/semantics", json={"text": "Seyyar Midyeci Hüseyin"})
+    assert r_sey.status_code == 200
+    wi_sey = r_sey.json()["world_inference"]
+    assert wi_sey is not None
+    assert wi_sey["dominant_proper_name"] == "Hüseyin"
+    w1, w2 = wi_sey["worlds"][0], wi_sey["worlds"][1]
+    assert w1["proper_name_text"] == "Hüseyin"
+    assert w2["proper_name_text"] == "Hüseyin"
+    assert w1["semantic_schema_signature"] == "[[NİTELİK(ADJ) + MESLEK(-CI)] + ÖZEL_AD]"
+    assert w2["semantic_schema_signature"] == "[NİTELİK(ADJ) + [MESLEK(-CI) + ÖZEL_AD]]"
+    assert any(p["predicate"] == "NİTELİK" and '"seyyar"' in p["notation"] for p in w1["predicates"])
+    assert any(p["predicate"] == "SATAR_SUNAR" and "midye" in p["notation"] for p in w1["predicates"])
+    assert any(p["predicate"] == "BİRLEŞİK_KAVRAM" and "seyyar midyeci" in p["notation"] for p in w1["predicates"])
+
+    # 2. Single-phrase check on "Özkanlar Midye Lokantası":
+    #    - No bogus SAHİBİ on INDEFINITE_COMPOUND, and SATAR_SUNAR(m, midye) extracted cleanly!
+    r_ozk = client.post("/api/debug/semantics", json={"text": "Özkanlar Midye Lokantası"})
+    assert r_ozk.status_code == 200
+    wi_ozk = r_ozk.json()["world_inference"]
+    assert wi_ozk["dominant_proper_name"] == "Özkanlar"
+    assert any(
+        p["predicate"] == "SATAR_SUNAR" and "midye" in p["notation"]
+        for p in wi_ozk["worlds"][0]["predicates"]
+    )
+    assert not any(p["predicate"] == "SAHİBİ" for p in wi_ozk["worlds"][1]["predicates"])
+
+    # 3. Multi-expression World-Driven Discovery Batch:
+    r_batch = client.post(
+        "/api/debug/semantics/batch",
+        json={
+            "texts": [
+                "Seyyar Midyeci Hüseyin",
+                "Özkanlar Midye Lokantası",
+                "Seyyar Kokoreççi Ahmet",
+                "Meşhur Midyeci Ali",
+                "Seyyar Pilavcı Murat",
+                "Haşlamacı Hasan",
+            ],
+            "min_pattern_support": 2,
+        },
+    )
+    assert r_batch.status_code == 200
+    bd = r_batch.json()
+    assert bd["total_semantic_worlds_scanned"] >= 10
+
+    # Channel 1: Both competing 3-part schemas recur across all 4 ADJ+Profession+Name POIs!
+    schema_by_sig = {s["schema_signature"]: s for s in bd["world_schema_patterns"]}
+    assert "[[NİTELİK(ADJ) + MESLEK(-CI)] + ÖZEL_AD]" in schema_by_sig
+    assert schema_by_sig["[[NİTELİK(ADJ) + MESLEK(-CI)] + ÖZEL_AD]"]["poi_support"] == 4
+    assert "[NİTELİK(ADJ) + [MESLEK(-CI) + ÖZEL_AD]]" in schema_by_sig
+    assert schema_by_sig["[NİTELİK(ADJ) + [MESLEK(-CI) + ÖZEL_AD]]"]["poi_support"] == 4
+
+    # Channel 2: Semi-lexicalized recurring motif '"seyyar" + <MESLEK(-CI)>' promoted to recurring_motif,
+    #            while singleton '"meşhur" + <MESLEK(-CI)>' stays in observing state!
+    motif_by_key = {m["motif_key"]: m for m in bd["anchored_slot_motifs"]}
+    assert motif_by_key['"seyyar" + <MESLEK(-CI)>']["status"] == "recurring_motif"
+    assert motif_by_key['"seyyar" + <MESLEK(-CI)>']["poi_support"] == 3
+    assert motif_by_key['"meşhur" + <MESLEK(-CI)>']["status"] == "observing"
+
+    # Channel 3: Cross-construction concept verification — 'midye' gathers evidence from BOTH
+    #            AGENTIVE(-CI) ('Seyyar Midyeci Hüseyin', 'Meşhur Midyeci Ali') AND
+    #            INDEFINITE_COMPOUND ('Özkanlar Midye Lokantası')! Unseen 'pilav'/'haşlama' flagged new!
+    cc_by_key = {(c["concept_term"], c["concept_kind"]): c for c in bd["cross_construction_concepts"]}
+    midye_c = cc_by_key[("midye", "PRODUCT_OR_DOMAIN")]
+    assert midye_c["status"] == "cross_construction_verified"
+    assert midye_c["distinct_construction_count"] >= 2
+    assert set(midye_c["construction_types"]) >= {"AGENTIVE(-CI)", "INDEFINITE_COMPOUND"}
+    assert midye_c["poi_support"] == 3
+    assert cc_by_key[("pilav", "PRODUCT_OR_DOMAIN")]["known_in_ontology"] is False
+    assert cc_by_key[("haşlama", "PRODUCT_OR_DOMAIN")]["known_in_ontology"] is False
+    # Bare person names must NEVER pollute predicate-grounded concept candidates!
+    assert all(c["concept_term"] not in {"hüseyin", "ahmet", "murat", "hasan"} for c in bd["cross_construction_concepts"])

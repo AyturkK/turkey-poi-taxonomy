@@ -13,9 +13,18 @@ import {
 
 type SemStageMode = 'single' | 'batch'
 type SingleInspectorTab = 'decisions' | 'tree' | 'upstream' | 'all' | 'json'
-type BatchInspectorTab = 'patterns' | 'proposals' | 'concepts' | 'pois' | 'json'
+type BatchInspectorTab =
+  | 'world_schemas'
+  | 'cross_concepts'
+  | 'patterns'
+  | 'proposals'
+  | 'concepts'
+  | 'pois'
+  | 'json'
 
 const SEM_DEBUG_PRESETS: Array<{ label: string; text: string }> = [
+  { label: 'Seyyar Midyeci Hüseyin (niteleyici + meslek + kişi)', text: 'Seyyar Midyeci Hüseyin' },
+  { label: 'Özkanlar Midye Lokantası (marka + ürün + lokanta)', text: 'Özkanlar Midye Lokantası' },
   { label: 'Oyuncak Marketi (ürün satışı vs marka)', text: 'Oyuncak Marketi' },
   { label: 'Oyuncak Market (eksiz: ürün vs marka)', text: 'Oyuncak Market' },
   { label: "Hacı Hüseyin'in Yeri (ünvan vs özel ad + ton)", text: "Hacı Hüseyin'in Yeri" },
@@ -33,6 +42,21 @@ const SEM_DEBUG_PRESETS: Array<{ label: string; text: string }> = [
 ]
 
 const BATCH_DEBUG_PRESETS: Array<{ label: string; description: string; lines: string[] }> = [
+  {
+    label: 'Seyyar Midyeci & Çapraz-Yapı Kavram Keşfi',
+    description:
+      'Anlamsal dünyalardan çok-parçalı şema madenciliği ("seyyar" + <MESLEK(-CI)>), çapraz-yapı kavram birikimi ("midye" hem -CI kökünden hem "Midye Lokantası"ndan) ve tekrarlı yapısal işaretçiler.',
+    lines: [
+      'Seyyar Midyeci Hüseyin',
+      'Özkanlar Midye Lokantası',
+      'Seyyar Kokoreççi Ahmet',
+      'Meşhur Midyeci Ali',
+      'Seyyar Pilavcı Murat',
+      'Haşlamacı Hasan',
+      'Oyuncak Marketi',
+      "Hacı Hüseyin'in Yeri",
+    ],
+  },
   {
     label: 'Uzmanlık (-CI) + Kişi Adı (Örüntü & Alan Ayrışması)',
     description:
@@ -121,8 +145,9 @@ export function SemanticsDebugStage({
   const [batchData, setBatchData] = useState<SemanticsBatchDebugResponse | null>(null)
   const [batchLoading, setBatchLoading] = useState<boolean>(false)
   const [batchError, setBatchError] = useState<string | null>(null)
-  const [batchTab, setBatchTab] = useState<BatchInspectorTab>('patterns')
+  const [batchTab, setBatchTab] = useState<BatchInspectorTab>('world_schemas')
   const [expandedPatIds, setExpandedPatIds] = useState<Record<string, boolean>>({})
+  const [expandedSchemaIds, setExpandedSchemaIds] = useState<Record<string, boolean>>({})
   const [corpusSampleLoading, setCorpusSampleLoading] = useState<boolean>(false)
   const [corpusSourceLabel, setCorpusSourceLabel] = useState<string | null>(null)
   const [copiedBatchJson, setCopiedBatchJson] = useState<boolean>(false)
@@ -209,12 +234,17 @@ export function SemanticsDebugStage({
         )
         if (batchAbortRef.current !== controller) return
         setBatchData(resp)
-        // Auto-expand top recurring pattern for immediate inspection
+        // Auto-expand top recurring pattern & top semantic world schema for immediate inspection
         const initialExp: Record<string, boolean> = {}
         resp.grammatical_patterns.slice(0, 2).forEach((p) => {
           initialExp[p.pattern_id] = true
         })
         setExpandedPatIds(initialExp)
+        const initialSchemas: Record<string, boolean> = {}
+        ;(resp.world_schema_patterns ?? []).slice(0, 2).forEach((s) => {
+          initialSchemas[s.schema_id] = true
+        })
+        setExpandedSchemaIds(initialSchemas)
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return
         if (batchAbortRef.current === controller) {
@@ -313,6 +343,25 @@ export function SemanticsDebugStage({
     )
     return recurring.length > 0 ? recurring : batchData.grammatical_patterns
   }, [batchData, showSingletons])
+
+  const visibleWorldSchemas = useMemo(() => {
+    const all = batchData?.world_schema_patterns ?? []
+    if (!batchData || showSingletons) return all
+    const rec = all.filter((s) => s.poi_support >= batchData.min_pattern_support)
+    return rec.length > 0 ? rec : all
+  }, [batchData, showSingletons])
+
+  const visibleAnchoredMotifs = useMemo(() => {
+    const all = batchData?.anchored_slot_motifs ?? []
+    if (!batchData || showSingletons) return all
+    const rec = all.filter((m) => m.status === 'recurring_motif')
+    return rec.length > 0 ? rec : all
+  }, [batchData, showSingletons])
+
+  const crossConcepts = useMemo(
+    () => batchData?.cross_construction_concepts ?? [],
+    [batchData],
+  )
 
   const batchLineCount = useMemo(
     () =>
@@ -657,6 +706,16 @@ export function SemanticsDebugStage({
                 <div className="dbg-kpi">
                   <span>Taranan İkili Alt-Ağaç</span>
                   <strong className="dbg-mono">{batchData.total_subtrees_extracted}</strong>
+                </div>
+                <div className="dbg-kpi">
+                  <span>Taranan Anlamsal Dünya</span>
+                  <strong className="dbg-mono">
+                    {batchData.total_semantic_worlds_scanned ?? 0}
+                  </strong>
+                </div>
+                <div className="dbg-kpi">
+                  <span>Çapraz-Yapı Kavram</span>
+                  <strong className="dbg-mono">{crossConcepts.length}</strong>
                 </div>
                 <div className="dbg-kpi">
                   <span>Yinelenen Dilbilgisel Kalıp</span>
@@ -1904,16 +1963,24 @@ export function SemanticsDebugStage({
             {(
               [
                 [
+                  'world_schemas',
+                  `Anlamsal Dünya Şemaları & İşaretçiler (${visibleWorldSchemas.length})`,
+                ],
+                [
+                  'cross_concepts',
+                  `Çapraz-Yapı Kavram Keşfi (${crossConcepts.length})`,
+                ],
+                [
                   'patterns',
-                  `Dilbilgisel → Anlamsal Örüntüler (${visibleBatchPatterns.length})`,
+                  `Saf Dilbilgisel → Anlamsal Alt-Ağaç (${visibleBatchPatterns.length})`,
                 ],
                 [
                   'proposals',
-                  `Dağılımsal Çıkarım Önerileri (${batchData.inductive_proposals.length})`,
+                  `Yapısal Analoji Önerileri (${batchData.inductive_proposals.length})`,
                 ],
                 [
                   'concepts',
-                  `Çoklu Dal Kavram Birikimi (${batchData.weighted_concept_emergence.length})`,
+                  `Yüzey Dal Birikimi (${batchData.weighted_concept_emergence.length})`,
                 ],
                 ['pois', `POI Listesi & Özet (${batchData.poi_summaries.length})`],
                 ['json', 'Ham JSON'],
@@ -1931,6 +1998,306 @@ export function SemanticsDebugStage({
               </button>
             ))}
           </div>
+
+          {/* BATCH TAB 0: WORLD-DRIVEN MULTI-PART SEMANTIC SCHEMAS & ANCHORED MOTIFS */}
+          {batchTab === 'world_schemas' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div className="dbg-upstream-strip">
+                <div className="dbg-upstream-note">
+                  <strong>Anlamsal Dünya Tabanlı Örüntü Keşfi (Aşama C):</strong> Her ifadenin
+                  hayatta kalan <strong>tüm Anlamsal Yorum Dünyaları</strong> (ör. hem{' '}
+                  <code>[[Seyyar Midyeci] Hüseyin]</code> hem <code>[Seyyar [Midyeci Hüseyin]]</code>)
+                  olasılık ağırlıklarıyla taranır; çok-parçalı anlamsal şemalar ve başa/sona gelen
+                  tekrarlı yapısal işaretçiler (<code>&quot;seyyar&quot; + &lt;MESLEK(-CI)&gt;</code>)
+                  otomatik olarak biriktirilir.
+                </div>
+              </div>
+
+              {/* Recurring Semi-Lexicalized Anchored Slot Motifs */}
+              <div className="dbg-layer-card">
+                <div className="dbg-section-head">
+                  <h3 className="dbg-section-title">
+                    <span className="dbg-step-tag dbg-mono">YAPISAL İŞARETÇİLER</span>
+                    Tekrarlı Yarı-Sözcüksel Kalıplar (Slot-Anchored Motifs)
+                  </h3>
+                  <span className="dbg-mono" style={{ fontSize: 11.5, color: '#4d6a5e' }}>
+                    Tekil gözlemler hafızada tutulur; ≥{batchData.min_pattern_support} ifadede
+                    yinelendikçe aday olarak öne çıkar
+                  </span>
+                </div>
+                {visibleAnchoredMotifs.length === 0 ? (
+                  <div className="dbg-empty">
+                    Henüz bu kümede yapısal işaretçi motifi oluşmadı.
+                  </div>
+                ) : (
+                  <div className="dbg-motif-grid">
+                    {visibleAnchoredMotifs.map((am) => (
+                      <div
+                        key={am.motif_id}
+                        className={`dbg-motif-card ${
+                          am.status === 'recurring_motif' ? 'dbg-motif-card--recurring' : ''
+                        }`}
+                      >
+                        <div className="dbg-flag-row dbg-mono">
+                          <span className="dbg-step-tag">{am.motif_id}</span>
+                          <span
+                            className={`dbg-badge ${
+                              am.status === 'recurring_motif' ? 'dbg-badge--ok' : 'dbg-badge--muted'
+                            }`}
+                          >
+                            {am.status_label_tr}
+                          </span>
+                          <span className="dbg-badge dbg-badge--info">
+                            {am.poi_support} POI · Σp={am.weighted_support.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="dbg-pat-formula dbg-mono" style={{ marginTop: 4 }}>
+                          {am.motif_key}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: '#39574b', lineHeight: 1.45 }}>
+                          {am.rationale_tr}
+                        </div>
+                        <div className="dbg-flag-row" style={{ marginTop: 4 }}>
+                          {am.example_pois.map((ep) => (
+                            <button
+                              key={ep}
+                              type="button"
+                              className="dbg-chip"
+                              style={{ padding: '2px 7px', fontSize: 11 }}
+                              onClick={() => handleDrillDownSingle(ep)}
+                            >
+                              {ep}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Multi-Part Semantic World Schema Cards */}
+              {visibleWorldSchemas.length === 0 ? (
+                <div className="dbg-empty">
+                  Seçilen destek eşiğinde anlamsal dünya şeması bulunamadı.
+                </div>
+              ) : (
+                visibleWorldSchemas.map((ws) => {
+                  const isRec = ws.poi_support >= batchData.min_pattern_support
+                  const isExp = Boolean(expandedSchemaIds[ws.schema_id])
+                  return (
+                    <div
+                      key={ws.schema_id}
+                      className={`dbg-pat-card ${isRec ? 'dbg-pat-card--recurring' : ''}`}
+                    >
+                      <div className="dbg-pat-head">
+                        <div className="dbg-flag-row">
+                          <span className="dbg-step-tag dbg-mono">{ws.schema_id}</span>
+                          <span className="dbg-pat-formula dbg-mono">{ws.schema_signature}</span>
+                          <span
+                            className={`dbg-badge dbg-mono ${
+                              isRec ? 'dbg-badge--ok' : 'dbg-badge--muted'
+                            }`}
+                          >
+                            {ws.poi_support} POI · ağırlıklı Σp={ws.weighted_support.toFixed(2)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="dbg-mini-btn"
+                          onClick={() =>
+                            setExpandedSchemaIds((prev) => ({
+                              ...prev,
+                              [ws.schema_id]: !prev[ws.schema_id],
+                            }))
+                          }
+                        >
+                          {isExp
+                            ? 'Dünya Örneklerini Gizle ▲'
+                            : `${ws.instances.length} Dünya Örneğini Gör ▼`}
+                        </button>
+                      </div>
+
+                      <div style={{ fontSize: 12, color: '#27493e', lineHeight: 1.45 }}>
+                        {ws.summary_tr}
+                      </div>
+
+                      <div className="dbg-flag-row dbg-mono">
+                        {ws.dominant_predicates.map((pr) => (
+                          <span key={pr} className="dbg-badge dbg-badge--info">
+                            {pr}
+                          </span>
+                        ))}
+                        {ws.dominant_venues.map((vn) => (
+                          <span key={vn} className="dbg-badge dbg-badge--ok">
+                            → {vn}
+                          </span>
+                        ))}
+                      </div>
+
+                      {isExp && (
+                        <div className="dbg-table-wrap">
+                          <table className="dbg-table">
+                            <thead>
+                              <tr>
+                                <th>Kaynak POI</th>
+                                <th>Dünya &amp; Olasılık</th>
+                                <th>Sözdizimi Dalı</th>
+                                <th>Mantıksal Yorum &amp; Yüklemler</th>
+                                <th>İncele</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {ws.instances.map((inst, idx) => (
+                                <tr key={`${ws.schema_id}-${inst.poi_index}-${idx}`}>
+                                  <td>
+                                    <strong>{inst.poi_text}</strong>
+                                  </td>
+                                  <td className="dbg-mono">
+                                    <span className="dbg-badge dbg-badge--ok">
+                                      W#{inst.world_rank} ({(inst.world_posterior * 100).toFixed(0)}%)
+                                    </span>
+                                  </td>
+                                  <td className="dbg-mono" style={{ fontSize: 11 }}>
+                                    {inst.source_brackets}
+                                  </td>
+                                  <td>
+                                    <div style={{ fontSize: 12, color: '#18372e' }}>
+                                      {inst.gloss_tr}
+                                    </div>
+                                    <div
+                                      className="dbg-flag-row dbg-mono"
+                                      style={{ marginTop: 4 }}
+                                    >
+                                      {inst.predicates.slice(0, 6).map((pn) => (
+                                        <span key={pn} className="dbg-pred-chip">
+                                          {pn}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </td>
+                                  <td>
+                                    <button
+                                      type="button"
+                                      className="dbg-mini-btn"
+                                      onClick={() => handleDrillDownSingle(inst.poi_text)}
+                                    >
+                                      Tekli İncele →
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          )}
+
+          {/* BATCH TAB 0B: PREDICATE-GROUNDED CROSS-CONSTRUCTION CONCEPT DISCOVERY */}
+          {batchTab === 'cross_concepts' && (
+            <div className="dbg-layer-card">
+              <div className="dbg-section-head">
+                <h3 className="dbg-section-title">
+                  <span className="dbg-step-tag dbg-mono">ÇAPRAZ-YAPI KAVRAM KEŞFİ</span>
+                  Mantıksal Yüklemlerden (SATAR_SUNAR · UZMANLIK · BİRLEŞİK_KAVRAM) Biriken Kavramlar
+                </h3>
+                <span className="dbg-mono" style={{ fontSize: 11.5, color: '#4d6a5e' }}>
+                  Farklı dilbilgisel kalıplardan gelen ortak kök kanıtları tek kavramda birleşir
+                </span>
+              </div>
+              {crossConcepts.length === 0 ? (
+                <div className="dbg-empty">
+                  Bu kümede mantıksal yüklemlerden çıkarılan kavram adayı bulunamadı.
+                </div>
+              ) : (
+                <div className="dbg-table-wrap">
+                  <table className="dbg-table">
+                    <thead>
+                      <tr>
+                        <th>Kavram &amp; Türü</th>
+                        <th>Keşif Durumu &amp; Ontoloji</th>
+                        <th>Destek &amp; Yapı Çeşitliliği</th>
+                        <th>Çapraz Mantıksal Kanıtlar (Hangi İfade · Hangi Yapı · Hangi Yüklem)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {crossConcepts.map((cc) => (
+                        <tr key={`${cc.concept_term}-${cc.concept_kind}`}>
+                          <td>
+                            <div className="dbg-mono" style={{ fontSize: 13.5, fontWeight: 700 }}>
+                              {cc.concept_term}
+                            </div>
+                            <span className="dbg-badge dbg-badge--info" style={{ marginTop: 4 }}>
+                              {cc.concept_kind_label_tr}
+                            </span>
+                          </td>
+                          <td>
+                            <div className="dbg-flag-row">
+                              <span
+                                className={`dbg-badge ${
+                                  cc.status === 'cross_construction_verified'
+                                    ? 'dbg-badge--ok'
+                                    : cc.status === 'recurring_concept'
+                                      ? 'dbg-badge--info'
+                                      : 'dbg-badge--muted'
+                                }`}
+                              >
+                                {cc.status_label_tr}
+                              </span>
+                              <span
+                                className={`dbg-badge ${
+                                  cc.known_in_ontology ? 'dbg-badge--muted' : 'dbg-badge--warn'
+                                }`}
+                              >
+                                {cc.known_in_ontology
+                                  ? 'Ontolojide Kayıtlı'
+                                  : 'Yeni Kavram Adayı'}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 11, color: '#3b584d', marginTop: 4 }}>
+                              {cc.rationale_tr}
+                            </div>
+                          </td>
+                          <td className="dbg-mono">
+                            <div>
+                              <strong>{cc.poi_support} POI</strong> · Σp={cc.weighted_support.toFixed(2)}
+                            </div>
+                            <div style={{ fontSize: 10.5, color: '#1b5e40', marginTop: 2 }}>
+                              {cc.distinct_construction_count} farklı yapı:{' '}
+                              {cc.construction_types.join(' + ')}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="dbg-evidence-list">
+                              {cc.evidence.map((ev, eIdx) => (
+                                <button
+                                  key={`${ev.poi_text}-${ev.construction_type}-${eIdx}`}
+                                  type="button"
+                                  className="dbg-evidence-pill dbg-mono"
+                                  title={`${ev.source_brackets} — Tekli analizde incele`}
+                                  onClick={() => handleDrillDownSingle(ev.poi_text)}
+                                >
+                                  <strong>{ev.poi_text}</strong>
+                                  <span>{ev.construction_type}</span>
+                                  <code>{ev.predicate_notation}</code>
+                                  <span>({(ev.world_posterior * 100).toFixed(0)}%)</span>
+                                </button>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* BATCH TAB 1: TWO-STAGE GRAMMATICAL -> SEMANTIC PATTERN CARDS */}
           {batchTab === 'patterns' && (
