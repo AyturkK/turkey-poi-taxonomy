@@ -98,6 +98,7 @@ GrammarRuleName = Literal[
     "PERS_POSS_MODIFICATION",
     "PERS_POSS_HEAD_MOD",
     "GEN_MODIFICATION",
+    "LOC_MODIFICATION",
     "INDEFINITE_COMPOUND",
     "DEFINITE_COMPOUND",
     "CHAINED_LEFT_COMPOUND",
@@ -152,6 +153,7 @@ GRAMMAR_RULE_LABELS_TR: dict[GrammarRuleName, str] = {
     "PERS_POSS_MODIFICATION": "Kişi İyelikli Tamlayan + Ad Öbeği",
     "PERS_POSS_HEAD_MOD": "Ad + 1./2. Kişi İyelikli Baş",
     "GEN_MODIFICATION": "İlgi Ekli Tamlayan Öbeği",
+    "LOC_MODIFICATION": "Bulunma Durumlu Tamlayan Öbeği (NP + NP_LOC)",
     "INDEFINITE_COMPOUND": "Belirtisiz İsim Tamlaması",
     "DEFINITE_COMPOUND": "Belirtili İsim Tamlaması",
     "CHAINED_LEFT_COMPOUND": "Zincirleme Tamlama (Tamlayanı Tamlama)",
@@ -443,6 +445,9 @@ _STRICT_BINARY_RULES_MULTI: dict[
     ("NP_POSS", "ADJP_REL"): (("PP_SPATIAL", "SPATIAL_REL_MOD", 0.96),),
     ("NP_GEN", "ADJP_REL"): (("PP_SPATIAL", "SPATIAL_REL_MOD", 0.96),),
     # Stacked spatial adjuncts ("Atatürk Caddesinde Hastane karşısında")
+    # and modified locative NPs ("Taş Fırında Pide Salonu", "Odun Ateşinde Döner")
+    ("NP_BARE", "NP_LOC"): (("NP_LOC", "LOC_MODIFICATION", 0.90),),
+    ("NP_POSS", "NP_LOC"): (("NP_LOC", "LOC_MODIFICATION", 0.88),),
     ("PP_SPATIAL", "PP_SPATIAL"): (("PP_SPATIAL", "SPATIAL_PP_STACK", 0.93),),
     ("NP_LOC", "PP_SPATIAL"): (("PP_SPATIAL", "SPATIAL_PP_STACK", 0.92),),
     # Spatial Adjunct attaching to Subject NP (left-adjunct or right-adjunct)

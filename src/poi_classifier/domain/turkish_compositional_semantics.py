@@ -81,7 +81,15 @@ _NON_SPECIALIZING_GENERIC_MODIFIERS: frozenset[str] = frozenset(
         "merkezi",
         "ana",
         "ilk",
+        "ikinci",
+        "üçüncü",
+        "ucuncu",
         "son",
+        "tarihi",
+        "meşhur",
+        "meshur",
+        "seyyar",
+        "mobil",
         "modern",
         "klasik",
         "lüks",
@@ -3125,6 +3133,7 @@ class TurkishCompositionalSemanticsEngine:
         )
         if (
             left_is_credible_agentive
+            and left.operator != "APPOSITIVE_PROFESSION_NAME"
             and head_beh
             not in {
                 "CONCRETE_HEAD",
@@ -3188,6 +3197,57 @@ class TurkishCompositionalSemanticsEngine:
                 role_overrides=tuple(app_overrides),
                 trace=(*left.trace, *right.trace, trace_step),
                 semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.20, 4),
+            )
+
+        # 4G. Post-Nominal Turkish Person Title Cohesion ("[Ömer] + [Usta]", "[Kemal] + [Bey]",
+        #     "[Ayşe] + [Hanım]") — binds a person name and trailing honorific into ONE person span
+        #     so "[Çiğköfteci [Ömer Usta]]" beats "[[Çiğköfteci Ömer] Usta]"!
+        _POST_NOMINAL_PERSON_TITLES = {
+            "usta",
+            "bey",
+            "hanım",
+            "hanim",
+            "efendi",
+            "ağa",
+            "aga",
+            "paşa",
+            "pasa",
+            "baba",
+            "dede",
+            "hoca",
+            "abi",
+            "abla",
+            "amca",
+            "teyze",
+        }
+        if (
+            (right.end_token - right.start_token) == 1
+            and normalize_label(right.raw_text) in _POST_NOMINAL_PERSON_TITLES
+            and not right.concept_ids
+            and not right_has_any_possessive
+            and not right_has_oblique_case
+            and not left.is_complete_venue
+            and not left.has_agentive
+            and left.head_behavior not in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD", "ADDRESS_HEAD"}
+        ):
+            return _EvalState(
+                start_token=node.start_token,
+                end_token=node.end_token,
+                raw_text=node.raw_text,
+                head_token_index=left.head_token_index,
+                head_lemma=left.head_lemma,
+                head_behavior="PROPER_OR_AMBIGUOUS",
+                concept_ids=(),
+                is_complete_venue=False,
+                coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
+                operator="PROPER_OR_UNRESOLVED",
+                role_overrides=(*left.role_overrides, *right.role_overrides),
+                trace=(
+                    *left.trace,
+                    *right.trace,
+                    f"POST_NOMINAL_TITLE: '{left.raw_text}' + '{right.raw_text}' → kişi adı + son ünvan (+0.12)",
+                ),
+                semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.12, 4),
             )
 
         # Default fallback propagation

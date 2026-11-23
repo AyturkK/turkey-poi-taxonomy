@@ -854,22 +854,54 @@ class ProbabilisticSemanticWorldReasoner:
         return None
 
     @staticmethod
+    def _canonical_agentive_lemma(la: object) -> str:
+        """Return canonical uninflected agentive form ('pidecisi' -> 'pideci', 'köftecisi' -> 'köfteci')."""
+        raw_norm = normalize_label(getattr(la, "raw_token", ""))
+        if getattr(la, "has_possessive_3sg", False):
+            for psuf in ("sı", "si", "su", "sü"):
+                if raw_norm.endswith(psuf) and len(raw_norm) - len(psuf) >= 4:
+                    cand = raw_norm[: -len(psuf)]
+                    if cand.endswith(("cı", "ci", "cu", "cü", "çı", "çi", "çu", "çü")):
+                        return cand
+        return raw_norm
+
+    @staticmethod
+    def _has_inflected_non_bare_suffix(la: object) -> bool:
+        """True if leaf carries 1st/2nd-person possessive or oblique case (not a bare nominal modifier)."""
+        chain = getattr(la, "annotated_chain", "")
+        return any(
+            tag in chain
+            for tag in (
+                "[POSSESSIVE_1SG]",
+                "[POSSESSIVE_2SG]",
+                "[POSSESSIVE_1PL]",
+                "[POSSESSIVE_2PL]",
+                "[ABLATIVE]",
+                "[DATIVE]",
+                "[LOCATIVE]",
+                "[ACCUSATIVE]",
+                "[INSTRUMENTAL]",
+                "[GENITIVE]",
+            )
+        )
+
+    @classmethod
     def _is_lexical_adj_leaf(
+        cls,
         node: SemanticTreeNodeTrace | None,
         morph_by_tok: Mapping[int, object],
     ) -> tuple[bool, str, str]:
-        """Return ``(is_adj, raw_surface, norm_lemma)`` when node is a 1-token bare ADJ modifier."""
+        """Return ``(is_adj, raw_surface, norm_lemma)`` when node is a 1-token bare ADJ/evaluative modifier."""
         if node is None or (node.end_token - node.start_token) != 1:
             return False, "", ""
         la = morph_by_tok.get(node.start_token)
         if la is None:
             return False, "", ""
-        if (
-            getattr(la, "effective_pos", "") == "ADJ"
-            and not getattr(la, "has_agentive", False)
-            and not getattr(la, "has_possessive_3sg", False)
-        ):
-            return True, node.raw_text, normalize_label(getattr(la, "lemma", node.raw_text))
+        if getattr(la, "has_agentive", False) or getattr(la, "has_possessive_3sg", False):
+            return False, "", ""
+        lem = normalize_label(getattr(la, "lemma", node.raw_text))
+        if getattr(la, "effective_pos", "") == "ADJ" or cls._is_non_specializing_evaluative(lem):
+            return True, node.raw_text, lem
         return False, "", ""
 
     @staticmethod
@@ -1037,7 +1069,7 @@ class ProbabilisticSemanticWorldReasoner:
         default_head_cid = (
             subj0.suppressed_default_concept_id
             if (subj0 is not None and subj0.suppressed_default_concept_id)
-            else "retail.grocery.supermarkets"
+            else ("retail.grocery.supermarkets" if head_lemma == "market" else "retail.stores")
         )
         if already_specialized_cid is not None:
             p_spec = max(p_spec, 0.88)
@@ -1396,8 +1428,14 @@ class ProbabilisticSemanticWorldReasoner:
         )
 
         # Determine whether the primary head is underspecified (e.g. "Yeri", "Mekanı", "Evi")
+        # Collect composed concept IDs across ALL subject entities (critical for MULTI_VENUE_COORD
+        # such as "Kuru Temizleme ve Terzi Dükkanı" which yields 2 independent venues!)
         subj = interp.subject_entities[0] if interp.subject_entities else None
-        primary_cids = list(subj.composed_concept_ids) if subj else []
+        primary_cids: list[str] = []
+        for s_ent in interp.subject_entities:
+            for cid in s_ent.composed_concept_ids:
+                if cid not in primary_cids:
+                    primary_cids.append(cid)
         head_beh = subj.head_behavior if subj else sem_tree.head_behavior
         head_lemma = (subj.head_lemma if subj else sem_tree.head_lemma) or ""
         is_underspecified_container = (
@@ -1427,6 +1465,7 @@ class ProbabilisticSemanticWorldReasoner:
         inner_appositive_span: str | None = None
         has_appositive_owner = False
         leading_toponym_raw: str | None = None
+        dir_range_span: str | None = None
 
         # Detect any leading toponym anchor on the left edge (e.g. "Aydın" in "Aydın Açık Ceza İnfaz Kurumu",
         # "İzmir" in "İzmir Devlet Hastanesi", "Kadıköy" in "Kadıköy Kültür Merkezi")
@@ -1440,6 +1479,15 @@ class ProbabilisticSemanticWorldReasoner:
         if head_beh == "PERSONAL_POSS_MODIFIER":
             # 1st/2nd-person possessive head (e.g. "Haşlamacı + hasa-n[2SG]", "Güzel Evim"):
             # do not falsely rebrand the left modifier as a proper venue name!
+            owner_span = None
+            proper_span = None
+        elif (
+            sem_tree.rule == "DIR_RANGE_MOD"
+            or (sem_tree.left is not None and sem_tree.left.category == "PP_DIR_RANGE")
+        ):
+            # Directional/target range adjunct ("Çocuktan Yetişkine Spor Salonu", "Evden Eve Nakliyat"):
+            # NEVER treat the ablative->dative range phrase as a proper business name!
+            dir_range_span = sem_tree.left.raw_text if sem_tree.left is not None else None
             owner_span = None
             proper_span = None
         elif sem_tree.operator == "APPOSITIVE_PROFESSION_NAME" and sem_tree.right is not None:
@@ -1519,13 +1567,18 @@ class ProbabilisticSemanticWorldReasoner:
                     owner_span = raw_left
                 proper_span = owner_span
         elif sem_tree.operator == "ATTACH_SPATIAL" and sem_tree.right is not None:
-            # Look inside the venue subject right of the spatial adjunct
+            # Look inside the venue subject right of the spatial adjunct — never treat
+            # coordinated venues/modifiers ("Fotokopi ve Kırtasiye") as a proper name!
             if sem_tree.right.left is not None and sem_tree.right.operator not in {
                 "COMPOUND_TEMPLATE",
                 "SPECIALIZE_POLYMORPHIC",
+                "SHARED_HEAD_COORDINATION",
+                "MULTI_VENUE_COORDINATION",
             }:
-                raw_inner_l = sem_tree.right.left.raw_text
-                proper_span = raw_inner_l.rsplit("'", 1)[0].strip() if "'" in raw_inner_l else raw_inner_l
+                is_r_adj, _, _ = self._is_lexical_adj_leaf(sem_tree.right.left, morph_chain_by_tok)
+                if not is_r_adj and sem_tree.right.left.category != "PP_DIR_RANGE":
+                    raw_inner_l = sem_tree.right.left.raw_text
+                    proper_span = raw_inner_l.rsplit("'", 1)[0].strip() if "'" in raw_inner_l else raw_inner_l
 
         # Collect universal agentive (-CI) and specializing-noun concept facts from this tree
         agentive_facts: list[tuple[str, str, str]] = []  # (product_stem, profession_term, raw_tok)
@@ -1535,7 +1588,7 @@ class ProbabilisticSemanticWorldReasoner:
             la = morph_chain_by_tok[tok_i]
             prod_stem = self._extract_agentive_product_stem(la)
             if prod_stem is not None:
-                prof_term = normalize_label(la.raw_token)
+                prof_term = self._canonical_agentive_lemma(la)
                 agentive_facts.append((prod_stem, prof_term, la.raw_token))
 
         # Collect noun-compound specialization facts (e.g. "Midye Lokantası", "[[Özkanlar Midye] Lokantası]")
@@ -1561,6 +1614,10 @@ class ProbabilisticSemanticWorldReasoner:
                 if la_k is None:
                     return False
                 if la_k.effective_pos not in {"NOUN", "ADJ"}:
+                    return False
+                # Non-head modifiers inside a pure generic compound must be bare nominals/adjectives —
+                # NEVER 1st/2nd-person possessives ("seki+-n") or oblique-cased ranges ("çocuk+-tan", "yetişkin+-e")!
+                if self._has_inflected_non_bare_suffix(la_k):
                     return False
             return True
 
@@ -1610,6 +1667,7 @@ class ProbabilisticSemanticWorldReasoner:
                     and l_la.effective_pos == "NOUN"
                     and not l_la.has_agentive
                     and not l_la.has_possessive_3sg
+                    and not self._has_inflected_non_bare_suffix(l_la)
                     and len(normalize_label(l_la.lemma)) >= 3
                     and not self._is_non_specializing_evaluative(l_la.lemma)
                 ):
@@ -1641,6 +1699,7 @@ class ProbabilisticSemanticWorldReasoner:
                         and l_la.effective_pos == "NOUN"
                         and not l_la.has_agentive
                         and not l_la.has_possessive_3sg
+                        and not self._has_inflected_non_bare_suffix(l_la)
                         and len(normalize_label(l_la.lemma)) >= 3
                         and not self._is_non_specializing_evaluative(l_la.lemma)
                     ):
@@ -1826,6 +1885,18 @@ class ProbabilisticSemanticWorldReasoner:
                 if p_obj.notation not in seen_pred_notations:
                     seen_pred_notations.add(p_obj.notation)
                     preds.append(p_obj)
+
+            if dir_range_span:
+                _add_unique_pred(
+                    self._make_predicate(
+                        "KAPSAM_ARALIĞI",
+                        ("m", f'"{dir_range_span}"'),
+                        explanation_tr=(
+                            f"'{dir_range_span}' ayrılma→yönelme (-DAn -(y)A) kapsam/hedef aralığıdır; "
+                            "özel işletme adı olarak tüketilmedi."
+                        ),
+                    )
+                )
 
             if leading_toponym_raw:
                 _add_unique_pred(
@@ -2360,7 +2431,17 @@ class ProbabilisticSemanticWorldReasoner:
             "COMPOUND_TEMPLATE",
         }:
             return False
-        if sem_tree.head_behavior != "POLYMORPHIC_COMMERCIAL":
+        is_poly_commercial = sem_tree.head_behavior == "POLYMORPHIC_COMMERCIAL"
+        # Commercial metaphorical containers ("Peynir Dünyası", "Halı Sarayı") in indefinite compound
+        # also branch between product specialization (SATAR_SUNAR) vs brand name (ÖZEL_ADI)!
+        is_specializing_commercial_container = (
+            sem_tree.head_behavior == "CONTAINER_HEAD"
+            and normalize_label(sem_tree.head_lemma or "") in {"dünya", "dunya", "saray"}
+            and sem_tree.category == "NP_POSS"
+            and sem_tree.left.category != "NP_GEN"
+            and cand.interpretation.winning_root_rule != "DEFINITE_COMPOUND"
+        )
+        if not (is_poly_commercial or is_specializing_commercial_container):
             return False
         # Do not confuse titled-person sponsor ("Dr Ali Market") with product specialization
         if any(

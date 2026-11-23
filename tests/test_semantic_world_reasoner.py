@@ -305,3 +305,77 @@ def test_two_tier_type_concept_vs_chain_brand_and_nested_generic_spans() -> None
     assert by_chain["aydın açık ceza infaz kurumu"]["status"] == "localized_instance_suppressed"
     assert by_chain["aydın açık ceza infaz kurumu"]["has_toponym_anchor"] is True
     assert "açık ceza infaz kurumu" in by_chain["aydın açık ceza infaz kurumu"]["decomposed_generic_concepts"]
+
+
+def test_adversarial_stress_battery_general_fixes() -> None:
+    """Adversarial zero-context Turkish POI stress tests guarding all 7 general fixes across layers."""
+    # 1. L1-L2 container head prior: "Servisi" = servis+-i (NOT cypress tree servi+-si!)
+    r_srv = client.post("/api/debug/semantics", json={"text": "İkinci El Bilgisayar Tamir Servisi"})
+    assert r_srv.status_code == 200
+    d_srv = r_srv.json()
+    assert any(
+        la["raw_token"] == "Servisi" and la["lemma"] == "servis"
+        for la in d_srv["candidates"][0]["leaf_morph_assignments"]
+    )
+    assert d_srv["world_inference"]["worlds"][0]["proper_name_text"] != "İkinci"
+
+    # 2. L3A CYK LOC_MODIFICATION: "Taş Fırında Pide Salonu" parses cleanly in strict grammar!
+    r_tas = client.post("/api/debug/semantics", json={"text": "Taş Fırında Pide Salonu"})
+    assert r_tas.status_code == 200
+    d_tas = r_tas.json()
+    assert d_tas["active_grammar_used"] == "strict"
+    assert len(d_tas["candidates"]) >= 1
+    assert "food.restaurants.pide" in d_tas["candidates"][0]["composed_concept_ids"]
+
+    # 3. Productive OOV Turkish -CI agentive + post-nominal person title ("Çiğköfteci Ömer Usta")
+    r_cig = client.post("/api/debug/semantics", json={"text": "Çiğköfteci Ömer Usta"})
+    assert r_cig.status_code == 200
+    wi_cig = r_cig.json()["world_inference"]
+    assert wi_cig["worlds"][0]["proper_name_text"] == "Ömer Usta"
+    assert any(p["predicate"] == "SATAR_SUNAR" and "çiğköfte" in p["notation"] for p in wi_cig["worlds"][0]["predicates"])
+    assert any(p["predicate"] == "UZMANLIK" and "çiğköfteci" in p["notation"] for p in wi_cig["worlds"][0]["predicates"])
+
+    # 4. Metaphorical commercial container specialization ("Peynir Dünyası")
+    r_pey = client.post("/api/debug/semantics", json={"text": "Peynir Dünyası"})
+    assert r_pey.status_code == 200
+    wi_pey = r_pey.json()["world_inference"]
+    assert wi_pey["consensus_kind"] == "competing_worlds"
+    assert wi_pey["worlds"][0]["branch_kind"] == "RELATION_SPECIALIZES"
+    assert wi_pey["worlds"][1]["branch_kind"] == "RELATION_NAMED_BRAND"
+
+    # 5. Multi-venue coordination preserves ALL coordinated venues ("Kuru Temizleme ve Terzi Dükkanı")
+    r_kur = client.post("/api/debug/semantics", json={"text": "Kuru Temizleme ve Terzi Dükkanı"})
+    assert r_kur.status_code == 200
+    w1_kur_cids = {v["concept_id"] for v in r_kur.json()["world_inference"]["worlds"][0]["venue_distribution"]}
+    assert {"services.cleaning", "services.crafts_repair"} <= w1_kur_cids
+
+    # 6. Spatial + Coordination must NOT treat coordinated noun as proper name ("Üniversite Karşısı Fotokopi ve Kırtasiye")
+    r_fot = client.post("/api/debug/semantics", json={"text": "Üniversite Karşısı Fotokopi ve Kırtasiye"})
+    assert r_fot.status_code == 200
+    wi_fot = r_fot.json()["world_inference"]
+    assert wi_fot["worlds"][0]["has_proper_name"] is False
+
+    # 7. PP_DIR_RANGE ("Çocuktan Yetişkine Spor Salonu") -> KAPSAM_ARALIĞI, NOT ÖZEL_ADI;
+    #    Inflected 2SG possessive ("seki+-n" in "Şehit Polis Fethi Sekin Parkı") -> NEVER SATAR_SUNAR(m, seki);
+    #    Inflected agentive ("Köftecisi" / "Pidecisi") -> canonical UZMANLIK(m, köfteci / pideci)!
+    r_ran = client.post("/api/debug/semantics", json={"text": "Çocuktan Yetişkine Spor Salonu"})
+    assert r_ran.status_code == 200
+    w1_ran = r_ran.json()["world_inference"]["worlds"][0]
+    assert w1_ran["has_proper_name"] is False
+    assert any(p["predicate"] == "KAPSAM_ARALIĞI" for p in w1_ran["predicates"])
+
+    r_seh = client.post("/api/debug/semantics", json={"text": "Şehit Polis Fethi Sekin Parkı"})
+    assert r_seh.status_code == 200
+    assert not any(
+        p["predicate"] == "SATAR_SUNAR" and "seki" in p["notation"]
+        for p in r_seh.json()["world_inference"]["worlds"][0]["predicates"]
+    )
+
+    r_tar = client.post("/api/debug/semantics", json={"text": "Tarihi Sultanahmet Köftecisi"})
+    assert r_tar.status_code == 200
+    w1_tar = r_tar.json()["world_inference"]["worlds"][0]
+    assert any(p["predicate"] == "UZMANLIK" and "köfteci)" in p["notation"] for p in w1_tar["predicates"])
+
+    r_sef = client.post("/api/debug/semantics", json={"text": "Şef Burak'ın Mutfağı"})
+    assert r_sef.status_code == 200
+    assert r_sef.json()["world_inference"]["marginalized_venues"][0]["concept_id"] == "food.restaurants"

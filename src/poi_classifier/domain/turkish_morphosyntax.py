@@ -2344,6 +2344,10 @@ class TypoAndLoanwordWrapper:
                 )
 
         if not recovered:
+            if not direct:
+                oov_agentive = self._try_productive_oov_agentive(word, norm)
+                if oov_agentive:
+                    return oov_agentive
             return direct
 
         recovered.sort(
@@ -2354,6 +2358,120 @@ class TypoAndLoanwordWrapper:
             )
         )
         return recovered
+
+    @staticmethod
+    def _try_productive_oov_agentive(
+        original_word: str,
+        norm: str,
+    ) -> list[ScoredWordHypothesis]:
+        """General Turkish productive -CI agentive (+ optional -sI POSS3) analysis for OOV compound/loanword stems.
+
+        Fires ONLY when BOTH direct dictionary lookup AND distance-1 typo recovery return empty,
+        and strictly enforces Turkish 4-way vowel harmony, fıstıkçı şahap consonant voicing harmony,
+        and minimum stem length (>= 5 chars, >= 2 vowels) — e.g. 'Çiğköfteci', 'Tantunici', 'Kumpirci'.
+        """
+        if len(norm) < 7 or not norm.isalpha():
+            return []
+
+        poss3_surf: str | None = None
+        base = norm
+        for psuf in ("sı", "si", "su", "sü"):
+            if base.endswith(psuf) and len(base) - len(psuf) >= 7:
+                # Only peel -sI if immediately preceded by a -CI agentive allomorph
+                cand_base = base[: -len(psuf)]
+                if cand_base.endswith(("cı", "ci", "cu", "cü", "çı", "çi", "çu", "çü")):
+                    poss3_surf = psuf
+                    base = cand_base
+                    break
+
+        ag_surf: str | None = None
+        stem = ""
+        for asuf in ("cı", "ci", "cu", "cü", "çı", "çi", "çu", "çü"):
+            if base.endswith(asuf):
+                ag_surf = asuf
+                stem = base[: -len(asuf)]
+                break
+
+        if ag_surf is None or len(stem) < 5 or _vowel_count(stem) < 2:
+            return []
+
+        # Strict Turkish consonant voicing harmony (fıstıkçı şahap -> ç, else c)
+        voiceless = stem[-1] in {"f", "s", "t", "k", "ç", "ş", "h", "p"}
+        if voiceless and not ag_surf.startswith("ç"):
+            return []
+        if not voiceless and not ag_surf.startswith("c"):
+            return []
+
+        # Strict Turkish 4-way vowel harmony on stem's last vowel
+        lv = _last_vowel(stem)
+        expected_v = {
+            "a": "ı",
+            "ı": "ı",
+            "e": "i",
+            "i": "i",
+            "o": "u",
+            "u": "u",
+            "ö": "ü",
+            "ü": "ü",
+        }.get(lv or "")
+        if expected_v is None or ag_surf[1] != expected_v:
+            return []
+        if poss3_surf is not None and poss3_surf[1] != expected_v:
+            return []
+
+        root = RootEntry(
+            surface=stem,
+            lemma=stem,
+            pos="NOUN",
+            head_role="DOMAIN_MODIFIER",
+            senses=(),
+        )
+        raw_sufs: list[SurfaceSuffix] = [
+            SurfaceSuffix(surface=ag_surf, canonical="-CI")
+        ]
+        app_sufs: list[AppliedSuffix] = [
+            AppliedSuffix(
+                surface=ag_surf,
+                canonical="-CI",
+                function="AGENTIVE",
+                resulting_pos="NOUN",
+            )
+        ]
+        if poss3_surf is not None:
+            raw_sufs.append(
+                SurfaceSuffix(surface=poss3_surf, canonical="-(s)I")
+            )
+            app_sufs.append(
+                AppliedSuffix(
+                    surface=poss3_surf,
+                    canonical="-(s)I",
+                    function="POSSESSIVE_3SG",
+                    resulting_pos="NOUN",
+                )
+            )
+        seg = MorphemeSegmentation(
+            surface_word=norm,
+            matched_root_surface=stem,
+            root_entries=(root,),
+            suffixes=tuple(raw_sufs),
+            is_typo_corrected=False,
+            original_surface=original_word,
+        )
+        return [
+            ScoredWordHypothesis(
+                segmentation=seg,
+                root_entry=root,
+                applied_suffixes=tuple(app_sufs),
+                morphotactic_prob=0.92,
+                economy_prior=0.70,
+                sense=None,
+                combined_word_prob=0.85,
+                effective_pos="NOUN",
+                effective_head_role="CONCRETE_HEAD",
+                has_possessive_3sg=(poss3_surf is not None),
+                has_agentive=True,
+            )
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -5442,14 +5560,24 @@ _POSTPOSITION_LEMMAS: frozenset[str] = frozenset(
 _CONTAINER_HEAD_LEMMAS: frozenset[str] = frozenset(
     {
         "hizmet",
+        "servis",
         "merkez",
         "salon",
         "tesis",
         "kurum",
+        "müdürlük",
+        "başkanlık",
         "ev",
         "yer",
         "mekan",
         "mekân",
+        "dünya",
+        "dunya",
+        "saray",
+        "ocak",
+        "han",
+        "köşk",
+        "konak",
         "ofis",
         "büro",
         "atölye",
