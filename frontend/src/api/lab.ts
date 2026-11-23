@@ -1,5 +1,6 @@
 export type PipelineId =
   | 'turkiye-hybrid-engine'
+  | 'layered-compositional-semantics'
   | '3-morph-lexical-hybrid'
   | '2-morph-subsumption'
   | '1-ngram-subsumption'

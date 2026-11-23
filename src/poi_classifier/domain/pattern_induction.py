@@ -71,6 +71,48 @@ _INTERNAL_PEELABLE_RULES: frozenset[str] = frozenset(
     }
 )
 
+_STRUCTURAL_MARKERS: tuple[str, ...] = (
+    "AGENTIVE",
+    "NESS",
+    "POSS3",
+    "GEN",
+    "SPATIAL",
+    "INST",
+    "COORD",
+    "DIR_RANGE",
+    "WITH(-LI)",
+    "ADJ_REL",
+    "DAT",
+    "ABL",
+    "LOC",
+    "ACC",
+    "VERB",
+)
+
+_TURKISH_LATIN_CHARS: frozenset[str] = frozenset(
+    "abcdefghijklmnopqrstuvwxyzçğıöşüâîû0123456789 '-./&"
+)
+
+
+def is_structurally_marked_pattern(canonical_pattern: str) -> bool:
+    """True iff the grammatical pattern carries an explicit Turkish morpho-syntactic marker.
+
+    Excludes bare unmarked pairs like ``[NOM_BARE] + [NOM_BARE]`` or ``[NP] + [NOM_BARE]``
+    from firing high-confidence structural-analogy proposals on arbitrary adjacent words.
+    """
+    return any(marker in canonical_pattern for marker in _STRUCTURAL_MARKERS)
+
+
+def _is_turkish_latin_text(text: str) -> bool:
+    low = text.strip().casefold()
+    if not low:
+        return False
+    alpha = [ch for ch in low if ch.isalpha()]
+    if not alpha:
+        return False
+    latin_alpha = sum(1 for ch in alpha if ch in _TURKISH_LATIN_CHARS)
+    return (latin_alpha / len(alpha)) >= 0.85
+
 
 @dataclass(frozen=True)
 class ExtractedSubtreePattern:
@@ -191,6 +233,7 @@ class MinedGrammaticalPattern:
     specializations: tuple[SemanticSpecializationGroup, ...]
     instances: tuple[GrammaticalPatternInstance, ...]
     inductive_proposals: tuple[InductiveConceptProposal, ...] = ()
+    is_structurally_marked: bool = True
 
 
 @dataclass(frozen=True)
@@ -306,6 +349,7 @@ def _tag_morph_leaf(
     *,
     raw_tokens: Sequence[str],
     raw_hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]],
+    chosen_hyps_by_token: Mapping[int, ScoredWordHypothesis] | None = None,
 ) -> tuple[str, str, str | None]:
     """Return ``(exact_tag, canonical_tag, outer_case)`` strictly from L1-L2 + L3A."""
     cat = node.category
@@ -333,8 +377,14 @@ def _tag_morph_leaf(
 
     # Apostrophe-genitive multi-token leaf fusion (e.g. "Hüseyin'in", "Kemal'in")
     if span_len >= 2 and cat == "NP_GEN":
-        stem_hyps = raw_hyps_per_token[start] if start < len(raw_hyps_per_token) else ()
-        stem_h = _select_hypothesis_for_cyk_category(stem_hyps, "NP_BARE")
+        stem_h = (
+            chosen_hyps_by_token.get(start)
+            if chosen_hyps_by_token is not None
+            else None
+        )
+        if stem_h is None:
+            stem_hyps = raw_hyps_per_token[start] if start < len(raw_hyps_per_token) else ()
+            stem_h = _select_hypothesis_for_cyk_category(stem_hyps, "NP_BARE")
         if stem_h is None:
             return "OOV+GEN", "NOM_BARE+GEN", "GEN"
         stem_funcs = _hyp_functions(stem_h)
@@ -344,10 +394,16 @@ def _tag_morph_leaf(
             return "NOUN+NESS(-LIK)+GEN", "NOUN+NESS(-LIK)+GEN", "GEN"
         return "NOUN+GEN", "NOM_BARE+GEN", "GEN"
 
-    # Standard single-token leaf
+    # Standard single-token leaf: prefer THIS candidate's exact chosen morphological reading!
     raw_tok = raw_tokens[start] if start < len(raw_tokens) else node.raw_text
-    hyps = raw_hyps_per_token[start] if start < len(raw_hyps_per_token) else ()
-    h = _select_hypothesis_for_cyk_category(hyps, cat)
+    h = (
+        chosen_hyps_by_token.get(start)
+        if chosen_hyps_by_token is not None
+        else None
+    )
+    if h is None:
+        hyps = raw_hyps_per_token[start] if start < len(raw_hyps_per_token) else ()
+        h = _select_hypothesis_for_cyk_category(hyps, cat)
 
     if h is None:
         cleaned = raw_tok.strip().replace(".", "").replace(",", "")
@@ -413,6 +469,7 @@ def _summarize_child_tag(
     *,
     raw_tokens: Sequence[str],
     raw_hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]],
+    chosen_hyps_by_token: Mapping[int, ScoredWordHypothesis] | None,
     parent_rule: str,
     side: Literal["left", "right"],
 ) -> tuple[str, str, str | None]:
@@ -423,6 +480,7 @@ def _summarize_child_tag(
             child,
             raw_tokens=raw_tokens,
             raw_hyps_per_token=raw_hyps_per_token,
+            chosen_hyps_by_token=chosen_hyps_by_token,
         )
         # In DEFINITE_COMPOUND ([NP_GEN] + [N_POSS3]), normalize a single genitive leaf
         # to NP+GEN so "Kemal'in Yeri" and "Hurdacı Hüseyin'in Mekanı" unify cleanly at root!
@@ -497,6 +555,7 @@ def extract_subtree_patterns_from_candidate(
     *,
     raw_tokens: Sequence[str],
     raw_hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]],
+    chosen_hyps_by_token: Mapping[int, ScoredWordHypothesis] | None = None,
 ) -> list[ExtractedSubtreePattern]:
     """Walk ALL binary nodes of a semantic/CYK tree and extract pure grammatical patterns."""
     extracted: list[ExtractedSubtreePattern] = []
@@ -514,6 +573,7 @@ def extract_subtree_patterns_from_candidate(
             node.left,
             raw_tokens=raw_tokens,
             raw_hyps_per_token=raw_hyps_per_token,
+            chosen_hyps_by_token=chosen_hyps_by_token,
             parent_rule=node.rule,
             side="left",
         )
@@ -521,6 +581,7 @@ def extract_subtree_patterns_from_candidate(
             node.right,
             raw_tokens=raw_tokens,
             raw_hyps_per_token=raw_hyps_per_token,
+            chosen_hyps_by_token=chosen_hyps_by_token,
             parent_rule=node.rule,
             side="right",
         )
@@ -619,6 +680,45 @@ def build_candidate_decision_audit(
 
     _collect_ops(cand.semantic_tree)
 
+    if abs(cand.morph_prior_adjustment) >= 1e-4:
+        alt_notes = [
+            f"{a.raw_token}→{a.annotated_chain} ({a.word_prob:.2f})"
+            for a in cand.leaf_morph_assignments
+            if a.is_alternative_reading
+        ]
+        factors.append(
+            DecisionFactor(
+                source_layer="L1_L2_MORPH",
+                kind="MORPH_READING_PRIOR",
+                delta=round(cand.morph_prior_adjustment, 4),
+                span_text=", ".join(alt_notes) if alt_notes else cand.semantic_tree.raw_text,
+                explanation_tr=(
+                    "Katman 1-2 alternatif morfolojik okuma göreli olasılık düzeltmesi"
+                    + (f" ({'; '.join(alt_notes)})" if alt_notes else "")
+                ),
+            )
+        )
+
+    if abs(cand.lexical_grounding_bonus) >= 1e-4:
+        grounded = [
+            f"{a.raw_token}→{a.concept_id}"
+            for a in cand.leaf_morph_assignments
+            if a.concept_id
+        ]
+        factors.append(
+            DecisionFactor(
+                source_layer="L3B_OPERATOR",
+                kind="LEXICAL_CONCEPT_GROUNDING",
+                delta=round(cand.lexical_grounding_bonus, 4),
+                span_text=", ".join(grounded) if grounded else cand.semantic_tree.raw_text,
+                explanation_tr=(
+                    "Çoklu morfolojik dallar arasında doğrulanmış sözlük/ontoloji kavramı "
+                    "taşıyan okuma tercih edildi"
+                    + (f" ({'; '.join(grounded)})" if grounded else "")
+                ),
+            )
+        )
+
     if abs(cand.entity_cohesion_bonus) >= 1e-4:
         for note in cand.cohesion_notes or (
             f"Varlık bütünlüğü düzeltmesi ({cand.entity_cohesion_bonus:+.2f})",
@@ -635,27 +735,33 @@ def build_candidate_decision_audit(
 
     if cand.rank == 1:
         op_count = sum(1 for f in factors if f.source_layer == "L3B_OPERATOR")
+        extra_parts: list[str] = []
+        if abs(cand.entity_cohesion_bonus) >= 1e-4:
+            extra_parts.append(f"varlık bütünlüğü ({cand.entity_cohesion_bonus:+.2f})")
+        if abs(cand.morph_prior_adjustment) >= 1e-4:
+            extra_parts.append(f"morfoloji önsel ({cand.morph_prior_adjustment:+.3f})")
+        if abs(cand.lexical_grounding_bonus) >= 1e-4:
+            extra_parts.append(f"sözlük temellendirme ({cand.lexical_grounding_bonus:+.2f})")
+        extra_txt = (" + " + " + ".join(extra_parts)) if extra_parts else ""
         verdict = (
             f"Baskın yorum (#1, %{cand.posterior_prob * 100:.1f} sonsal olasılık): "
             f"CYK ön olasılığı ({cand.structural_prior:.3f}) + "
-            f"{op_count} anlamsal operatör ({cand.semantic_bonus:+.3f})"
-            + (
-                f" + varlık bütünlüğü ({cand.entity_cohesion_bonus:+.2f})"
-                if abs(cand.entity_cohesion_bonus) >= 1e-4
-                else ""
-            )
-            + f" = {cand.total_score:.4f}."
+            f"{op_count} anlamsal etken ({cand.semantic_bonus:+.3f})"
+            f"{extra_txt} = {cand.total_score:.4f}."
         )
     else:
         diff_total = round(cand.total_score - winner.total_score, 4)
         diff_cyk = round(cand.structural_prior - winner.structural_prior, 4)
         diff_sem = round(cand.semantic_bonus - winner.semantic_bonus, 4)
         diff_coh = round(cand.entity_cohesion_bonus - winner.entity_cohesion_bonus, 4)
+        diff_lex = round(cand.lexical_grounding_bonus - winner.lexical_grounding_bonus, 4)
         reasons: list[str] = []
         if diff_coh < -0.01:
             reasons.append(f"varlık bütünlüğü cezası ({diff_coh:+.2f})")
         if diff_sem < -0.01:
             reasons.append(f"daha düşük bileşimsel anlam bonusu ({diff_sem:+.3f})")
+        if diff_lex < -0.01:
+            reasons.append(f"daha zayıf sözlük/kavram temellendirmesi ({diff_lex:+.2f})")
         if diff_cyk < -0.01:
             reasons.append(f"daha düşük CYK yapısal ön olasılığı ({diff_cyk:+.3f})")
         if not reasons:
@@ -735,10 +841,16 @@ def induce_batch_grammatical_and_semantic_patterns(
     for item in items:
         for cand in item.candidates:
             total_trees += 1
+            chosen_map = (
+                dict(cand.chosen_hyps_by_token)
+                if cand.chosen_hyps_by_token
+                else None
+            )
             subtrees = extract_subtree_patterns_from_candidate(
                 cand.semantic_tree,
                 raw_tokens=item.raw_tokens,
                 raw_hyps_per_token=item.raw_hyps_per_token,
+                chosen_hyps_by_token=chosen_map,
             )
             total_subtrees += len(subtrees)
 
@@ -950,10 +1062,17 @@ def induce_batch_grammatical_and_semantic_patterns(
             )
 
         # Stage B3: Distributional Analogical Concept Proposals!
-        # If a recurring grammatical pattern (>= min_pattern_support) has BOTH known-domain
-        # anchor examples AND unseen instances, infer the unseen head term's semantic role!
+        # Strictly require a STRUCTURALLY MARKED Turkish grammatical pattern (e.g. AGENTIVE,
+        # POSS3, GEN, NESS, SPATIAL, COORD) so generic unmarked pairs like [NOM_BARE]+[NOM_BARE]
+        # never emit noisy false-positive proposals on arbitrary adjacent brand/foreign words!
+        is_marked = is_structurally_marked_pattern(canon_pat)
         pat_proposals: list[InductiveConceptProposal] = []
-        if poi_support >= min_pattern_support and known_domains and unseen_group is not None:
+        if (
+            is_marked
+            and poi_support >= min_pattern_support
+            and known_domains
+            and unseen_group is not None
+        ):
             anchor_insts = [
                 i for i in ordered_insts if i.domain_root not in {"unseen", "location_only"} and i.concept_id
             ]
@@ -966,6 +1085,8 @@ def induce_batch_grammatical_and_semantic_patterns(
             )
             anchor_doms = tuple(dict.fromkeys(g.domain_root_label_tr for g in known_domains))
             for u_inst in unseen_insts:
+                if u_inst.candidate_posterior < 0.25:
+                    continue
                 cand_term = normalize_label(
                     u_inst.head_surface
                     if (
@@ -974,7 +1095,7 @@ def induce_batch_grammatical_and_semantic_patterns(
                     )
                     else u_inst.matched_span
                 )
-                if not cand_term or len(cand_term) < 3:
+                if not cand_term or len(cand_term) < 3 or not _is_turkish_latin_text(cand_term):
                     continue
                 prop_key = (cand_term, canon_pat)
                 if prop_key in seen_proposal_keys:
@@ -1028,6 +1149,7 @@ def induce_batch_grammatical_and_semantic_patterns(
                 specializations=tuple(spec_groups),
                 instances=tuple(ordered_insts),
                 inductive_proposals=tuple(pat_proposals),
+                is_structurally_marked=is_marked,
             )
         )
 
@@ -1044,6 +1166,7 @@ def induce_batch_grammatical_and_semantic_patterns(
     mined_patterns.sort(
         key=lambda p: (
             -(1 if p.poi_support >= min_pattern_support else 0),
+            -(1 if p.is_structurally_marked else 0),
             -p.poi_support,
             -_pattern_richness(p),
             -p.weighted_support,
@@ -1069,6 +1192,7 @@ def induce_batch_grammatical_and_semantic_patterns(
             specializations=p.specializations,
             instances=p.instances,
             inductive_proposals=p.inductive_proposals,
+            is_structurally_marked=p.is_structurally_marked,
         )
         for i, p in enumerate(mined_patterns)
     ]

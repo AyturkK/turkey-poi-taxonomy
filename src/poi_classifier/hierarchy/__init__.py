@@ -10,6 +10,10 @@ from poi_classifier.hierarchy.evidence_classifier import (
 )
 from poi_classifier.hierarchy.expander import SubsumptionTaxonomyExpander
 from poi_classifier.hierarchy.inducer import RelationGraphTaxonomyInducer
+from poi_classifier.hierarchy.layered_compositional_pipeline import (
+    LayeredCompositionalPipeline,
+    LayeredPOIAnalysis,
+)
 from poi_classifier.hierarchy.lexical import (
     HybridRelationProposer,
     LexicalHeadSubsumptionProposer,
@@ -28,6 +32,8 @@ __all__ = [
     "HierarchicalClusteringTaxonomyInducer",
     "HybridRelationProposer",
     "KnowledgeGuidedHybridInducer",
+    "LayeredCompositionalPipeline",
+    "LayeredPOIAnalysis",
     "LexicalHeadSubsumptionProposer",
     "LocalE5Encoder",
     "POIClassificationDecision",

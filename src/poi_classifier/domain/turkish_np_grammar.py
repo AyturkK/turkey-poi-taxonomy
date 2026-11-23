@@ -118,6 +118,8 @@ GrammarRuleName = Literal[
     "INST_ADJUNCT_LEFT",
     "ABL_DAT_RANGE",
     "DIR_RANGE_MOD",
+    "DAT_MODIFICATION",
+    "DAT_COMPOUND_MOD",
     "OBJECT_VERB",
     "DATIVE_VERB",
     "ABLATIVE_VERB",
@@ -167,6 +169,8 @@ GRAMMAR_RULE_LABELS_TR: dict[GrammarRuleName, str] = {
     "INST_ADJUNCT_LEFT": "Araç / Yöntem Eklentili Mekân ([X ile/-(y)lA] + NP)",
     "ABL_DAT_RANGE": "Ayrılma → Yönelme Aralığı (-DAn -(y)A, ör. evden eve)",
     "DIR_RANGE_MOD": "Yön Aralığı Niteleyicili Öbek ([evden eve] + NP)",
+    "DAT_MODIFICATION": "Yönelme Ekli Ad Öbeği (NP_DAT + NP_BARE, ör. Geleceğe Adım)",
+    "DAT_COMPOUND_MOD": "Yönelme Ekli Tamlama (NP_DAT + NP_POSS)",
     "OBJECT_VERB": "Belirtili Nesne + Eylem (NP_ACC + VERB)",
     "DATIVE_VERB": "Yönelme Tümleci + Eylem (NP_DAT + VERB)",
     "ABLATIVE_VERB": "Ayrılma Tümleci + Eylem (NP_ABL + VERB)",
@@ -412,10 +416,13 @@ _STRICT_BINARY_RULES_MULTI: dict[
     ("PP_INST", "NP_BARE"): (("NP_BARE", "INST_ADJUNCT_LEFT", 0.93),),
     ("PP_INST", "NP_POSS"): (("NP_POSS", "INST_ADJUNCT_LEFT", 0.95),),
 
-    # --- 5. Turkish Directional Case-Range Modifiers ("Evden Eve Nakliyat", "Kapıdan Kapıya") ---
+    # --- 5. Turkish Directional Case-Range & Dative Nominal Modifiers ---
+    # ("Evden Eve Nakliyat", "Geleceğe Adım Anaokulu", "Denize Sıfır Kafe")
     ("NP_ABL", "NP_DAT"): (("PP_DIR_RANGE", "ABL_DAT_RANGE", 0.94),),
     ("PP_DIR_RANGE", "NP_BARE"): (("NP_BARE", "DIR_RANGE_MOD", 0.94),),
     ("PP_DIR_RANGE", "NP_POSS"): (("NP_POSS", "DIR_RANGE_MOD", 0.95),),
+    ("NP_DAT", "NP_BARE"): (("NP_BARE", "DAT_MODIFICATION", 0.80),),
+    ("NP_DAT", "NP_POSS"): (("NP_POSS", "DAT_COMPOUND_MOD", 0.82),),
 
     # --- 6. Turkish Verbal Predicates & Case-Governed Complements ("kımızı al", "eve git") ---
     # Enables joint morpho-syntactic disambiguation of accusative vs possessive-3sg ("kımızı").

@@ -3104,6 +3104,20 @@ class TokenRoleOverrideDebugDTO(BaseModel):
     role_explanation: str
 
 
+class LeafMorphAssignmentDebugDTO(BaseModel):
+    token_index: int
+    raw_token: str
+    annotated_chain: str
+    lemma: str
+    effective_pos: str
+    effective_head_role: str
+    has_agentive: bool
+    has_possessive_3sg: bool
+    concept_id: str | None = None
+    word_prob: float
+    is_alternative_reading: bool = False
+
+
 class SemanticCandidateDebugDTO(BaseModel):
     rank: int
     is_winner: bool
@@ -3117,12 +3131,15 @@ class SemanticCandidateDebugDTO(BaseModel):
     structural_prior: float
     semantic_bonus: float
     entity_cohesion_bonus: float
+    morph_prior_adjustment: float = 0.0
+    lexical_grounding_bonus: float = 0.0
     total_score: float
     posterior_prob: float
     is_location_only_reference: bool
     is_colloquial_fallback: bool
     decision_verdict_tr: str = ""
     decision_factors: list[DecisionFactorDebugDTO] = Field(default_factory=list)
+    leaf_morph_assignments: list[LeafMorphAssignmentDebugDTO] = Field(default_factory=list)
     grammatical_subtrees: list[ExtractedSubtreePatternDebugDTO] = Field(default_factory=list)
     composed_concept_ids: list[str] = Field(default_factory=list)
     discovery_candidates: list[str] = Field(default_factory=list)
@@ -3252,6 +3269,7 @@ class InductiveConceptProposalDebugDTO(BaseModel):
 class MinedGrammaticalPatternDebugDTO(BaseModel):
     pattern_id: str
     canonical_pattern: str
+    is_structurally_marked: bool = True
     exact_variants: list[str] = Field(default_factory=list)
     cyk_rules: list[str] = Field(default_factory=list)
     poi_support: int
@@ -3502,7 +3520,12 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         for k in range(u.start_token, u.end_token):
             cyk_cats_by_tok[k] = cats
 
-    # Run Layer-3B compositional semantics over ALL candidate trees (no premature deletion!)
+    # Run Layer-3B compositional semantics over ALL (CYK tree x surviving morphological reading)
+    # candidates (no premature single-hypothesis truncation!)
+    cond_hyps_per_token = [
+        t.hypotheses if t.hypotheses else raw_hyps_per_token[i]
+        for i, t in enumerate(analysis.tokens)
+    ]
     t_sem = perf_counter()
     evaluated_all = resolver.semantics_engine.evaluate_all_trees(
         chosen_trees,
@@ -3514,6 +3537,7 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         title_indices=title_indices,
         titled_person_indices=person_indices,
         toponym_indices=toponym_indices,
+        hyps_per_token=cond_hyps_per_token,
         softmax_temperature=payload.softmax_temperature,
     )
     # Keep top max_candidate_trees while preserving normalized posterior sum == 1.0
@@ -3632,6 +3656,9 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
             cand.semantic_tree,
             raw_tokens=raw_tokens,
             raw_hyps_per_token=raw_hyps_per_token,
+            chosen_hyps_by_token=(
+                dict(cand.chosen_hyps_by_token) if cand.chosen_hyps_by_token else None
+            ),
         )
 
         candidate_dtos.append(
@@ -3650,6 +3677,8 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
                 structural_prior=cand.structural_prior,
                 semantic_bonus=cand.semantic_bonus,
                 entity_cohesion_bonus=cand.entity_cohesion_bonus,
+                morph_prior_adjustment=cand.morph_prior_adjustment,
+                lexical_grounding_bonus=cand.lexical_grounding_bonus,
                 total_score=cand.total_score,
                 posterior_prob=cand.posterior_prob,
                 is_location_only_reference=interp.is_location_only_reference,
@@ -3664,6 +3693,22 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
                         explanation_tr=f.explanation_tr,
                     )
                     for f in decision_factors
+                ],
+                leaf_morph_assignments=[
+                    LeafMorphAssignmentDebugDTO(
+                        token_index=la.token_index,
+                        raw_token=la.raw_token,
+                        annotated_chain=la.annotated_chain,
+                        lemma=la.lemma,
+                        effective_pos=la.effective_pos,
+                        effective_head_role=la.effective_head_role,
+                        has_agentive=la.has_agentive,
+                        has_possessive_3sg=la.has_possessive_3sg,
+                        concept_id=la.concept_id,
+                        word_prob=la.word_prob,
+                        is_alternative_reading=la.is_alternative_reading,
+                    )
+                    for la in cand.leaf_morph_assignments
                 ],
                 grammatical_subtrees=[
                     ExtractedSubtreePatternDebugDTO(
@@ -3928,6 +3973,10 @@ def inspect_semantics_batch_debug(
                 chosen_trees = relaxed_trees[:eval_pool_limit]
                 used_relaxed = bool(relaxed_trees)
 
+        cond_hyps_per_token = [
+            t.hypotheses if t.hypotheses else raw_hyps_per_token[i]
+            for i, t in enumerate(analysis.tokens)
+        ]
         evaluated_all = resolver.semantics_engine.evaluate_all_trees(
             chosen_trees,
             clause_start=c_start,
@@ -3938,6 +3987,7 @@ def inspect_semantics_batch_debug(
             title_indices=title_indices,
             titled_person_indices=person_indices,
             toponym_indices=toponym_indices,
+            hyps_per_token=cond_hyps_per_token,
             softmax_temperature=payload.softmax_temperature,
         )
         evaluated = evaluated_all[: payload.max_candidate_trees]
@@ -3965,6 +4015,11 @@ def inspect_semantics_batch_debug(
                 winner.semantic_tree,
                 raw_tokens=raw_tokens,
                 raw_hyps_per_token=raw_hyps_per_token,
+                chosen_hyps_by_token=(
+                    dict(winner.chosen_hyps_by_token)
+                    if winner.chosen_hyps_by_token
+                    else None
+                ),
             )
             winner_pats = list(dict.fromkeys(sub.canonical_pattern for sub in winner_subs))
 
@@ -4045,6 +4100,7 @@ def inspect_semantics_batch_debug(
         MinedGrammaticalPatternDebugDTO(
             pattern_id=pat.pattern_id,
             canonical_pattern=pat.canonical_pattern,
+            is_structurally_marked=pat.is_structurally_marked,
             exact_variants=list(pat.exact_variants),
             cyk_rules=list(pat.cyk_rules),
             poi_support=pat.poi_support,

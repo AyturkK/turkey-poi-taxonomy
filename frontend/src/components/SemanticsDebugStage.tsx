@@ -16,32 +16,32 @@ type SingleInspectorTab = 'decisions' | 'tree' | 'upstream' | 'all' | 'json'
 type BatchInspectorTab = 'patterns' | 'proposals' | 'concepts' | 'pois' | 'json'
 
 const SEM_DEBUG_PRESETS: Array<{ label: string; text: string }> = [
+  { label: 'Midyeci Ahmet (çoklu morfoloji dalı)', text: 'Midyeci Ahmet' },
   { label: 'Hamsici Osman (-CI + kişi)', text: 'Hamsici Osman' },
   { label: 'Lastikçi Fatih (-CI + kişi)', text: 'Lastikçi Fatih' },
   { label: "Hurdacı Hüseyin'in Mekanı (iç içe -CI + taşıyıcı)", text: "Hurdacı Hüseyin'in Mekanı" },
+  { label: 'Geleceğe Adım Anaokulu (NP_DAT tamlama)', text: 'Geleceğe Adım Anaokulu' },
   { label: 'Dr Behçet Uz Çocuk Hastanesi (çoklu aday + bütünlük)', text: 'Dr Behçet Uz Çocuk Hastanesi' },
   {
     label: 'Hastane karşısında medikal market (WHERE + özelleşme)',
     text: 'Yatağan devlet hastanesi karşısında medikal market',
   },
+  { label: 'Şahinler Çorbacısı (çoklu -CI okuma)', text: 'Şahinler Çorbacısı' },
   { label: 'Kemal İn Yeri (belirsiz öbek adayları)', text: 'Kemal İn Yeri' },
-  { label: "Kemal'in Yeri (ilgi eki + taşıyıcı)", text: "Kemal'in Yeri" },
   { label: 'Adalet Sarayı Karşısı (yalnız konum → çekinme)', text: 'Adalet Sarayı Karşısı' },
-  { label: 'İş Bankası Müzesi (WSD + sponsor)', text: 'İş Bankası Müzesi' },
-  { label: 'Bsnkası Müzesi (K4 yazım onarımı izi)', text: 'Bsnkası Müzesi' },
 ]
 
 const BATCH_DEBUG_PRESETS: Array<{ label: string; description: string; lines: string[] }> = [
   {
     label: 'Uzmanlık (-CI) + Kişi Adı (Örüntü & Alan Ayrışması)',
     description:
-      'Hamsici Osman, Lastikçi Fatih ve Hurdacı Hüseyin\'in Mekanı üzerinden saf dilbilgisel birleşme ve anlamsal sektör ayrışması.',
+      'Hamsici Osman, Lastikçi Fatih, Midyeci Ahmet ve Hurdacı Hüseyin\'in Mekanı üzerinden saf dilbilgisel birleşme ve anlamsal sektör ayrışması.',
     lines: [
       'Hamsici Osman',
       'Lastikçi Fatih',
+      'Midyeci Ahmet',
       "Hurdacı Hüseyin'in Mekanı",
       'Kebapçı Mehmet',
-      "Çiçekçi Ayşe'nin Yeri",
     ],
   },
   {
@@ -771,6 +771,24 @@ export function SemanticsDebugStage({
                                 <div style={{ fontSize: 11.5, color: '#1b5542', marginTop: 3 }}>
                                   {cand.semantic_pattern_tr}
                                 </div>
+                                {cand.leaf_morph_assignments.length > 0 && (
+                                  <div className="dbg-flag-row dbg-mono" style={{ marginTop: 4 }}>
+                                    {cand.leaf_morph_assignments.map((la) => (
+                                      <span
+                                        key={`${cand.rank}-la-${la.token_index}-${la.annotated_chain}`}
+                                        className={`dbg-badge ${
+                                          la.is_alternative_reading
+                                            ? 'dbg-badge--info'
+                                            : 'dbg-badge--muted'
+                                        }`}
+                                        title={`Katman-2 olasılığı: ${la.word_prob.toFixed(2)} · Baş rolü: ${la.effective_head_role}`}
+                                      >
+                                        {la.annotated_chain} ({la.word_prob.toFixed(2)})
+                                        {la.is_alternative_reading ? ' · ALT' : ''}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
                                 {cand.cohesion_notes.map((n, nIdx) => (
                                   <div
                                     key={nIdx}
@@ -828,6 +846,19 @@ export function SemanticsDebugStage({
                                       {' '}
                                       + Büt: {cand.entity_cohesion_bonus >= 0 ? '+' : ''}
                                       {cand.entity_cohesion_bonus.toFixed(2)}
+                                    </>
+                                  )}
+                                  {cand.morph_prior_adjustment !== 0 && (
+                                    <>
+                                      {' '}
+                                      + Morf: {cand.morph_prior_adjustment >= 0 ? '+' : ''}
+                                      {cand.morph_prior_adjustment.toFixed(3)}
+                                    </>
+                                  )}
+                                  {cand.lexical_grounding_bonus !== 0 && (
+                                    <>
+                                      {' '}
+                                      + Söz: +{cand.lexical_grounding_bonus.toFixed(2)}
                                     </>
                                   )}
                                 </div>
@@ -1455,6 +1486,11 @@ export function SemanticsDebugStage({
                           {pat.nested_match_count > 0 && (
                             <span className="dbg-badge dbg-badge--info dbg-mono">
                               {pat.root_match_count} kök + {pat.nested_match_count} iç alt-ağaç
+                            </span>
+                          )}
+                          {!pat.is_structurally_marked && (
+                            <span className="dbg-badge dbg-badge--muted dbg-mono">
+                              İşaretsiz yalın çift (analoji kapalı)
                             </span>
                           )}
                         </div>

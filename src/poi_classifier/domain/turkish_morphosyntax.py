@@ -5170,6 +5170,7 @@ class CompoundNPAndContextResolver:
                 title_indices=all_title_indices,
                 titled_person_indices=all_titled_person_indices,
                 toponym_indices=toponym_indices,
+                hyps_per_token=hyps_per_token,
             )
             if interp is None:
                 continue

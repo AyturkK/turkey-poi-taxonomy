@@ -266,8 +266,25 @@ class SemanticTreeNodeTrace:
 
 
 @dataclass(frozen=True)
+class LeafMorphAssignment:
+    """Exact Layer-2 morphological reading assigned to one leaf token in a candidate branch."""
+
+    token_index: int
+    raw_token: str
+    annotated_chain: str
+    lemma: str
+    effective_pos: str
+    effective_head_role: str
+    has_agentive: bool
+    has_possessive_3sg: bool
+    concept_id: str | None
+    word_prob: float
+    is_alternative_reading: bool = False
+
+
+@dataclass(frozen=True)
 class EvaluatedSemanticCandidate:
-    """One fully evaluated CYK tree candidate with posterior probability and semantic tree trace."""
+    """One fully evaluated (CYK tree x morphological reading) candidate with posterior probability."""
 
     rank: int
     interpretation: StructuredSemanticInterpretation
@@ -281,6 +298,10 @@ class EvaluatedSemanticCandidate:
     discovery_candidates: tuple[str, ...] = ()
     cohesion_notes: tuple[str, ...] = ()
     is_colloquial_fallback: bool = False
+    morph_prior_adjustment: float = 0.0
+    lexical_grounding_bonus: float = 0.0
+    leaf_morph_assignments: tuple[LeafMorphAssignment, ...] = ()
+    chosen_hyps_by_token: tuple[tuple[int, ScoredWordHypothesis], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -550,6 +571,291 @@ class TurkishCompositionalSemanticsEngine:
             _add(root_trace.head_lemma)
         return tuple(cands[:4])
 
+    def _is_hyp_compatible_with_leaf_category(
+        self,
+        hyp: ScoredWordHypothesis,
+        category: str,
+        supporting_chains: tuple[str, ...],
+    ) -> bool:
+        """Check if a Layer-2 morphological hypothesis is licensed by a CYK leaf category."""
+        if supporting_chains:
+            ch = hyp.format_chain(include_functions=True)
+            if ch in supporting_chains:
+                return True
+        funcs = {a.function for a in hyp.applied_suffixes}
+        if category == "N_POSS3":
+            return hyp.has_possessive_3sg
+        if category == "NP_GEN":
+            return "GENITIVE" in funcs
+        if category == "NP_ACC":
+            return "ACCUSATIVE" in funcs
+        if category == "NP_DAT":
+            return "DATIVE" in funcs
+        if category == "NP_ABL":
+            return "ABLATIVE" in funcs
+        if category == "NP_LOC":
+            return "LOCATIVE" in funcs
+        if category == "PP_INST":
+            return "INSTRUMENTAL" in funcs
+        if category == "ADJP_REL":
+            return "RELATIONAL_KI" in funcs
+        if category == "VERB_HEAD":
+            return hyp.effective_pos == "VERB"
+        if category == "NP_BARE":
+            non_bare = {
+                "GENITIVE",
+                "ACCUSATIVE",
+                "DATIVE",
+                "LOCATIVE",
+                "ABLATIVE",
+                "INSTRUMENTAL",
+                "POSSESSIVE_3SG",
+            }
+            return not (funcs & non_bare)
+        return True
+
+    def _enumerate_morph_assignments_for_tree(
+        self,
+        tree: SyntaxTreeNode,
+        *,
+        raw_tokens: Sequence[str],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+        hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]] | None,
+        max_combos_per_tree: int = 4,
+    ) -> list[
+        tuple[
+            list[ScoredWordHypothesis | None],
+            float,
+            float,
+            tuple[LeafMorphAssignment, ...],
+            tuple[tuple[int, ScoredWordHypothesis], ...],
+        ]
+    ]:
+        """Enumerate competing surviving Layer-2 morphological readings licensed by ``tree``.
+
+        Eliminates the Layer 3A -> 3B single-hypothesis bottleneck: when a CYK leaf carries
+        multiple genuinely distinct morphological analyses (e.g. ``midyeci[NOUN]`` p=0.59 vs
+        ``midye[NOUN] + -ci[AGENTIVE]`` p=0.41, or ``çorbacı + -sı`` vs ``çorba + -cı + -sı``),
+        evaluates ALL distinct readings jointly instead of discarding runner-up hypotheses!
+        """
+        base_sel = list(selected_per_token)
+        if hyps_per_token is None:
+            # Backwards-compatible fallback when caller passes only selected_per_token
+            chosen_pairs = tuple(
+                (i, h) for i, h in enumerate(base_sel) if h is not None
+            )
+            return [(base_sel, 0.0, 0.0, (), chosen_pairs)]
+
+        leaves = [n for n in tree.collect_all_nodes() if n.is_leaf]
+        # Per-leaf candidate lists: (token_index, leaf_candidates, p_best_tok, has_ungrounded_peer, min_cid_depth)
+        ambiguous_leaves: list[
+            tuple[int, list[ScoredWordHypothesis], float, bool, int]
+        ] = []
+        fixed_leaf_choice: dict[int, ScoredWordHypothesis] = {}
+
+        for leaf in leaves:
+            if leaf.category in {"CONJ", "POSTP_INST"}:
+                continue
+            # For apostrophe-genitive fusions (end - start >= 2), inspect stem token at start_token
+            idx = leaf.start_token
+            if not (0 <= idx < len(hyps_per_token)):
+                continue
+            tok_hyps = hyps_per_token[idx]
+            if not tok_hyps:
+                continue
+
+            is_apos_gen = (leaf.end_token - leaf.start_token >= 2) and leaf.category == "NP_GEN"
+            effective_cat = "NP_BARE" if is_apos_gen else leaf.category
+            eff_chains = () if is_apos_gen else leaf.supporting_chains
+
+            compat: list[ScoredWordHypothesis] = []
+            for h in tok_hyps:
+                if h.combined_word_prob < 0.05 and h is not base_sel[idx]:
+                    continue
+                if self._is_hyp_compatible_with_leaf_category(h, effective_cat, eff_chains):
+                    compat.append(h)
+
+            if not compat:
+                # Fallback: keep base_sel[idx] or tok_hyps[0]
+                fallback_h = base_sel[idx] if base_sel[idx] is not None else tok_hyps[0]
+                fixed_leaf_choice[idx] = fallback_h
+                continue
+
+            # Deduplicate hypotheses sharing identical semantic-morphological behavior
+            dedup_map: dict[tuple[object, ...], ScoredWordHypothesis] = {}
+            for h in compat:
+                cid = (
+                    h.sense.concept_id
+                    if (
+                        h.sense is not None
+                        and h.sense.concept_id is not None
+                        and not h.sense.sense_id.startswith("PROPER")
+                    )
+                    else None
+                )
+                sig = (
+                    h.root_entry.lemma,
+                    h.has_agentive,
+                    h.has_possessive_3sg,
+                    h.effective_head_role,
+                    cid,
+                    tuple(a.function for a in h.applied_suffixes),
+                )
+                prev = dedup_map.get(sig)
+                if prev is None or h.combined_word_prob > prev.combined_word_prob:
+                    dedup_map[sig] = h
+
+            distinct = sorted(
+                dedup_map.values(),
+                key=lambda x: (-x.combined_word_prob, not x.has_agentive),
+            )[:3]
+
+            if len(distinct) <= 1:
+                fixed_leaf_choice[idx] = distinct[0]
+            else:
+                p_best = max(h.combined_word_prob for h in distinct)
+                cids_present = [
+                    h.sense.concept_id
+                    for h in distinct
+                    if h.sense is not None
+                    and h.sense.concept_id is not None
+                    and not h.sense.sense_id.startswith("PROPER")
+                ]
+                has_ungrounded_peer = len(cids_present) > 0 and len(cids_present) < len(distinct)
+                min_cid_depth = min((c.count(".") for c in cids_present), default=0)
+                ambiguous_leaves.append(
+                    (idx, distinct, p_best, has_ungrounded_peer, min_cid_depth)
+                )
+
+        # Build Cartesian product over ambiguous leaves (bounded to max_combos_per_tree)
+        # Keep at most 2 ambiguous leaves expanded fully; for others keep top reading.
+        ambiguous_leaves.sort(
+            key=lambda item: (
+                not any(h.has_agentive for h in item[1]),
+                not item[3],
+                -len(item[1]),
+                item[0],
+            )
+        )
+        expanded = ambiguous_leaves[:2]
+        for idx, distinct, _pb, _ug, _md in ambiguous_leaves[2:]:
+            fixed_leaf_choice[idx] = distinct[0]
+
+        combos: list[list[tuple[int, ScoredWordHypothesis, float, bool, int, bool]]] = [[]]
+        for idx, distinct, p_best, has_ungrounded_peer, min_cid_depth in expanded:
+            next_combos: list[list[tuple[int, ScoredWordHypothesis, float, bool, int, bool]]] = []
+            raw_top_chain = (
+                hyps_per_token[idx][0].format_chain(include_functions=True)
+                if hyps_per_token[idx]
+                else ""
+            )
+            for prefix in combos:
+                for h in distinct:
+                    is_alt = h.format_chain(include_functions=True) != raw_top_chain
+                    next_combos.append(
+                        [*prefix, (idx, h, p_best, has_ungrounded_peer, min_cid_depth, is_alt)]
+                    )
+            combos = next_combos
+
+        # Prioritize combos: keep baseline top-prior AND highest-grounded/agentive alternatives
+        def _combo_sort_key(
+            c: list[tuple[int, ScoredWordHypothesis, float, bool, int, bool]]
+        ) -> tuple[float, int]:
+            prod_p = 1.0
+            has_ag = 0
+            for _idx, h, _pb, _ug, _md, _ia in c:
+                prod_p *= max(h.combined_word_prob, 1e-3)
+                if h.has_agentive:
+                    has_ag += 1
+            return (-prod_p, -has_ag)
+
+        combos.sort(key=_combo_sort_key)
+        combos = combos[:max_combos_per_tree]
+
+        results: list[
+            tuple[
+                list[ScoredWordHypothesis | None],
+                float,
+                float,
+                tuple[LeafMorphAssignment, ...],
+                tuple[tuple[int, ScoredWordHypothesis], ...],
+            ]
+        ] = []
+
+        for combo in combos:
+            sel_copy = list(base_sel)
+            for idx, h in fixed_leaf_choice.items():
+                sel_copy[idx] = h
+
+            log_ratio_sum = 0.0
+            lex_ground_bonus = 0.0
+            assignments: list[LeafMorphAssignment] = []
+
+            combo_by_idx: dict[int, tuple[ScoredWordHypothesis, bool]] = {}
+            for idx, h, p_best, has_ungrounded_peer, min_cid_depth, is_alt in combo:
+                sel_copy[idx] = h
+                combo_by_idx[idx] = (h, is_alt)
+                ratio = max(h.combined_word_prob, 1e-4) / max(p_best, 1e-4)
+                log_ratio_sum += math.log(min(1.0, ratio))
+                cid = (
+                    h.sense.concept_id
+                    if (
+                        h.sense is not None
+                        and h.sense.concept_id is not None
+                        and not h.sense.sense_id.startswith("PROPER")
+                    )
+                    else None
+                )
+                if has_ungrounded_peer and cid is not None:
+                    lex_ground_bonus += 0.08
+                elif cid is not None and cid.count(".") > min_cid_depth:
+                    lex_ground_bonus += 0.04
+
+            morph_adj = round(max(-0.22, 0.12 * log_ratio_sum), 4)
+            lex_ground_bonus = round(min(0.16, lex_ground_bonus), 4)
+
+            for leaf in leaves:
+                idx = leaf.start_token
+                if not (0 <= idx < len(sel_copy)):
+                    continue
+                h = sel_copy[idx]
+                if h is None:
+                    continue
+                is_alt = combo_by_idx[idx][1] if idx in combo_by_idx else False
+                cid = (
+                    h.sense.concept_id
+                    if (
+                        h.sense is not None
+                        and h.sense.concept_id is not None
+                        and not h.sense.sense_id.startswith("PROPER")
+                    )
+                    else None
+                )
+                assignments.append(
+                    LeafMorphAssignment(
+                        token_index=idx,
+                        raw_token=raw_tokens[idx] if idx < len(raw_tokens) else leaf.raw_text,
+                        annotated_chain=h.format_chain(include_functions=True),
+                        lemma=h.root_entry.lemma,
+                        effective_pos=h.effective_pos,
+                        effective_head_role=h.effective_head_role,
+                        has_agentive=h.has_agentive,
+                        has_possessive_3sg=h.has_possessive_3sg,
+                        concept_id=cid,
+                        word_prob=round(h.combined_word_prob, 4),
+                        is_alternative_reading=is_alt,
+                    )
+                )
+
+            chosen_pairs = tuple(
+                (i, h) for i, h in enumerate(sel_copy) if h is not None
+            )
+            results.append(
+                (sel_copy, morph_adj, lex_ground_bonus, tuple(assignments), chosen_pairs)
+            )
+
+        return results
+
     def evaluate_all_trees(
         self,
         trees: Sequence[SyntaxTreeNode],
@@ -562,13 +868,15 @@ class TurkishCompositionalSemanticsEngine:
         title_indices: set[int],
         titled_person_indices: set[int],
         toponym_indices: set[int],
+        hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]] | None = None,
         softmax_temperature: float = 0.25,
     ) -> list[EvaluatedSemanticCandidate]:
-        """Evaluate ALL candidate CYK trees bottom-up and return a normalized posterior distribution.
+        """Evaluate ALL (CYK tree x surviving morphological reading) candidates jointly.
 
-        Preserves competing interpretations (e.g. intact '[Dr Behçet Uz] [Çocuk Hastanesi]'
-        alongside lower-probability '[Dr Behçet] [Uz [Çocuk Hastanesi]]') so Layer 3B
-        debugging and downstream distributional discovery never lose structural hypotheses.
+        Preserves both structural ambiguities (e.g. intact '[Dr Behçet Uz] [Çocuk Hastanesi]'
+        vs split '[Dr Behçet] [Uz [Çocuk Hastanesi]]') AND lexical-morphological ambiguities
+        (e.g. 'midye + -ci[AGENTIVE]' vs 'midyeci[NOUN]' on 'Midyeci Ahmet') so Layer 3B
+        debugging and downstream induction never lose valid hypotheses!
         """
         if not trees:
             return []
@@ -581,128 +889,154 @@ class TurkishCompositionalSemanticsEngine:
                 float,
                 float,
                 float,
+                float,
+                float,
                 tuple[str, ...],
                 bool,
+                tuple[LeafMorphAssignment, ...],
+                tuple[tuple[int, ScoredWordHypothesis], ...],
             ]
         ] = []
 
         for tree in trees:
-            state = self._eval_node(
+            morph_assignments = self._enumerate_morph_assignments_for_tree(
                 tree,
                 raw_tokens=raw_tokens,
-                norm_tokens=norm_tokens,
                 selected_per_token=selected_per_token,
-                title_indices=title_indices,
-                titled_person_indices=titled_person_indices,
-                toponym_indices=toponym_indices,
-                build_trace=True,
+                hyps_per_token=hyps_per_token,
             )
-
-            # Finalize subject entities if not already materialized (single-subject tree)
-            if state.is_location_only:
-                subjects: tuple[SubjectEntityFrame, ...] = ()
-            elif state.subject_entities:
-                subjects = state.subject_entities
-            else:
-                subjects = (
-                    SubjectEntityFrame(
-                        start_token=state.start_token,
-                        end_token=state.end_token,
-                        raw_text=state.raw_text,
-                        head_token_index=state.head_token_index,
-                        head_lemma=state.head_lemma,
-                        head_behavior=state.head_behavior,
-                        composed_concept_ids=state.concept_ids,
-                        suppressed_default_concept_id=state.suppressed_default_cid,
-                        specializing_modifier_index=state.specializing_mod_idx,
-                        specializing_modifier_lemma=state.specializing_mod_lemma,
-                        coordinated_modifier_indices=state.coord_mod_indices,
-                        composition_operator=state.operator,
-                        explanation=state.trace[-1] if state.trace else "",
-                    ),
+            for (
+                assigned_sel,
+                morph_adj,
+                lex_ground_bonus,
+                leaf_assignments,
+                chosen_pairs,
+            ) in morph_assignments:
+                state = self._eval_node(
+                    tree,
+                    raw_tokens=raw_tokens,
+                    norm_tokens=norm_tokens,
+                    selected_per_token=assigned_sel,
+                    title_indices=title_indices,
+                    titled_person_indices=titled_person_indices,
+                    toponym_indices=toponym_indices,
+                    build_trace=True,
                 )
 
-            override_map: dict[int, TokenRoleOverride] = {}
-            for ov in state.role_overrides:
-                override_map[ov.token_index] = ov
-            ordered_overrides = tuple(
-                override_map[k] for k in sorted(override_map)
-            )
+                # Finalize subject entities if not already materialized (single-subject tree)
+                if state.is_location_only:
+                    subjects: tuple[SubjectEntityFrame, ...] = ()
+                elif state.subject_entities:
+                    subjects = state.subject_entities
+                else:
+                    subjects = (
+                        SubjectEntityFrame(
+                            start_token=state.start_token,
+                            end_token=state.end_token,
+                            raw_text=state.raw_text,
+                            head_token_index=state.head_token_index,
+                            head_lemma=state.head_lemma,
+                            head_behavior=state.head_behavior,
+                            composed_concept_ids=state.concept_ids,
+                            suppressed_default_concept_id=state.suppressed_default_cid,
+                            specializing_modifier_index=state.specializing_mod_idx,
+                            specializing_modifier_lemma=state.specializing_mod_lemma,
+                            coordinated_modifier_indices=state.coord_mod_indices,
+                            composition_operator=state.operator,
+                            explanation=state.trace[-1] if state.trace else "",
+                        ),
+                    )
 
-            # Layer-3B multi-word titled-person entity cohesion scoring
-            entity_cohesion_bonus = 0.0
-            cohesion_notes: list[str] = []
-            if title_indices and titled_person_indices:
-                all_nodes = tree.collect_all_nodes()
-                node_span_set = {(n.start_token, n.end_token) for n in all_nodes}
-                sorted_titles = sorted(
-                    i for i in title_indices if clause_start <= i < clause_end
+                override_map: dict[int, TokenRoleOverride] = {}
+                for ov in state.role_overrides:
+                    override_map[ov.token_index] = ov
+                ordered_overrides = tuple(
+                    override_map[k] for k in sorted(override_map)
                 )
-                visited_p: set[int] = set()
-                for t_idx in sorted_titles:
-                    if t_idx in visited_p:
-                        continue
-                    t_end = t_idx + 1
-                    while t_end in title_indices:
-                        visited_p.add(t_end)
-                        t_end += 1
-                    p_end = t_end
-                    while p_end in titled_person_indices:
-                        visited_p.add(p_end)
-                        p_end += 1
-                    if p_end - t_idx >= 2:
-                        span_txt = " ".join(raw_tokens[t_idx:p_end])
-                        if (t_idx, p_end) in node_span_set:
-                            entity_cohesion_bonus += 0.16
-                            cohesion_notes.append(
-                                f"Ünvanlı kişi öbeği '{span_txt}' bütün olarak korundu (+0.16)."
-                            )
-                        elif any(
-                            t_idx < n.start_token < p_end < n.end_token
-                            for n in all_nodes
-                        ):
-                            entity_cohesion_bonus -= 0.16
-                            cohesion_notes.append(
-                                f"Ünvanlı kişi öbeği '{span_txt}' sınırı bölündü ve soyadı sağdaki öbeğe taşındı (-0.16)."
-                            )
 
-            total_score = round(
-                tree.structural_prior + state.semantic_bonus + entity_cohesion_bonus, 4
-            )
-            interp = StructuredSemanticInterpretation(
-                clause_start=clause_start,
-                clause_end=clause_end,
-                winning_tree_brackets=tree.format_brackets(),
-                winning_root_category=tree.category,
-                winning_root_rule=tree.rule,
-                is_location_only_reference=state.is_location_only,
-                spatial_adjuncts=state.spatial_adjuncts,
-                instrumental_adjuncts=state.instrumental_adjuncts,
-                subject_entities=subjects,
-                coordinated_modifier_pairs=state.coordinated_pairs,
-                token_role_overrides=ordered_overrides,
-                composition_trace=state.trace,
-                semantic_score=total_score,
-            )
-            assert state.node_trace is not None
-            raw_candidates.append(
-                (
-                    total_score,
-                    interp,
-                    state.node_trace,
-                    round(tree.structural_prior, 4),
-                    round(state.semantic_bonus, 4),
-                    round(entity_cohesion_bonus, 4),
-                    tuple(cohesion_notes),
-                    tree.is_colloquial_fallback,
+                # Layer-3B multi-word titled-person entity cohesion scoring
+                entity_cohesion_bonus = 0.0
+                cohesion_notes: list[str] = []
+                if title_indices and titled_person_indices:
+                    all_nodes = tree.collect_all_nodes()
+                    node_span_set = {(n.start_token, n.end_token) for n in all_nodes}
+                    sorted_titles = sorted(
+                        i for i in title_indices if clause_start <= i < clause_end
+                    )
+                    visited_p: set[int] = set()
+                    for t_idx in sorted_titles:
+                        if t_idx in visited_p:
+                            continue
+                        t_end = t_idx + 1
+                        while t_end in title_indices:
+                            visited_p.add(t_end)
+                            t_end += 1
+                        p_end = t_end
+                        while p_end in titled_person_indices:
+                            visited_p.add(p_end)
+                            p_end += 1
+                        if p_end - t_idx >= 2:
+                            span_txt = " ".join(raw_tokens[t_idx:p_end])
+                            if (t_idx, p_end) in node_span_set:
+                                entity_cohesion_bonus += 0.16
+                                cohesion_notes.append(
+                                    f"Ünvanlı kişi öbeği '{span_txt}' bütün olarak korundu (+0.16)."
+                                )
+                            elif any(
+                                t_idx < n.start_token < p_end < n.end_token
+                                for n in all_nodes
+                            ):
+                                entity_cohesion_bonus -= 0.16
+                                cohesion_notes.append(
+                                    f"Ünvanlı kişi öbeği '{span_txt}' sınırı bölündü ve soyadı sağdaki öbeğe taşındı (-0.16)."
+                                )
+
+                total_score = round(
+                    tree.structural_prior
+                    + state.semantic_bonus
+                    + entity_cohesion_bonus
+                    + morph_adj
+                    + lex_ground_bonus,
+                    4,
                 )
-            )
+                interp = StructuredSemanticInterpretation(
+                    clause_start=clause_start,
+                    clause_end=clause_end,
+                    winning_tree_brackets=tree.format_brackets(),
+                    winning_root_category=tree.category,
+                    winning_root_rule=tree.rule,
+                    is_location_only_reference=state.is_location_only,
+                    spatial_adjuncts=state.spatial_adjuncts,
+                    instrumental_adjuncts=state.instrumental_adjuncts,
+                    subject_entities=subjects,
+                    coordinated_modifier_pairs=state.coordinated_pairs,
+                    token_role_overrides=ordered_overrides,
+                    composition_trace=state.trace,
+                    semantic_score=total_score,
+                )
+                assert state.node_trace is not None
+                raw_candidates.append(
+                    (
+                        total_score,
+                        interp,
+                        state.node_trace,
+                        round(tree.structural_prior, 4),
+                        round(state.semantic_bonus, 4),
+                        round(entity_cohesion_bonus, 4),
+                        morph_adj,
+                        lex_ground_bonus,
+                        tuple(cohesion_notes),
+                        tree.is_colloquial_fallback,
+                        leaf_assignments,
+                        chosen_pairs,
+                    )
+                )
 
         raw_candidates.sort(
             key=lambda item: (-item[0], -item[3], item[1].winning_tree_brackets)
         )
 
-        # Compute softmax posterior distribution over ALL evaluated candidate trees
+        # Compute softmax posterior distribution over ALL evaluated candidates
         temp = max(softmax_temperature, 0.05)
         max_sc = raw_candidates[0][0]
         exp_weights = [math.exp((item[0] - max_sc) / temp) for item in raw_candidates]
@@ -717,8 +1051,12 @@ class TurkishCompositionalSemanticsEngine:
                 st_prior,
                 sem_bonus,
                 ent_bonus,
+                m_adj,
+                l_ground,
                 c_notes,
                 is_colloq,
+                leaf_asgns,
+                ch_pairs,
             ) = item
             results.append(
                 EvaluatedSemanticCandidate(
@@ -736,6 +1074,10 @@ class TurkishCompositionalSemanticsEngine:
                     ),
                     cohesion_notes=c_notes,
                     is_colloquial_fallback=is_colloq,
+                    morph_prior_adjustment=m_adj,
+                    lexical_grounding_bonus=l_ground,
+                    leaf_morph_assignments=leaf_asgns,
+                    chosen_hyps_by_token=ch_pairs,
                 )
             )
         return results
@@ -752,112 +1094,24 @@ class TurkishCompositionalSemanticsEngine:
         title_indices: set[int],
         titled_person_indices: set[int],
         toponym_indices: set[int],
+        hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]] | None = None,
     ) -> StructuredSemanticInterpretation | None:
-        """Evaluate candidate CYK trees bottom-up and return the highest-scoring interpretation."""
+        """Evaluate candidate CYK trees (+ surviving morphological readings) and return winner."""
         if not trees:
             return None
-
-        best_interp: StructuredSemanticInterpretation | None = None
-        best_score = -1e9
-
-        for tree in trees:
-            state = self._eval_node(
-                tree,
-                raw_tokens=raw_tokens,
-                norm_tokens=norm_tokens,
-                selected_per_token=selected_per_token,
-                title_indices=title_indices,
-                titled_person_indices=titled_person_indices,
-                toponym_indices=toponym_indices,
-            )
-
-            # Finalize subject entities if not already materialized (single-subject tree)
-            if state.is_location_only:
-                subjects: tuple[SubjectEntityFrame, ...] = ()
-            elif state.subject_entities:
-                subjects = state.subject_entities
-            else:
-                subjects = (
-                    SubjectEntityFrame(
-                        start_token=state.start_token,
-                        end_token=state.end_token,
-                        raw_text=state.raw_text,
-                        head_token_index=state.head_token_index,
-                        head_lemma=state.head_lemma,
-                        head_behavior=state.head_behavior,
-                        composed_concept_ids=state.concept_ids,
-                        suppressed_default_concept_id=state.suppressed_default_cid,
-                        specializing_modifier_index=state.specializing_mod_idx,
-                        specializing_modifier_lemma=state.specializing_mod_lemma,
-                        coordinated_modifier_indices=state.coord_mod_indices,
-                        composition_operator=state.operator,
-                        explanation=state.trace[-1] if state.trace else "",
-                    ),
-                )
-
-            # Deduplicate role overrides (outermost tree decision wins per token)
-            override_map: dict[int, TokenRoleOverride] = {}
-            for ov in state.role_overrides:
-                override_map[ov.token_index] = ov
-            ordered_overrides = tuple(
-                override_map[k] for k in sorted(override_map)
-            )
-
-            # Layer-3B multi-word titled-person entity cohesion scoring:
-            # Layer 3A CYK stays pure syntax and generates both intact ("[Dr Behçet Uz] [Çocuk Hastanesi]")
-            # and split ("[Dr Behçet] [Uz [Çocuk Hastanesi]]") parses; Layer 3B rewards intact person
-            # spans and penalizes straddling their boundary onto a following venue head.
-            entity_cohesion_bonus = 0.0
-            if title_indices and titled_person_indices:
-                all_nodes = tree.collect_all_nodes()
-                node_span_set = {(n.start_token, n.end_token) for n in all_nodes}
-                sorted_titles = sorted(
-                    i for i in title_indices if clause_start <= i < clause_end
-                )
-                visited_p: set[int] = set()
-                for t_idx in sorted_titles:
-                    if t_idx in visited_p:
-                        continue
-                    t_end = t_idx + 1
-                    while t_end in title_indices:
-                        visited_p.add(t_end)
-                        t_end += 1
-                    p_end = t_end
-                    while p_end in titled_person_indices:
-                        visited_p.add(p_end)
-                        p_end += 1
-                    if p_end - t_idx >= 2:
-                        if (t_idx, p_end) in node_span_set:
-                            entity_cohesion_bonus += 0.16
-                        elif any(
-                            t_idx < n.start_token < p_end < n.end_token
-                            for n in all_nodes
-                        ):
-                            entity_cohesion_bonus -= 0.16
-
-            total_score = round(
-                tree.structural_prior + state.semantic_bonus + entity_cohesion_bonus, 4
-            )
-            interp = StructuredSemanticInterpretation(
-                clause_start=clause_start,
-                clause_end=clause_end,
-                winning_tree_brackets=tree.format_brackets(),
-                winning_root_category=tree.category,
-                winning_root_rule=tree.rule,
-                is_location_only_reference=state.is_location_only,
-                spatial_adjuncts=state.spatial_adjuncts,
-                instrumental_adjuncts=state.instrumental_adjuncts,
-                subject_entities=subjects,
-                coordinated_modifier_pairs=state.coordinated_pairs,
-                token_role_overrides=ordered_overrides,
-                composition_trace=state.trace,
-                semantic_score=total_score,
-            )
-            if total_score > best_score:
-                best_score = total_score
-                best_interp = interp
-
-        return best_interp
+        evaluated = self.evaluate_all_trees(
+            trees,
+            clause_start=clause_start,
+            clause_end=clause_end,
+            raw_tokens=raw_tokens,
+            norm_tokens=norm_tokens,
+            selected_per_token=selected_per_token,
+            title_indices=title_indices,
+            titled_person_indices=titled_person_indices,
+            toponym_indices=toponym_indices,
+            hyps_per_token=hyps_per_token,
+        )
+        return evaluated[0].interpretation if evaluated else None
 
     def _eval_node(
         self,

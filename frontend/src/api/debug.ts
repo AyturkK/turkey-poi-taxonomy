@@ -717,6 +717,20 @@ export interface TokenRoleOverrideDebug {
   role_explanation: string
 }
 
+export interface LeafMorphAssignmentDebug {
+  token_index: number
+  raw_token: string
+  annotated_chain: string
+  lemma: string
+  effective_pos: string
+  effective_head_role: string
+  has_agentive: boolean
+  has_possessive_3sg: boolean
+  concept_id: string | null
+  word_prob: number
+  is_alternative_reading: boolean
+}
+
 export interface SemanticCandidateDebug {
   rank: number
   is_winner: boolean
@@ -730,12 +744,15 @@ export interface SemanticCandidateDebug {
   structural_prior: number
   semantic_bonus: number
   entity_cohesion_bonus: number
+  morph_prior_adjustment: number
+  lexical_grounding_bonus: number
   total_score: number
   posterior_prob: number
   is_location_only_reference: boolean
   is_colloquial_fallback: boolean
   decision_verdict_tr: string
   decision_factors: DecisionFactorDebug[]
+  leaf_morph_assignments: LeafMorphAssignmentDebug[]
   grammatical_subtrees: ExtractedSubtreePatternDebug[]
   composed_concept_ids: string[]
   discovery_candidates: string[]
@@ -861,6 +878,7 @@ export interface InductiveConceptProposalDebug {
 export interface MinedGrammaticalPatternDebug {
   pattern_id: string
   canonical_pattern: string
+  is_structurally_marked: boolean
   exact_variants: string[]
   cyk_rules: string[]
   poi_support: number

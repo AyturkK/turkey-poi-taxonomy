@@ -624,3 +624,82 @@ def test_debug_semantics_batch_two_stage_grammatical_to_semantic_induction() -> 
     assert resp_sample.status_code == 200
     d_sample = resp_sample.json()
     assert 3 <= len(d_sample["samples"]) <= 8
+
+
+def test_layer3b_joint_multimorph_evaluation_and_np_dat_and_standalone_pipeline() -> None:
+    """Layer 3B must see ALL surviving Layer-2 readings (e.g. midye+-ci vs midyeci),
+    CYK must parse NP_DAT nominal compounds, and the standalone layered pipeline must run in Experiment Lab."""
+
+    # 1. "Midyeci Ahmet": Layer 3B receives BOTH midye+-ci (p=0.41, food.restaurants.fish.midyeci)
+    #    AND midyeci[NOUN] (p=0.59, unseen) and ranks midye+-ci #1 while preserving midyeci[NOUN] as #2!
+    resp_mid = client.post("/api/debug/semantics", json={"text": "Midyeci Ahmet"})
+    assert resp_mid.status_code == 200
+    d_mid = resp_mid.json()
+    assert len(d_mid["candidates"]) == 2
+    assert d_mid["candidates"][0]["composed_concept_ids"] == ["food.restaurants.fish.midyeci"]
+    assert any(
+        la["has_agentive"] and la["is_alternative_reading"]
+        for la in d_mid["candidates"][0]["leaf_morph_assignments"]
+    )
+    assert any(
+        sub["canonical_pattern"] == "[NOUN+AGENTIVE(-CI)] + [NOM_BARE]"
+        for sub in d_mid["candidates"][0]["grammatical_subtrees"]
+    )
+    # Runner-up bare reading stays alive transparently
+    assert d_mid["candidates"][1]["composed_concept_ids"] == []
+    assert d_mid["candidates"][1]["posterior_prob"] > 0.15
+
+    # 2. "Geleceğe Adım Anaokulu": NP_DAT nominal modification parses cleanly in strict CYK
+    resp_dat = client.post("/api/debug/semantics", json={"text": "Geleceğe Adım Anaokulu"})
+    assert resp_dat.status_code == 200
+    d_dat = resp_dat.json()
+    assert d_dat["active_grammar_used"] == "strict"
+    assert len(d_dat["candidates"]) >= 1
+    assert "education.schools.kindergarten" in d_dat["candidates"][0]["composed_concept_ids"]
+
+    # 3. Unmarked [NOM_BARE]+[NOM_BARE] pairs must NEVER emit noisy analogy proposals
+    resp_clean = client.post(
+        "/api/debug/semantics/batch",
+        json={
+            "texts": ["Mari Hotel", "Yeni Sena Eczanesi", "Akd Kids Anaokulu", "By Wyndham"],
+            "min_pattern_support": 2,
+        },
+    )
+    assert resp_clean.status_code == 200
+    d_clean = resp_clean.json()
+    assert all(
+        prop["shared_grammatical_pattern"] != "[NOM_BARE] + [NOM_BARE]"
+        for prop in d_clean["inductive_proposals"]
+    )
+
+    # 4. Standalone pipeline registered in Experiment Lab catalog and runnable end-to-end
+    cat_resp = client.get("/api/lab/catalog")
+    assert cat_resp.status_code == 200
+    pipe_ids = [p["id"] for p in cat_resp.json()["pipelines"]]
+    assert "layered-compositional-semantics" in pipe_ids
+
+    lab_resp = client.post(
+        "/api/lab/run",
+        json={
+            "source": "curated_sample",
+            "pipeline_id": "layered-compositional-semantics",
+            "stop_after_stage": 3,
+            "min_support": 2,
+            "custom_pois": [
+                {"id": "c1", "name": "Midyeci Ahmet"},
+                {"id": "c2", "name": "Hamsici Osman"},
+                {"id": "c3", "name": "Hurdacı Hüseyin'in Mekanı"},
+                {"id": "c4", "name": "Adalet Sarayı Karşısı"},
+            ],
+        },
+    )
+    assert lab_resp.status_code == 200
+    lab_d = lab_resp.json()
+    assert lab_d["pipeline"]["id"] == "layered-compositional-semantics"
+    assert len(lab_d["stages"]) == 3
+    assert all(st["status"] == "completed" for st in lab_d["stages"])
+    dec_by_id = {d["poi_id"]: d for d in lab_d["stage3_decisions"]}
+    assert dec_by_id["c1"]["category_id"] == "food.restaurants.fish.midyeci"
+    assert dec_by_id["c2"]["category_id"] == "food.restaurants.fish.hamsici"
+    assert dec_by_id["c4"]["status"] == "unassigned"
+    assert dec_by_id["c4"]["stopping_reason"] == "location_only_abstention"

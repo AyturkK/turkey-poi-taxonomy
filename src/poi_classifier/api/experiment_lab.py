@@ -36,6 +36,7 @@ from poi_classifier.evaluation import (
 from poi_classifier.hierarchy import (
     HybridRelationProposer,
     KnowledgeGuidedHybridInducer,
+    LayeredCompositionalPipeline,
     LexicalHeadSubsumptionProposer,
     RelationGraphTaxonomyInducer,
     SupportSubsumptionProposer,
@@ -45,6 +46,7 @@ from poi_classifier.taxonomy import Taxonomy
 
 PipelineId = Literal[
     "turkiye-hybrid-engine",
+    "layered-compositional-semantics",
     "3-morph-lexical-hybrid",
     "2-morph-subsumption",
     "1-ngram-subsumption",
@@ -386,6 +388,45 @@ PIPELINE_CATALOG: tuple[PipelineCatalogItemDTO, ...] = (
                 description=(
                     "Noisy-OR kanıt birleştirme ile üstten-alta güven geçidi uygular, "
                     "budanmış kategori ağacını kurar ve her POI'nin karar gerekçesini üretir."
+                ),
+            ),
+        ],
+    ),
+    PipelineCatalogItemDTO(
+        id="layered-compositional-semantics",
+        name="Saf Katmanlı Bileşimsel Anlambilim (L0-2 → CYK → 3B)",
+        paradigm="hybrid",
+        summary=(
+            "Sorumluluk sınırlarına sıkı biçimde sadık yeni deneysel hat: "
+            "Katman 0–2 çoklu morfoloji kafesi → Katman 3A saf Türkçe CYK sözdizimi → "
+            "Katman 3B ortak morfolojik × sözdizimsel olasılıksal anlambilim ve iki aşamalı örüntü çıkarımı."
+        ),
+        stages=[
+            StageInfoDTO(
+                stage=1,
+                key="layered_morph_cyk_3b",
+                title="Adım 1 · Çoklu Morfoloji + CYK + Katman-3B Dağılımı",
+                description=(
+                    "Hiçbir geçerli morfolojik veya sözdizimsel dalı erken silmeden tüm "
+                    "(CYK ağacı × kök-ek okuması) kombinasyonlarını olasılık ağırlığıyla çıkarır."
+                ),
+            ),
+            StageInfoDTO(
+                stage=2,
+                key="two_stage_pattern_induction",
+                title="Adım 2 · İki Aşamalı Dilbilgisel → Anlamsal Örüntü Keşfi",
+                description=(
+                    "Tüm alt-ağaçlardan saf dilbilgisel örüntüleri çıkarır, anlamsal katmanda "
+                    "sektörlere ayrıştırır ve işaretli kalıplardan yeni kavram adayları önerir."
+                ),
+            ),
+            StageInfoDTO(
+                stage=3,
+                key="compositional_taxonomy",
+                title="Adım 3 · Bileşimsel Olasılıksal Taksonomi & Karar İzleri",
+                description=(
+                    "Tüm rakip dallardan biriken kavram olasılıklarıyla üstten-alta güvenli iniş "
+                    "uygular, yalnız-konum ifadelerinde çekinir ve açıklanabilir karar ağacı kurar."
                 ),
             ),
         ],
@@ -1404,6 +1445,386 @@ def _run_hybrid_pipeline(
     )
 
 
+def _run_layered_compositional_pipeline(
+    request: LabRunRequest,
+    pois: Sequence[POI],
+    pipeline_meta: PipelineCatalogItemDTO,
+) -> tuple[
+    list[StageExecutionDTO],
+    list[POISignalInspectionDTO],
+    int,
+    list[CalibratedCueItemDTO],
+    list[DiscoveredCuePatternDTO],
+    QualityMetricsDTO | None,
+    list[TaxonomyTreeNodeDTO],
+    list[POIDecisionInspectionDTO],
+]:
+    """Execute the standalone Layered Compositional Semantics pipeline step-by-step."""
+
+    from poi_classifier.api.debug_inspector import _get_inducer
+
+    poi_name_by_id = {p.id: p.name or "(isimsiz)" for p in pois}
+    shared_inducer = _get_inducer()
+    pipeline = LayeredCompositionalPipeline(
+        min_pattern_support=max(2, request.min_support),
+        secondary_branch_ratio=request.secondary_branch_ratio,
+        use_external_observations=request.use_external_observations,
+        resolver=shared_inducer.morphosyntax,
+    )
+    stages: list[StageExecutionDTO] = []
+
+    # --- Stage 1: L0-2 Multi-Morphology + L3A CYK + L3B N-Best Distribution ---
+    t1 = perf_counter()
+    taxonomy = pipeline.induce_from_pois(pois)
+    t1_ms = round((perf_counter() - t1) * 1000.0, 1)
+
+    stage1_evidence: list[POISignalInspectionDTO] = []
+    raw_signals_by_poi: dict[str, list[SignalTraceItemDTO]] = {}
+    pois_with_signals = 0
+    total_branches = 0
+
+    for poi in pois:
+        an = pipeline.last_analyses.get(poi.id)
+        if an is None:
+            continue
+        total_branches += len(an.candidates)
+        sig_dtos: list[SignalTraceItemDTO] = []
+        for dec in an.decisions:
+            for ev in dec.evidence:
+                sig_dtos.append(
+                    SignalTraceItemDTO(
+                        field=ev.field,
+                        source=ev.source,
+                        matched_text=ev.matched_text,
+                        concept_id=ev.concept_id,
+                        weight=round(ev.weight, 3),
+                        reason=ev.reason,
+                    )
+                )
+        if not sig_dtos and an.candidates:
+            top_c = an.candidates[0]
+            for cid, prob in an.concept_posteriors[:3]:
+                sig_dtos.append(
+                    SignalTraceItemDTO(
+                        field="name",
+                        source="layered_compositional_3b",
+                        matched_text=top_c.interpretation.winning_tree_brackets,
+                        concept_id=cid,
+                        weight=round(prob, 3),
+                        reason=f"Katman-3B olasılık kütlesi ({prob * 100:.1f}%)",
+                    )
+                )
+
+        if sig_dtos:
+            pois_with_signals += 1
+        raw_signals_by_poi[poi.id] = sig_dtos
+
+        morpho_tokens: list[MorphoTokenDTO] = []
+        if an.candidates:
+            for la in an.candidates[0].leaf_morph_assignments:
+                morpho_tokens.append(
+                    MorphoTokenDTO(
+                        raw_token=la.raw_token,
+                        decomposition=la.annotated_chain,
+                        phrase_role=(
+                            f"ALT_MORPH ({la.effective_head_role})"
+                            if la.is_alternative_reading
+                            else la.effective_head_role
+                        ),
+                        multiplier=round(la.word_prob, 3),
+                        is_typo_corrected=False,
+                        explanation=(
+                            f"Katman-3B kazanan dalı okuması"
+                            + (f" → {la.concept_id}" if la.concept_id else "")
+                        ),
+                    )
+                )
+
+        obs_labels = [
+            f"{o.key}={str(o.raw_value)[:55]}" for o in poi.attribute_observations
+        ]
+        if len(stage1_evidence) < 120:
+            stage1_evidence.append(
+                POISignalInspectionDTO(
+                    poi_id=poi.id,
+                    poi_name=poi.name or "(isimsiz)",
+                    external_observations=obs_labels,
+                    signals=sig_dtos[:8],
+                    morphosyntax_tokens=morpho_tokens,
+                )
+            )
+
+    stages.append(
+        StageExecutionDTO(
+            stage=1,
+            key=pipeline_meta.stages[0].key,
+            title=pipeline_meta.stages[0].title,
+            status="completed",
+            elapsed_ms=t1_ms,
+            headline=(
+                f"{pois_with_signals}/{len(pois)} POI bileşimsel kavram üretti · "
+                f"{total_branches} rakip (CYK × morfoloji) dal değerlendirildi"
+            ),
+            explanation=pipeline_meta.stages[0].description,
+        )
+    )
+
+    if request.stop_after_stage < 2:
+        for meta in pipeline_meta.stages[1:]:
+            stages.append(
+                StageExecutionDTO(
+                    stage=meta.stage,
+                    key=meta.key,
+                    title=meta.title,
+                    status="skipped_by_user",
+                    elapsed_ms=0.0,
+                    headline="Kullanıcı Adım 1 sonunda durdurdu",
+                    explanation="İki aşamalı örüntü keşfi için Adım 2'yi seçip çalıştırın.",
+                )
+            )
+        return stages, stage1_evidence, pois_with_signals, [], [], None, [], []
+
+    # --- Stage 2: Two-Stage Grammatical -> Semantic Pattern Induction ---
+    t2 = perf_counter()
+    ind_res = pipeline.last_pattern_induction
+    calibrated_dtos: list[CalibratedCueItemDTO] = []
+    discovered_dtos: list[DiscoveredCuePatternDTO] = []
+
+    if ind_res is not None:
+        # Expose recurring structurally-marked grammatical patterns & their domain specializations
+        for pat in ind_res.grammatical_patterns[:18]:
+            if pat.poi_support < 2:
+                continue
+            calibrated_dtos.append(
+                CalibratedCueItemDTO(
+                    cue_id=pat.pattern_id,
+                    label=f"{pat.canonical_pattern} → {pat.induced_semantic_frame_tr}",
+                    support=pat.poi_support,
+                    top_posteriors=[
+                        {
+                            "concept_id": (
+                                sg.concept_ids[0] if sg.concept_ids else sg.domain_root
+                            ),
+                            "prior": round(
+                                sg.poi_count / max(pat.poi_support, 1), 3
+                            ),
+                            "posterior": round(
+                                sg.weighted_support / max(pat.weighted_support, 1e-4), 3
+                            ),
+                            "count": sg.poi_count,
+                        }
+                        for sg in pat.specializations[:3]
+                    ],
+                )
+            )
+        # Expose structural-analogy proposals & recurring multi-branch concepts
+        for idx_p, prop in enumerate(ind_res.inductive_proposals[:15]):
+            discovered_dtos.append(
+                DiscoveredCuePatternDTO(
+                    pattern_id=f"analogy-{idx_p + 1}",
+                    label=f"{prop.candidate_term}  [{prop.shared_grammatical_pattern}]",
+                    pattern_type="structural_analogy",
+                    support=1,
+                    suggested_concepts=[
+                        {
+                            "concept_id": prop.inferred_role_tr,
+                            "score": round(prop.confidence, 3),
+                        }
+                    ],
+                    example_pois=[prop.source_poi],
+                )
+            )
+        for idx_c, wc in enumerate(ind_res.weighted_concept_emergence[:15]):
+            if wc.raw_poi_count < 2:
+                continue
+            discovered_dtos.append(
+                DiscoveredCuePatternDTO(
+                    pattern_id=f"concept-{idx_c + 1}",
+                    label=wc.concept_text,
+                    pattern_type=wc.status,
+                    support=wc.raw_poi_count,
+                    suggested_concepts=[
+                        {
+                            "concept_id": wc.status_label_tr,
+                            "score": round(wc.weighted_support, 3),
+                        }
+                    ],
+                    example_pois=list(wc.example_pois[:4]),
+                )
+            )
+
+    t2_ms = round((perf_counter() - t2) * 1000.0, 1)
+    rec_cnt = ind_res.recurring_pattern_count if ind_res else 0
+    prop_cnt = len(ind_res.inductive_proposals) if ind_res else 0
+    stages.append(
+        StageExecutionDTO(
+            stage=2,
+            key=pipeline_meta.stages[1].key,
+            title=pipeline_meta.stages[1].title,
+            status="completed",
+            elapsed_ms=t2_ms,
+            headline=(
+                f"{rec_cnt} yinelenen dilbilgisel→anlamsal kalıp · "
+                f"{prop_cnt} yapısal analoji önerisi"
+            ),
+            explanation=pipeline_meta.stages[1].description,
+        )
+    )
+
+    if request.stop_after_stage < 3:
+        meta_s3 = pipeline_meta.stages[2]
+        stages.append(
+            StageExecutionDTO(
+                stage=3,
+                key=meta_s3.key,
+                title=meta_s3.title,
+                status="skipped_by_user",
+                elapsed_ms=0.0,
+                headline="Kullanıcı Adım 2 sonunda durdurdu",
+                explanation="Bileşimsel taksonomi ağacı için Adım 3'ü seçip çalıştırın.",
+            )
+        )
+        return (
+            stages,
+            stage1_evidence,
+            pois_with_signals,
+            calibrated_dtos,
+            discovered_dtos,
+            None,
+            [],
+            [],
+        )
+
+    # --- Stage 3: Compositional Taxonomy & Explainable POI Decisions ---
+    t3 = perf_counter()
+    metrics = _compute_quality_metrics(taxonomy, pois)
+    tree = _serialize_tree(taxonomy, poi_name_by_id)
+
+    decisions: list[POIDecisionInspectionDTO] = []
+    for poi in pois:
+        an = pipeline.last_analyses.get(poi.id)
+        decs = list(an.decisions) if an is not None else []
+        obs_labels = [
+            f"{o.key}={str(o.raw_value)[:55]}" for o in poi.attribute_observations
+        ]
+        morpho_tokens: list[MorphoTokenDTO] = []
+        if an is not None and an.candidates:
+            for la in an.candidates[0].leaf_morph_assignments:
+                morpho_tokens.append(
+                    MorphoTokenDTO(
+                        raw_token=la.raw_token,
+                        decomposition=la.annotated_chain,
+                        phrase_role=la.effective_head_role,
+                        multiplier=round(la.word_prob, 3),
+                        is_typo_corrected=False,
+                        explanation=la.concept_id or "",
+                    )
+                )
+
+        if decs:
+            top = decs[0]
+            reason_text = _STOPPING_EXPLANATIONS.get(
+                top.stopping_reason,
+                "Katman-3B bileşimsel olasılık kütlesine göre kategori seçildi.",
+            )
+            branch_dtos = [
+                POIBranchDecisionDTO(
+                    category_id=d.category_id,
+                    category_path=list(d.category_path),
+                    confidence=round(d.confidence, 3),
+                    stopping_reason=d.stopping_reason,
+                    decision_explanation=_STOPPING_EXPLANATIONS.get(
+                        d.stopping_reason,
+                        "Katman-3B bileşimsel olasılık kütlesine göre kategori seçildi.",
+                    ),
+                    is_primary=(idx == 0),
+                    evidence=[
+                        SignalTraceItemDTO(
+                            field=ev.field,
+                            source=ev.source,
+                            matched_text=ev.matched_text,
+                            concept_id=ev.concept_id,
+                            weight=round(ev.weight, 3),
+                            reason=ev.reason,
+                        )
+                        for ev in d.evidence
+                    ],
+                )
+                for idx, d in enumerate(decs)
+            ]
+            decisions.append(
+                POIDecisionInspectionDTO(
+                    poi_id=poi.id,
+                    poi_name=poi.name or "(isimsiz)",
+                    status="assigned",
+                    category_id=top.category_id,
+                    category_path=list(top.category_path),
+                    all_paths=[list(d.category_path) for d in decs],
+                    confidence=round(top.confidence, 3),
+                    stopping_reason=top.stopping_reason,
+                    decision_explanation=reason_text,
+                    external_observations=obs_labels,
+                    evidence=branch_dtos[0].evidence,
+                    branch_decisions=branch_dtos,
+                    morphosyntax_tokens=morpho_tokens,
+                )
+            )
+        else:
+            abstain_note = (
+                "Yalnızca konum referansı (LOCATION_ONLY_REF) tespit edildi; güvenli çekinme."
+                if (an is not None and an.location_only_mass >= 0.60)
+                else _STOPPING_EXPLANATIONS["unassigned"]
+            )
+            decisions.append(
+                POIDecisionInspectionDTO(
+                    poi_id=poi.id,
+                    poi_name=poi.name or "(isimsiz)",
+                    status="unassigned",
+                    category_id=None,
+                    category_path=[],
+                    all_paths=[],
+                    confidence=None,
+                    stopping_reason=(
+                        "location_only_abstention"
+                        if (an is not None and an.location_only_mass >= 0.60)
+                        else "unassigned"
+                    ),
+                    decision_explanation=abstain_note,
+                    external_observations=obs_labels,
+                    evidence=raw_signals_by_poi.get(poi.id, []),
+                    branch_decisions=[],
+                    morphosyntax_tokens=morpho_tokens,
+                )
+            )
+
+    t3_ms = round((perf_counter() - t3) * 1000.0, 1)
+    stages.append(
+        StageExecutionDTO(
+            stage=3,
+            key=pipeline_meta.stages[2].key,
+            title=pipeline_meta.stages[2].title,
+            status="completed",
+            elapsed_ms=t3_ms,
+            headline=(
+                f"{metrics.node_count} düğüm, {metrics.covered_pois}/{metrics.total_pois} POI "
+                f"(%{metrics.coverage_rate * 100:.1f} kapsam · Kalite {metrics.overall_quality_score:.3f})"
+            ),
+            explanation=pipeline_meta.stages[2].description,
+        )
+    )
+
+    return (
+        stages,
+        stage1_evidence,
+        pois_with_signals,
+        calibrated_dtos,
+        discovered_dtos,
+        metrics,
+        tree,
+        decisions,
+    )
+
+
 def run_lab_experiment(
     request: LabRunRequest,
     *,
@@ -1420,6 +1841,34 @@ def run_lab_experiment(
     run_hash = sha256(
         json.dumps(config_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()[:12]
+
+    if request.pipeline_id == "layered-compositional-semantics":
+        (
+            stages,
+            s1_ev,
+            s1_sig_pois,
+            s2_cal,
+            s2_disc,
+            s3_metrics,
+            s3_tree,
+            s3_decs,
+        ) = _run_layered_compositional_pipeline(request, pois, pipeline_meta)
+        return LabRunResponse(
+            run_hash=run_hash,
+            pipeline=pipeline_meta,
+            stop_after_stage=request.stop_after_stage,
+            total_elapsed_ms=round((perf_counter() - t0) * 1000.0, 1),
+            config=config_payload,
+            dataset_summary=dataset_summary,
+            stages=stages,
+            stage1_evidence=s1_ev,
+            stage1_pois_with_signals=s1_sig_pois,
+            stage2_calibrated_cues=s2_cal,
+            stage2_discovered_patterns=s2_disc,
+            stage3_metrics=s3_metrics,
+            stage3_tree=s3_tree,
+            stage3_decisions=s3_decs,
+        )
 
     if pipeline_meta.paradigm == "hybrid":
         (
