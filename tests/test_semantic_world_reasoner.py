@@ -379,3 +379,84 @@ def test_adversarial_stress_battery_general_fixes() -> None:
     r_sef = client.post("/api/debug/semantics", json={"text": "Şef Burak'ın Mutfağı"})
     assert r_sef.status_code == 200
     assert r_sef.json()["world_inference"]["marginalized_venues"][0]["concept_id"] == "food.restaurants"
+
+
+def test_layer3b_deep_semantic_and_world_reasoning_audit() -> None:
+    """Layer 3B hardening suite: morphology priors, post-nominal honorifics, coordination, and general owners."""
+    # 1. Common-noun genitive domain ("Bebeğin Dünyası"): SATAR_SUNAR(m, bebek), NO SAHİBİ(m, "Bebeğin")
+    r_beb = client.post("/api/debug/semantics", json={"text": "Bebeğin Dünyası"})
+    assert r_beb.status_code == 200
+    wi_beb = r_beb.json()["world_inference"]
+    w0_beb = wi_beb["worlds"][0]
+    assert any(p["predicate"] == "SATAR_SUNAR" and "bebek" in p["notation"] for p in w0_beb["predicates"])
+    assert not any(p["predicate"] == "SAHİBİ" for p in w0_beb["predicates"])
+    assert w0_beb["has_proper_name"] is False
+
+    # 2. Irregular y-buffer + -mIş participle ("Taze Sıkılmış Portakal Suyu Büfesi"): NO şüyu!
+    r_su = client.post("/api/debug/semantics", json={"text": "Taze Sıkılmış Portakal Suyu Büfesi"})
+    assert r_su.status_code == 200
+    d_su = r_su.json()
+    top_morphs = d_su["candidates"][0]["leaf_morph_assignments"]
+    assert any(la["raw_token"] == "Suyu" and "su[NOUN] + -u[POSSESSIVE_3SG]" in la["annotated_chain"] for la in top_morphs)
+    assert any(la["raw_token"] == "Sıkılmış" and "PARTICIPLE_MIS" in la["annotated_chain"] for la in top_morphs)
+    assert not any(
+        p["predicate"] == "SATAR_SUNAR" and "şüyu" in p["notation"]
+        for p in d_su["world_inference"]["worlds"][0]["predicates"]
+    )
+
+    # 3. Post-nominal honorific cohesion & single APPOSITIVE firing ("Meşhur Adıyaman Çiğ Köftecisi Kemal Usta")
+    r_cig = client.post("/api/debug/semantics", json={"text": "Meşhur Adıyaman Çiğ Köftecisi Kemal Usta"})
+    assert r_cig.status_code == 200
+    wi_cig = r_cig.json()["world_inference"]
+    assert wi_cig["dominant_proper_name"] == "Kemal Usta"
+    assert any(p["predicate"] == "ÜNVAN" and '"Usta"' in p["notation"] for p in wi_cig["worlds"][0]["predicates"])
+    assert any(p["predicate"] == "SAHİBİ" and '"Kemal Usta"' in p["notation"] for p in wi_cig["worlds"][0]["predicates"])
+
+    # 4. Operational status -CI adjective ("Nöbetçi Çilingir Hüseyin'in Yeri")
+    r_nob = client.post("/api/debug/semantics", json={"text": "Nöbetçi Çilingir Hüseyin'in Yeri"})
+    assert r_nob.status_code == 200
+    w0_nob = r_nob.json()["world_inference"]["worlds"][0]
+    assert any(p["predicate"] == "NİTELİK" and '"nöbetçi"' in p["notation"] for p in w0_nob["predicates"])
+    assert not any(p["predicate"] == "SATAR_SUNAR" and "nöbet" in p["notation"] for p in w0_nob["predicates"])
+    assert w0_nob["proper_name_text"] in {"Çilingir Hüseyin", "Hüseyin"}
+
+    # 5. Non-proper qualifiers ("24 Saat Açık Çilingir ve Anahtarcı", "Güneşten Gelen Enerji Sistemleri")
+    r_24 = client.post("/api/debug/semantics", json={"text": "24 Saat Açık Çilingir ve Anahtarcı"})
+    assert r_24.status_code == 200
+    assert r_24.json()["world_inference"]["worlds"][0]["has_proper_name"] is False
+
+    r_gun = client.post("/api/debug/semantics", json={"text": "Güneşten Gelen Enerji Sistemleri"})
+    assert r_gun.status_code == 200
+    assert r_gun.json()["world_inference"]["worlds"][0]["has_proper_name"] is False
+
+    # 6. Plural evocative epithet ("Kaybolan Yıllar Kıraathanesi") must NOT emit SATAR_SUNAR(m, yıl)
+    r_yil = client.post("/api/debug/semantics", json={"text": "Kaybolan Yıllar Kıraathanesi"})
+    assert r_yil.status_code == 200
+    assert not any(
+        p["predicate"] == "SATAR_SUNAR" and "yıl" in p["notation"]
+        for p in r_yil.json()["world_inference"]["worlds"][0]["predicates"]
+    )
+
+    # 7. Settlement guard on retail markets ("Doğadan Sofranıza Organik Köy Ürünleri Pazarı")
+    r_koy = client.post("/api/debug/semantics", json={"text": "Doğadan Sofranıza Organik Köy Ürünleri Pazarı"})
+    assert r_koy.status_code == 200
+    wi_koy = r_koy.json()["world_inference"]
+    assert wi_koy["marginalized_venues"][0]["concept_id"] != "public.settlements.villages"
+    assert wi_koy["marginalized_venues"][0]["concept_id"] == "retail.grocery"
+    assert not any(
+        p["predicate"] == "SATAR_SUNAR" and "sofranıza" in p["notation"]
+        for p in wi_koy["worlds"][0]["predicates"]
+    )
+
+    # 8. Shared-head coordination emits ALL conjuncts & preserves brand ("Göz ve Kulak", "Elektrik ve Klima")
+    r_goz = client.post("/api/debug/semantics", json={"text": "Özel İzmir Göz ve Kulak Hastanesi"})
+    assert r_goz.status_code == 200
+    w0_goz_preds = [p["notation"] for p in r_goz.json()["world_inference"]["worlds"][0]["predicates"]]
+    assert "ALAN(m, göz)" in w0_goz_preds and "ALAN(m, kulak)" in w0_goz_preds
+
+    r_krd = client.post("/api/debug/semantics", json={"text": "Kardeşler Oto Elektrik ve Klima Servisi"})
+    assert r_krd.status_code == 200
+    wi_krd = r_krd.json()["world_inference"]
+    w0_krd_preds = [p["notation"] for p in wi_krd["worlds"][0]["predicates"]]
+    assert "SATAR_SUNAR(m, elektrik)" in w0_krd_preds and "SATAR_SUNAR(m, klima)" in w0_krd_preds
+    assert wi_krd["dominant_proper_name"] == "Kardeşler"

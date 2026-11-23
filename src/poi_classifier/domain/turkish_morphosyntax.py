@@ -1981,6 +1981,13 @@ def _diacritic_mismatch_count(matched_prefix: str, root: RootEntry) -> int:
     return 0
 
 
+# Productive -CI forms that derive operational status/manner adjectives ("nöbetçi" on-duty,
+# "gezici" mobile, "geçici" temporary, "kalıcı" permanent) rather than commercial trades.
+_STATUS_ADJECTIVAL_AGENTIVE_ROOTS: frozenset[str] = frozenset(
+    {"nöbet", "gezi", "geç", "kal"}
+)
+
+
 def compute_lexicalization_economy_prior(
     *,
     economy_lambda: float,
@@ -2132,9 +2139,13 @@ class MorphotacticAndSenseScorer:
                     has_agent = any(a.function == "AGENTIVE" for a in applied)
 
                     # Agentive suffix turns a domain modifier (e.g. "dondurma", "hamsi", "kebap")
-                    # into a concrete venue head ("dondurmacı", "hamsici", "kebapçı").
+                    # into a concrete venue head ("dondurmacı", "hamsici", "kebapçı"), EXCEPT on
+                    # operational status/manner stems ("nöbetçi", "gezici", "geçici", "kalıcı").
                     eff_role: HeadRole = root.head_role
-                    if has_agent and eff_role == "DOMAIN_MODIFIER":
+                    if has_agent and root.lemma in _STATUS_ADJECTIVAL_AGENTIVE_ROOTS:
+                        has_agent = False
+                        curr_pos = "ADJ"
+                    elif has_agent and eff_role == "DOMAIN_MODIFIER":
                         eff_role = "CONCRETE_HEAD"
 
                     senses: tuple[SenseHypothesis | None, ...] = (

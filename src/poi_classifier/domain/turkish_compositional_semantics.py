@@ -470,6 +470,26 @@ class TurkishCompositionalSemanticsEngine:
         #    health.pharmacy_medical, "Teknoloji Market" -> retail.stores.electronics,
         #    "Kırtasiye Market" -> retail.stores.books_stationery, "Tarım Market" -> services.agriculture):
         #    specialize directly into the modifier's domain and suppress default supermarket!
+        #    Guard settlement/administrative categories ("Köy Pazarı", "Köy Ürünleri Pazarı")
+        #    so retail markets/bazaars are NEVER misclassified as municipal settlements.
+        if mod_cid.startswith("public.settlements") and head_lemma in {
+            "pazar",
+            "market",
+            "bakkal",
+            "büfe",
+            "manav",
+            "şarküteri",
+        }:
+            target_food = (
+                "retail.grocery"
+                if "retail.grocery" in self.ontology_root_by_id
+                else "retail.stores"
+            )
+            return (
+                target_food,
+                f"Yerleşim/üretim tipi tamlayanı '{mod_lemma}' + '{head_lemma}' → "
+                f"gıda/üretici pazarı ({target_food})",
+            )
         if mod_cid != head_default_cid:
             return (
                 mod_cid,
@@ -736,6 +756,7 @@ class TurkishCompositionalSemanticsEngine:
         fixed_leaf_choice: dict[int, ScoredWordHypothesis | None] = {}
         apos_proper_leaf_chains: dict[int, tuple[str, str]] = {}
         open_proper_leaf_chains: dict[int, str] = {}
+        clause_initial_bare_indices: set[int] = set()
 
         for leaf in leaves:
             if leaf.category in {"CONJ", "POSTP_INST"}:
@@ -795,10 +816,14 @@ class TurkishCompositionalSemanticsEngine:
 
             if not compat:
                 # Either all Layer-2 readings were morphotactically invalid (e.g. "Sinan" -> sına[VERB]+-n)
-                # or CYK licensed NP_BARE via open-class proper smoothing (e.g. "Emre[PROPER_OR_OOV]").
+                # or CYK licensed NP_BARE via open-class proper smoothing / CLAUSE_INITIAL_BARE fallback.
                 # Treat cleanly as an unsegmented proper/OOV stem instead of forcing an invalid split!
                 base_sel[idx] = None
                 fixed_leaf_choice[idx] = None
+                if any("[CLAUSE_INITIAL_BARE]" in ch for ch in eff_chains) and any(
+                    h.has_possessive_3sg and h.morphotactic_prob >= 0.25 for h in tok_hyps
+                ):
+                    clause_initial_bare_indices.add(idx)
                 raw_tok = raw_tokens[idx] if idx < len(raw_tokens) else leaf.raw_text
                 open_proper_leaf_chains[idx] = f"{raw_tok}[PROPER_OR_OOV]"
                 continue
@@ -833,11 +858,9 @@ class TurkishCompositionalSemanticsEngine:
             )[:3]
 
             # Open-class Proper/OOV peer hypothesis:
-            # When an NP_BARE token has NO exact 0-suffix lexicon root and NO grounded concept or
-            # productive derivational head (e.g. "Hasan" only matching accidental inflections
-            # "hasa+-n[2SG]" / "haşa+-n[2SG]", or "Turan" -> "tura+-n[2SG]"), include an explicit
-            # unsegmented PROPER_OR_OOV candidate so Layer 3B can evaluate proper-name vs inflected
-            # readings with full internal morph-semantic consistency!
+            # When an NP_BARE token was explicitly licensed [PROPER_OR_OOV] by Layer 3A and has
+            # NO exact 0-suffix lexicon root and NO grounded concept / derivational / participial
+            # / plural stem, include an unsegmented PROPER_OR_OOV candidate.
             has_exact_unsegmented = any(not h.applied_suffixes for h in distinct_hyps)
             has_grounded_or_deriv_head = any(
                 h.has_agentive
@@ -850,13 +873,25 @@ class TurkishCompositionalSemanticsEngine:
                 )
                 or any(
                     a.function
-                    in {"AGENTIVE", "NESS_ABSTRACTION", "WITH_ATTR", "WITHOUT_ATTR"}
+                    in {
+                        "AGENTIVE",
+                        "NESS_ABSTRACTION",
+                        "WITH_ATTR",
+                        "WITHOUT_ATTR",
+                        "PARTICIPLE_AN",
+                        "PARTICIPLE_MIS",
+                        "VERBAL_NOUN",
+                        "INFINITIVE",
+                        "PLURAL",
+                    }
                     for a in h.applied_suffixes
                 )
                 for h in distinct_hyps
             )
+            layer3a_licensed_open_proper = any("[PROPER_OR_OOV]" in ch for ch in eff_chains)
             needs_open_proper_peer = (
                 effective_cat == "NP_BARE"
+                and layer3a_licensed_open_proper
                 and not has_exact_unsegmented
                 and not has_grounded_or_deriv_head
             )
@@ -982,7 +1017,29 @@ class TurkishCompositionalSemanticsEngine:
                 elif cid is not None and cid.count(".") > min_cid_depth:
                     lex_ground_bonus += 0.04
 
-            morph_adj = round(max(-0.22, 0.12 * log_ratio_sum), 4)
+            # Account for fixed-leaf category constraints whose compatible Layer-2 reading is weaker
+            # than the token's best Layer-2 reading (e.g. "Suyu" forced into NP_BARE "şüyu" p=0.08
+            # vs N_POSS3 "su+-u" p=0.69), and penalize low-prior CLAUSE_INITIAL_BARE fallback.
+            for idx, h in fixed_leaf_choice.items():
+                if (
+                    h is not None
+                    and 0 <= idx < len(hyps_per_token)
+                    and hyps_per_token[idx]
+                ):
+                    tok_best_p = max(
+                        (
+                            x.combined_word_prob
+                            for x in hyps_per_token[idx]
+                            if x.morphotactic_prob >= 0.25
+                        ),
+                        default=h.combined_word_prob,
+                    )
+                    if h.combined_word_prob < tok_best_p:
+                        log_ratio_sum += math.log(
+                            max(h.combined_word_prob, 1e-4) / max(tok_best_p, 1e-4)
+                        )
+            clause_bare_adj = -0.14 * len(clause_initial_bare_indices)
+            morph_adj = round(max(-0.26, 0.12 * log_ratio_sum + clause_bare_adj), 4)
             lex_ground_bonus = round(min(0.16, lex_ground_bonus), 4)
 
             for leaf in leaves:
@@ -1829,7 +1886,8 @@ class TurkishCompositionalSemanticsEngine:
                 )
             ]
 
-            # Stage 3A: Titled-person entity cohesion scoring
+            # Stage 3A: Titled-person entity cohesion scoring (supports BOTH pre-nominal
+            # "Dr Behçet Uz" AND post-nominal "Mehmet Efendi", "Kemal Usta" titles!)
             entity_cohesion_bonus = 0.0
             cohesion_notes: list[str] = []
             if eff_title_indices and titled_person_indices:
@@ -1842,6 +1900,15 @@ class TurkishCompositionalSemanticsEngine:
                 for t_idx in sorted_titles:
                     if t_idx in visited_p:
                         continue
+                    visited_p.add(t_idx)
+                    p_start = t_idx
+                    while (
+                        p_start - 1 >= clause_start
+                        and (p_start - 1) in titled_person_indices
+                        and (p_start - 1) not in eff_title_indices
+                    ):
+                        p_start -= 1
+                        visited_p.add(p_start)
                     t_end = t_idx + 1
                     while t_end in eff_title_indices:
                         visited_p.add(t_end)
@@ -1850,9 +1917,9 @@ class TurkishCompositionalSemanticsEngine:
                     while p_end in titled_person_indices:
                         visited_p.add(p_end)
                         p_end += 1
-                    if p_end - t_idx >= 2:
-                        span_txt = " ".join(raw_tokens[t_idx:p_end])
-                        if (t_idx, p_end) in node_span_set:
+                    if p_end - p_start >= 2:
+                        span_txt = " ".join(raw_tokens[p_start:p_end])
+                        if (p_start, p_end) in node_span_set:
                             entity_cohesion_bonus += 0.16
                             note_txt = f"Ünvanlı kişi öbeği '{span_txt}' bütün olarak korundu (+0.16)."
                             cohesion_notes.append(note_txt)
@@ -1867,13 +1934,14 @@ class TurkishCompositionalSemanticsEngine:
                                 )
                             )
                         elif any(
-                            t_idx < n.start_token < p_end < n.end_token
+                            (n.start_token < p_start < n.end_token < p_end)
+                            or (p_start < n.start_token < p_end < n.end_token)
                             for n in all_nodes
                         ):
                             entity_cohesion_bonus -= 0.16
                             note_txt = (
-                                f"Ünvanlı kişi öbeği '{span_txt}' sınırı bölündü ve soyadı "
-                                "sağdaki mekân öbeğine taşındı (-0.16)."
+                                f"Ünvanlı kişi öbeği '{span_txt}' sınırı bölündü ve ad/ünvan "
+                                "komşu öbeğe taşındı (-0.16)."
                             )
                             cohesion_notes.append(note_txt)
                             cascade_notes.append(
@@ -2714,6 +2782,9 @@ class TurkishCompositionalSemanticsEngine:
                             ),
                         )
                     )
+            sh_bonus = 0.30
+            if left.is_complete_venue or right.head_behavior == "DOMAIN_MODIFIER":
+                sh_bonus = -0.10 if any("COMPOUND_TEMPLATE:" in t for t in left.trace) else 0.05
             trace_step = (
                 f"SHARED_HEAD_COORDINATION: [{left.raw_text}] + '{right.raw_text}' → "
                 f"baş her iki eşgüdümlü tamlayana dağıtıldı"
@@ -2733,7 +2804,7 @@ class TurkishCompositionalSemanticsEngine:
                 operator="SHARED_HEAD_COORDINATION",
                 role_overrides=tuple(overrides_sh),
                 trace=(*left.trace, *right.trace, trace_step),
-                semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.30, 4),
+                semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + sh_bonus, 4),
             )
 
         if node.rule == "MULTI_VENUE_COORD":
@@ -2775,9 +2846,21 @@ class TurkishCompositionalSemanticsEngine:
             all_ents = (*l_ents, *r_ents)
             merged_cids = tuple(dict.fromkeys((*left.concept_ids, *right.concept_ids)))
             # Multi-venue reading wins decisively when BOTH sides are complete independent venues
-            # (e.g. "Kafe ve Oyun Salonu", "Kuaför ve Güzellik Salonu", "Market ve Manav")!
+            # (e.g. "Kafe ve Oyun Salonu", "Kuaför ve Güzellik Salonu", "Oto Yıkama ve Yağ Değişimi")!
+            right_is_venue_or_service = right.is_complete_venue or (
+                node.right is not None
+                and node.right.category == "COORD_TAIL_POSS"
+                and (right.end_token - right.start_token) >= 3
+            )
             both_venues = left.is_complete_venue and right.is_complete_venue
-            bonus = 0.40 if both_venues else (-0.15 if not left.is_complete_venue else 0.15)
+            if both_venues:
+                bonus = 0.40
+            elif left.is_complete_venue and right_is_venue_or_service:
+                bonus = 0.35
+            elif not left.is_complete_venue:
+                bonus = -0.15
+            else:
+                bonus = 0.15
             trace_step = (
                 f"MULTI_VENUE_COORD: [{left.raw_text}] + [{right.raw_text}] → "
                 f"{len(all_ents)} bağımsız mekân yönü (çok-etiketli)"
@@ -2797,6 +2880,28 @@ class TurkishCompositionalSemanticsEngine:
                 role_overrides=(*left.role_overrides, *right.role_overrides),
                 trace=(*left.trace, *right.trace, trace_step),
                 semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + bonus, 4),
+            )
+
+        # Preserve MULTI_VENUE when pre-modified on the left (e.g. "1. Sınıf [Oto Yıkama ve Yağ Değişimi]",
+        # "24 Saat Açık [Çilingir ve Anahtarcı]", "Evden Eve [Nakliyat ve Depolama]")
+        if right.head_behavior == "MULTI_VENUE" and right.subject_entities:
+            return _EvalState(
+                start_token=node.start_token,
+                end_token=node.end_token,
+                raw_text=node.raw_text,
+                head_token_index=right.head_token_index,
+                head_lemma=right.head_lemma,
+                head_behavior="MULTI_VENUE",
+                concept_ids=right.concept_ids,
+                is_complete_venue=True,
+                subject_entities=right.subject_entities,
+                coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
+                coord_mod_indices=right.coord_mod_indices,
+                connector_surface=right.connector_surface,
+                operator="MULTI_VENUE_COORDINATION",
+                role_overrides=(*left.role_overrides, *right.role_overrides),
+                trace=(*left.trace, *right.trace),
+                semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.08, 4),
             )
 
         # --- Operator 4 & 5: Head-Driven Nominal Composition (Address / Polymorphic / Container / Concrete) ---
@@ -2848,6 +2953,7 @@ class TurkishCompositionalSemanticsEngine:
                         else None
                     ),
                     is_complete_venue=True,
+                    coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
                     operator="COMPOUND_TEMPLATE",
                     role_overrides=(*left.role_overrides, *right.role_overrides),
                     trace=(
@@ -3063,8 +3169,15 @@ class TurkishCompositionalSemanticsEngine:
             # and absorbed-subtype person spans cannot collect the direct-subtype bonus!
             is_direct_domain_subtype = (
                 right.end_token - right.start_token == 1
-                and left.end_token - left.start_token == 1
                 and left.head_behavior == "DOMAIN_MODIFIER"
+                and (
+                    (left.end_token - left.start_token == 1)
+                    or (
+                        left.end_token - left.start_token == 2
+                        and node.left is not None
+                        and node.left.rule == "INDEFINITE_COMPOUND"
+                    )
+                )
             )
             sponsor_bonus = 0.16 if is_direct_domain_subtype else 0.0
             return _EvalState(
@@ -3131,9 +3244,18 @@ class TurkishCompositionalSemanticsEngine:
             or len(left.head_lemma) >= 3
             or not left_exact_lex
         )
+        right_is_bare_post_title = bool(
+            (right.end_token - right.start_token) == 1
+            and right.start_token in title_indices
+            and right.start_token not in titled_person_indices
+            and right.start_token > 0
+            and (right.start_token - 1) in titled_person_indices
+        )
         if (
             left_is_credible_agentive
             and left.operator != "APPOSITIVE_PROFESSION_NAME"
+            and not any("APPOSITIVE_PROFESSION_NAME:" in t for t in left.trace)
+            and not right_is_bare_post_title
             and head_beh
             not in {
                 "CONCRETE_HEAD",

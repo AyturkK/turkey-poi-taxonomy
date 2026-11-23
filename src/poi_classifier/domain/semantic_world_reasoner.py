@@ -655,6 +655,82 @@ class MarginalizedSemanticInference:
 # 4. General Probabilistic Logical Reasoning Engine (Zero Per-Word Hacks!)
 # ---------------------------------------------------------------------------
 
+_QUALITATIVE_MANNER_LEMMAS: frozenset[str] = frozenset(
+    {
+        "seyyar",
+        "mobil",
+        "meşhur",
+        "meshur",
+        "tarihi",
+        "özel",
+        "ozel",
+        "yeni",
+        "eski",
+        "büyük",
+        "buyuk",
+        "küçük",
+        "kucuk",
+        "modern",
+        "klasik",
+        "lüks",
+        "luks",
+        "doğal",
+        "dogal",
+        "organik",
+        "taze",
+        "ucuz",
+        "ekonomik",
+        "merkezi",
+        "nöbetçi",
+        "nobetci",
+        "gezici",
+        "geçici",
+        "kalıcı",
+        "geleneksel",
+        "hakiki",
+        "öz",
+        "has",
+        "gerçek",
+        "birinci",
+        "ikinci",
+        "üçüncü",
+        "ucuncu",
+        "dördüncü",
+        "dorduncu",
+        "beşinci",
+        "besinci",
+    }
+)
+
+_SCHEDULE_RANK_QUALIFIER_WORDS: frozenset[str] = frozenset(
+    {
+        "saat",
+        "açık",
+        "acik",
+        "kapalı",
+        "kapali",
+        "sınıf",
+        "sinif",
+        "kat",
+        "kalite",
+        "numara",
+        "no",
+        "nöbetçi",
+        "nobetci",
+        "taze",
+        "sıkılmış",
+        "sikilmis",
+        "kaybolan",
+        "gelen",
+        "giden",
+    }
+)
+
+_STATUS_ADJECTIVAL_AGENTIVE_SURFACES: frozenset[str] = frozenset(
+    {"nöbetçi", "nobetci", "gezici", "geçici", "gecici", "kalıcı", "kalici"}
+)
+
+
 class ProbabilisticSemanticWorldReasoner:
     """Word-agnostic 4-stage probabilistic logical reasoning engine over Layer-3B candidates."""
 
@@ -841,6 +917,8 @@ class ProbabilisticSemanticWorldReasoner:
         raw_norm = normalize_label(getattr(la, "raw_token", ""))
         lemma = normalize_label(getattr(la, "lemma", ""))
         chain = getattr(la, "annotated_chain", "")
+        if raw_norm in _STATUS_ADJECTIVAL_AGENTIVE_SURFACES:
+            return None
         if not getattr(la, "has_agentive", False):
             return None
         # Verbal-noun + agentive ("haşla + -ma[VERBAL_NOUN] + -cı[AGENTIVE]" -> "haşlama")
@@ -891,18 +969,102 @@ class ProbabilisticSemanticWorldReasoner:
         node: SemanticTreeNodeTrace | None,
         morph_by_tok: Mapping[int, object],
     ) -> tuple[bool, str, str]:
-        """Return ``(is_adj, raw_surface, norm_lemma)`` when node is a 1-token bare ADJ/evaluative modifier."""
+        """Return ``(is_adj, raw_surface, norm_lemma)`` when node is a 1-token bare ADJ/manner modifier."""
         if node is None or (node.end_token - node.start_token) != 1:
             return False, "", ""
         la = morph_by_tok.get(node.start_token)
         if la is None:
+            raw_n = normalize_label(node.raw_text)
+            if raw_n in _QUALITATIVE_MANNER_LEMMAS:
+                return True, node.raw_text, raw_n
             return False, "", ""
         if getattr(la, "has_agentive", False) or getattr(la, "has_possessive_3sg", False):
             return False, "", ""
+        raw_n = normalize_label(getattr(la, "raw_token", node.raw_text))
         lem = normalize_label(getattr(la, "lemma", node.raw_text))
-        if getattr(la, "effective_pos", "") == "ADJ" or cls._is_non_specializing_evaluative(lem):
+        if raw_n in _QUALITATIVE_MANNER_LEMMAS or lem in _QUALITATIVE_MANNER_LEMMAS:
+            return True, node.raw_text, raw_n if raw_n in _QUALITATIVE_MANNER_LEMMAS else lem
+        if getattr(la, "effective_pos", "") == "ADJ":
             return True, node.raw_text, lem
         return False, "", ""
+
+    @staticmethod
+    def _is_non_proper_qualifier_span(
+        node: SemanticTreeNodeTrace | None,
+        raw_tokens: Sequence[str],
+        morph_by_tok: Mapping[int, object],
+        toponym_set: set[int],
+        title_set: set[int],
+    ) -> tuple[bool, str]:
+        """True when span consists purely of numerals, schedule/rank qualifiers, adjectives, or oblique common nouns."""
+        if node is None or node.end_token <= node.start_token:
+            return False, ""
+        # Require either at least one oblique common-noun case, numeral, schedule/rank word,
+        # or participle/ADJ across every token (and zero proper/OOV/toponym/title tokens).
+        saw_qualifier_signal = False
+        for k in range(node.start_token, node.end_token):
+            if k in toponym_set or k in title_set:
+                return False, ""
+            raw_tok = raw_tokens[k] if 0 <= k < len(raw_tokens) else ""
+            raw_n = normalize_label(raw_tok)
+            if raw_tok.replace(".", "").isdigit():
+                saw_qualifier_signal = True
+                continue
+            la = morph_by_tok.get(k)
+            if la is not None:
+                ch = getattr(la, "annotated_chain", "")
+                if "[PROPER_STEM]" in ch or "[PROPER_OR_OOV]" in ch:
+                    return False, ""
+                lem = normalize_label(getattr(la, "lemma", raw_n))
+                if (
+                    raw_n in _SCHEDULE_RANK_QUALIFIER_WORDS
+                    or lem in _SCHEDULE_RANK_QUALIFIER_WORDS
+                    or raw_n in _QUALITATIVE_MANNER_LEMMAS
+                    or lem in _QUALITATIVE_MANNER_LEMMAS
+                    or getattr(la, "effective_pos", "") == "ADJ"
+                    or any(
+                        tag in ch
+                        for tag in (
+                            "[ABLATIVE]",
+                            "[DATIVE]",
+                            "[LOCATIVE]",
+                            "[PARTICIPLE_AN]",
+                            "[PARTICIPLE_MIS]",
+                        )
+                    )
+                ):
+                    saw_qualifier_signal = True
+                    continue
+                return False, ""
+            elif raw_n in _SCHEDULE_RANK_QUALIFIER_WORDS or raw_n in _QUALITATIVE_MANNER_LEMMAS:
+                saw_qualifier_signal = True
+                continue
+            else:
+                return False, ""
+        if not saw_qualifier_signal:
+            return False, ""
+        if (node.end_token - node.start_token) == 1:
+            la0 = morph_by_tok.get(node.start_token)
+            if la0 is not None:
+                return True, normalize_label(getattr(la0, "lemma", node.raw_text))
+        return True, normalize_label(node.raw_text)
+
+    @staticmethod
+    def _node_has_proper_or_toponym(
+        node: SemanticTreeNodeTrace,
+        morph_by_tok: Mapping[int, object],
+        toponym_set: set[int],
+        title_set: set[int],
+    ) -> bool:
+        for k in range(node.start_token, node.end_token):
+            if k in toponym_set or k in title_set:
+                return True
+            la = morph_by_tok.get(k)
+            if la is not None:
+                ch = getattr(la, "annotated_chain", "")
+                if "[PROPER_STEM]" in ch or "[PROPER_OR_OOV]" in ch or "[GENITIVE]" in ch:
+                    return True
+        return False
 
     @staticmethod
     def _make_predicate(
@@ -1004,10 +1166,17 @@ class ProbabilisticSemanticWorldReasoner:
             head_surface = right_n.right.raw_text
             head_lemma = right_n.right.head_lemma or normalize_label(head_surface)
 
-        mod_norm = (
+        morph_by_tok_rel = {la.token_index: la for la in cand.leaf_morph_assignments}
+        inner_la = morph_by_tok_rel.get(inner_mod_idx)
+        mod_norm_fallback = (
             norm_tokens[inner_mod_idx]
             if 0 <= inner_mod_idx < len(norm_tokens)
             else normalize_label(inner_mod_text)
+        )
+        mod_norm = (
+            normalize_label(getattr(inner_la, "lemma", mod_norm_fallback))
+            if (inner_la is not None and getattr(inner_la, "lemma", ""))
+            else mod_norm_fallback
         )
         mod_hyps = (
             raw_hyps_per_token[inner_mod_idx]
@@ -1455,6 +1624,33 @@ class ProbabilisticSemanticWorldReasoner:
             for k in range(adj.start_token, adj.end_token):
                 spatial_tok_indices.add(k)
         morph_chain_by_tok = {la.token_index: la for la in cand.leaf_morph_assignments}
+        coord_pair_tokens: set[int] = set()
+        for cp in interp.coordinated_modifier_pairs:
+            coord_pair_tokens.add(cp.left_token_index)
+            coord_pair_tokens.add(cp.right_token_index)
+            coord_pair_tokens.add(cp.head_token_index)
+
+        # Detect common-noun domain genitive (e.g. "Bebeğin Dünyası": bebek[NOUN]+-in[GEN])
+        # vs. personal/proper genitive (e.g. "Hasan'ın Yeri").
+        left_is_common_noun_genitive = False
+        if (
+            has_genitive_left
+            and sem_tree.left is not None
+            and (sem_tree.left.end_token - sem_tree.left.start_token) == 1
+        ):
+            g_idx = sem_tree.left.start_token
+            g_la = morph_chain_by_tok.get(g_idx)
+            if (
+                g_idx not in candidate_title_indices
+                and g_idx not in toponym_set
+                and g_la is not None
+                and "[PROPER_STEM]" not in g_la.annotated_chain
+                and "[PROPER_OR_OOV]" not in g_la.annotated_chain
+                and g_la.effective_pos == "NOUN"
+                and is_underspecified_container
+            ):
+                left_is_common_noun_genitive = True
+                has_genitive_left = False
 
         # Determine owner / proper name / manner-adjective modifier / toponym anchor cleanly
         owner_span: str | None = None
@@ -1466,6 +1662,24 @@ class ProbabilisticSemanticWorldReasoner:
         has_appositive_owner = False
         leading_toponym_raw: str | None = None
         dir_range_span: str | None = None
+
+        def _is_generic_domain_or_concept_span(span_node: SemanticTreeNodeTrace) -> bool:
+            if self._node_has_proper_or_toponym(
+                span_node, morph_chain_by_tok, toponym_set, candidate_title_indices
+            ):
+                return False
+            if span_node.concept_ids:
+                return True
+            if span_node.operator in {
+                "SHARED_HEAD_COORDINATION",
+                "MULTI_VENUE_COORDINATION",
+                "ATTACH_INSTRUMENTAL",
+                "COMPOUND_TEMPLATE",
+            }:
+                return True
+            if any(k in coord_pair_tokens for k in range(span_node.start_token, span_node.end_token)):
+                return True
+            return False
 
         # Detect any leading toponym anchor on the left edge (e.g. "Aydın" in "Aydın Açık Ceza İnfaz Kurumu",
         # "İzmir" in "İzmir Devlet Hastanesi", "Kadıköy" in "Kadıköy Kültür Merkezi")
@@ -1479,6 +1693,10 @@ class ProbabilisticSemanticWorldReasoner:
         if head_beh == "PERSONAL_POSS_MODIFIER":
             # 1st/2nd-person possessive head (e.g. "Haşlamacı + hasa-n[2SG]", "Güzel Evim"):
             # do not falsely rebrand the left modifier as a proper venue name!
+            owner_span = None
+            proper_span = None
+        elif left_is_common_noun_genitive:
+            # Common-noun domain genitive (e.g. "Bebeğin Dünyası" -> bebek+-in): domain subject, not owner!
             owner_span = None
             proper_span = None
         elif (
@@ -1541,6 +1759,13 @@ class ProbabilisticSemanticWorldReasoner:
             is_adj_l, adj_raw, adj_lem = self._is_lexical_adj_leaf(
                 sem_tree.left, morph_chain_by_tok
             )
+            is_qual_span, qual_lem = self._is_non_proper_qualifier_span(
+                sem_tree.left,
+                raw_tokens,
+                morph_chain_by_tok,
+                toponym_set,
+                candidate_title_indices,
+            )
             left_is_single_toponym = (
                 (sem_tree.left.end_token - sem_tree.left.start_token) == 1
                 and sem_tree.left.start_token in toponym_set
@@ -1551,11 +1776,43 @@ class ProbabilisticSemanticWorldReasoner:
                 leading_toponym_raw = sem_tree.left.raw_text
                 owner_span = None
                 proper_span = sem_tree.left.raw_text
-            elif is_adj_l and not is_underspecified_container:
-                # Qualitative adjective modifying a concrete venue (e.g. "[Seyyar [Midye Lokantası]]"):
-                # treat as NİTELİK, NOT a proper brand name!
+            elif is_adj_l:
+                # Qualitative adjective modifying a venue (e.g. "[Seyyar [Midye Lokantası]]",
+                # "[Nöbetçi [[Çilingir Hüseyin'in] Yeri]]"): treat outer adj as NİTELİK and
+                # preserve any inner genitive/appositive owner on the right!
                 manner_mod_raw = adj_raw
                 manner_mod_lemma = adj_lem
+                inner_gen_node: SemanticTreeNodeTrace | None = None
+                cur_r = sem_tree.right
+                while cur_r is not None:
+                    if cur_r.left is not None and (
+                        cur_r.left.category == "NP_GEN" or cur_r.rule == "DEFINITE_COMPOUND"
+                    ):
+                        inner_gen_node = cur_r.left
+                        break
+                    if cur_r.operator == "APPOSITIVE_PROFESSION_NAME" and cur_r.right is not None:
+                        inner_gen_node = cur_r.right
+                        break
+                    cur_r = cur_r.right
+                if inner_gen_node is not None:
+                    raw_in = inner_gen_node.raw_text
+                    owner_span = raw_in.rsplit("'", 1)[0].strip() if "'" in raw_in else raw_in
+                    proper_span = owner_span
+                    if inner_gen_node.category == "NP_GEN":
+                        has_genitive_left = True
+                else:
+                    owner_span = None
+                    proper_span = None
+            elif is_qual_span:
+                # Numerals, schedule/rank words, oblique/participial phrases ("24", "1. Sınıf",
+                # "Güneşten", "Güneşten Gelen", "Kaybolan") are qualifiers, NEVER proper names!
+                manner_mod_raw = sem_tree.left.raw_text
+                manner_mod_lemma = qual_lem
+                owner_span = None
+                proper_span = None
+            elif _is_generic_domain_or_concept_span(sem_tree.left):
+                # Pure generic/domain/coordinated modifiers ("Balık", "Ağız ve Çene Cerrahisi",
+                # "Lazer ile Epilasyon ve Cilt Bakım") are NOT brand/owner names!
                 owner_span = None
                 proper_span = None
             else:
@@ -1568,7 +1825,8 @@ class ProbabilisticSemanticWorldReasoner:
                 proper_span = owner_span
         elif sem_tree.operator == "ATTACH_SPATIAL" and sem_tree.right is not None:
             # Look inside the venue subject right of the spatial adjunct — never treat
-            # coordinated venues/modifiers ("Fotokopi ve Kırtasiye") as a proper name!
+            # coordinated venues/modifiers or domain concepts ("Taş Fırın", "Fotokopi ve Kırtasiye")
+            # as a proper name!
             if sem_tree.right.left is not None and sem_tree.right.operator not in {
                 "COMPOUND_TEMPLATE",
                 "SPECIALIZE_POLYMORPHIC",
@@ -1576,7 +1834,19 @@ class ProbabilisticSemanticWorldReasoner:
                 "MULTI_VENUE_COORDINATION",
             }:
                 is_r_adj, _, _ = self._is_lexical_adj_leaf(sem_tree.right.left, morph_chain_by_tok)
-                if not is_r_adj and sem_tree.right.left.category != "PP_DIR_RANGE":
+                is_r_qual, _ = self._is_non_proper_qualifier_span(
+                    sem_tree.right.left,
+                    raw_tokens,
+                    morph_chain_by_tok,
+                    toponym_set,
+                    candidate_title_indices,
+                )
+                if (
+                    not is_r_adj
+                    and not is_r_qual
+                    and not _is_generic_domain_or_concept_span(sem_tree.right.left)
+                    and sem_tree.right.left.category != "PP_DIR_RANGE"
+                ):
                     raw_inner_l = sem_tree.right.left.raw_text
                     proper_span = raw_inner_l.rsplit("'", 1)[0].strip() if "'" in raw_inner_l else raw_inner_l
 
@@ -1668,6 +1938,11 @@ class ProbabilisticSemanticWorldReasoner:
                     and not l_la.has_agentive
                     and not l_la.has_possessive_3sg
                     and not self._has_inflected_non_bare_suffix(l_la)
+                    and not (
+                        "[PLURAL]" in l_la.annotated_chain
+                        and l_la.concept_id is None
+                        and r_n.head_behavior == "CONCRETE_HEAD"
+                    )
                     and len(normalize_label(l_la.lemma)) >= 3
                     and not self._is_non_specializing_evaluative(l_la.lemma)
                 ):
@@ -1700,6 +1975,11 @@ class ProbabilisticSemanticWorldReasoner:
                         and not l_la.has_agentive
                         and not l_la.has_possessive_3sg
                         and not self._has_inflected_non_bare_suffix(l_la)
+                        and not (
+                            "[PLURAL]" in l_la.annotated_chain
+                            and l_la.concept_id is None
+                            and r_n.head_behavior == "CONCRETE_HEAD"
+                        )
                         and len(normalize_label(l_la.lemma)) >= 3
                         and not self._is_non_specializing_evaluative(l_la.lemma)
                     ):
@@ -1712,6 +1992,38 @@ class ProbabilisticSemanticWorldReasoner:
 
         if head_beh != "PERSONAL_POSS_MODIFIER":
             _scan_noun_specializations(sem_tree)
+            # Emit common-noun domain genitive (e.g. "Bebeğin Dünyası" -> bebek)
+            if left_is_common_noun_genitive and sem_tree.left is not None and sem_tree.right is not None:
+                g_la2 = morph_chain_by_tok.get(sem_tree.left.start_token)
+                if g_la2 is not None and len(normalize_label(g_la2.lemma)) >= 3:
+                    spec_noun_facts.append(
+                        (
+                            normalize_label(g_la2.lemma),
+                            normalize_label(sem_tree.right.raw_text),
+                            normalize_label(sem_tree.raw_text),
+                            "DEFINITE_COMPOUND",
+                        )
+                    )
+            # Emit ALL coordinated modifiers ("Göz ve Kulak Hastanesi" -> göz & kulak,
+            # "Oto Elektrik ve Klima Servisi" -> elektrik & klima)
+            existing_mods = {f[0] for f in spec_noun_facts}
+            for cp in interp.coordinated_modifier_pairs:
+                cp_head_s = (
+                    normalize_label(raw_tokens[cp.head_token_index])
+                    if 0 <= cp.head_token_index < len(raw_tokens)
+                    else normalize_label(cp.head_lemma)
+                )
+                for mod_lem in (cp.left_lemma, cp.right_lemma):
+                    mod_n = normalize_label(mod_lem)
+                    if (
+                        len(mod_n) >= 3
+                        and not self._is_non_specializing_evaluative(mod_n)
+                        and mod_n not in existing_mods
+                    ):
+                        spec_noun_facts.append(
+                            (mod_n, cp_head_s, "", "SHARED_HEAD_COORDINATION")
+                        )
+                        existing_mods.add(mod_n)
 
         active_ambig_titles = [
             i
@@ -2332,6 +2644,8 @@ class ProbabilisticSemanticWorldReasoner:
                     )
                 elif interp.spatial_adjuncts:
                     world_schema = f"[KONUM(WHERE) + [KİŞİ_ADI + {carrier_tag}]]"
+                elif left_is_common_noun_genitive:
+                    world_schema = f"[ÜRÜN/ALAN(+GEN) + {carrier_tag}]"
                 elif has_genitive_left:
                     world_schema = f"[KİŞİ_ADI(+GEN) + {carrier_tag}]"
                 else:
@@ -2422,6 +2736,18 @@ class ProbabilisticSemanticWorldReasoner:
         if sem_tree.left is None or sem_tree.right is None:
             return False
         if cand.interpretation.is_location_only_reference:
+            return False
+        if (
+            cand.interpretation.winning_root_rule
+            in {
+                "DIR_RANGE_MOD",
+                "ABL_MODIFICATION",
+                "ABL_COMPOUND_MOD",
+                "DAT_MODIFICATION",
+                "DAT_COMPOUND_MOD",
+            }
+            or sem_tree.left.category in {"PP_DIR_RANGE", "NP_ABL", "NP_DAT"}
+        ):
             return False
         if sem_tree.operator in {
             "ATTACH_SPATIAL",
@@ -2604,7 +2930,11 @@ class ProbabilisticSemanticWorldReasoner:
 
         # --- Stage 4: Exact Cross-World Bayesian Marginalization ---
         named_prob = round(
-            sum(w.world_posterior for w in final_worlds if w.has_proper_name), 4
+            min(
+                1.0,
+                sum(w.world_posterior for w in final_worlds if w.has_proper_name),
+            ),
+            4,
         )
         unnamed_prob = round(max(0.0, 1.0 - named_prob), 4)
 
