@@ -44,9 +44,11 @@ from poi_classifier.domain.turkish_compositional_semantics import (
     TurkishCompositionalSemanticsEngine,
 )
 from poi_classifier.domain.turkish_np_grammar import (
+    _APOSTROPHE_INFLECTION_MAP,
     GRAMMAR_RULE_LABELS_TR,
     SyntaxTreeNode,
     TurkishNPChartParser,
+    _has_apostrophe_between,
     is_spatial_relator_token,
 )
 from poi_classifier.domain.turkiye_ontology import (
@@ -80,6 +82,8 @@ SuffixFunction = Literal[
     "VERBAL_NOUN",
     "INFINITIVE",
     "NECESSITATIVE",
+    "PARTICIPLE_AN",
+    "PARTICIPLE_MIS",
     "AGENTIVE",
     "NESS_ABSTRACTION",
     "WITH_ATTR",
@@ -460,6 +464,8 @@ _DERIVATIONAL_FUNCTIONS: frozenset[SuffixFunction] = frozenset(
         "NEGATION",
         "VERBAL_NOUN",
         "INFINITIVE",
+        "PARTICIPLE_AN",
+        "PARTICIPLE_MIS",
         "AGENTIVE",
         "NESS_ABSTRACTION",
         "WITH_ATTR",
@@ -535,6 +541,82 @@ def _vowel_count(text: str) -> int:
     return sum(1 for ch in text if ch in _VOWELS)
 
 
+# Closed Turkish high-vowel syncope (ünlü düşmesi) nominal class, used only as
+# fallback when allow_vowel_drop is None (e.g. ontology bootstrap before Zemberek
+# flags or standalone minimal lexicons). Arbitrary CVC words (tatil, deniz, sınıf,
+# bakım, eğitim) do NOT undergo syncope in Turkish!
+_CANONICAL_SYNCOPE_ROOTS: frozenset[str] = frozenset(
+    {
+        "ağız",
+        "akıl",
+        "alın",
+        "asıl",
+        "bağır",
+        "beniz",
+        "beyin",
+        "boyun",
+        "böğür",
+        "burun",
+        "cebir",
+        "çevir",
+        "devir",
+        "emir",
+        "fasıl",
+        "fikir",
+        "geniz",
+        "göğüs",
+        "gönül",
+        "hacim",
+        "hapis",
+        "hatır",
+        "hüküm",
+        "hüzün",
+        "isim",
+        "kabir",
+        "kahır",
+        "karın",
+        "kayıp",
+        "kayıt",
+        "keşif",
+        "keyif",
+        "kibir",
+        "kısım",
+        "koyun",
+        "kutup",
+        "lütuf",
+        "metin",
+        "meyil",
+        "nakil",
+        "nefis",
+        "nehir",
+        "nesil",
+        "oğul",
+        "omuz",
+        "ömür",
+        "resim",
+        "sabır",
+        "satır",
+        "seyir",
+        "sihir",
+        "şehir",
+        "şükür",
+        "ufuk",
+        "vakit",
+        "vasıf",
+        "zehir",
+        "zihin",
+        "zulüm",
+    }
+)
+
+# Canonical Turkish irregular y-buffer prevocalic nominal bound stems:
+# "su" -> "suy-" (suyu, suyun, suyum, suyunda) and "ne" -> "ney-" (neyi, neyin).
+_Y_BUFFER_NOMINAL_ROOTS: dict[str, str] = {
+    "su": "suy",
+    "ne": "ney",
+}
+
+
 def _generate_bound_allomorphs(
     lemma: str,
     *,
@@ -550,6 +632,10 @@ def _generate_bound_allomorphs(
 
     variants: list[str] = []
 
+    # 0. Canonical Turkish y-buffer prevocalic nominal stems ("su" -> "suy-", "ne" -> "ney-")
+    if norm in _Y_BUFFER_NOMINAL_ROOTS:
+        variants.append(_Y_BUFFER_NOMINAL_ROOTS[norm])
+
     # 1. Consonant doubling (ünsüz türemesi: hak -> hakk-, sır -> sırr-, af -> aff-, tıp -> tıbb-)
     if allow_doubling and norm[-1] not in _VOWELS:
         if allow_voicing is True and norm[-1] in _STOP_LENITION_MAP:
@@ -563,7 +649,7 @@ def _generate_bound_allomorphs(
 
     # 2. High-vowel syncope (orta/son hece dar ünlü düşmesi): C + V_narrow + C
     #    - allow_vowel_drop=True: explicitly flagged (e.g. Zemberek [A:LastVowelDrop])
-    #    - allow_vowel_drop=None: algorithmic rule for dynamically registered roots
+    #    - allow_vowel_drop=None: closed Turkish syncope class (never arbitrary CVC nouns like tatil/deniz)
     #    - allow_vowel_drop=False: explicitly non-syncopating lexicon entry
     should_syncope = False
     if (
@@ -575,11 +661,7 @@ def _generate_bound_allomorphs(
         if allow_vowel_drop is True:
             should_syncope = True
         elif allow_vowel_drop is None:
-            should_syncope = (
-                _vowel_count(norm) >= 2
-                and norm not in _LENITION_EXCEPTIONS
-                and not norm.endswith(("lık", "lik", "luk", "lük", "ik"))
-            )
+            should_syncope = norm in _CANONICAL_SYNCOPE_ROOTS
     if should_syncope:
         dropped = norm[:-2] + norm[-1]
         if allow_voicing is not False and dropped[-1] in _STOP_LENITION_MAP:
@@ -676,6 +758,11 @@ def _build_default_surface_suffix_inventory() -> tuple[SurfaceSuffix, ...]:
         buffer_consonant="y",
     )
     add_group(("mak", "mek"), "-mAk", harmony_type="2way")
+    # Turkish productive verbal participles: -(y)An (sıfat-fiil: gelen, kaybolan, parlayan)
+    # and -mIş (geçmiş zaman sıfat-fiili: sıkılmış, kızarmış, pişmiş)
+    add_group(("an", "en"), "-An", harmony_type="2way")
+    add_group(("yan", "yen"), "-yAn", harmony_type="2way", buffer_consonant="y")
+    add_group(("mış", "miş", "muş", "müş"), "-mIş", harmony_type="4way")
     add_group(
         ("cı", "ci", "cu", "cü", "çı", "çi", "çu", "çü"),
         "-CI",
@@ -833,6 +920,15 @@ SURFACE_CANONICAL_TO_FUNCTIONS: dict[str, tuple[SuffixFunctionSpec, ...]] = {
     ),
     "-mAk": (
         SuffixFunctionSpec("INFINITIVE", frozenset({"VERB"}), "NOUN"),
+    ),
+    "-An": (
+        SuffixFunctionSpec("PARTICIPLE_AN", frozenset({"VERB"}), "ADJ", function_prior=0.90),
+    ),
+    "-yAn": (
+        SuffixFunctionSpec("PARTICIPLE_AN", frozenset({"VERB"}), "ADJ", function_prior=0.90),
+    ),
+    "-mIş": (
+        SuffixFunctionSpec("PARTICIPLE_MIS", frozenset({"VERB"}), "ADJ", function_prior=0.90),
     ),
     "-CI": (
         SuffixFunctionSpec("AGENTIVE", frozenset({"NOUN"}), "NOUN"),
@@ -1742,7 +1838,25 @@ _TRANSITION_PROBS: dict[tuple[SuffixFunction, SuffixFunction], float] = {
     ("CAUSATIVE", "NEGATION"): 0.88,
     ("CAUSATIVE", "INFINITIVE"): 0.95,
     ("CAUSATIVE", "NECESSITATIVE"): 0.92,
+    ("CAUSATIVE", "PARTICIPLE_AN"): 0.94,
+    ("CAUSATIVE", "PARTICIPLE_MIS"): 0.94,
     ("NEGATION", "NECESSITATIVE"): 0.95,
+    ("NEGATION", "PARTICIPLE_AN"): 0.94,
+    ("NEGATION", "PARTICIPLE_MIS"): 0.94,
+    ("PARTICIPLE_AN", "PLURAL"): 0.95,
+    ("PARTICIPLE_AN", "POSSESSIVE_3SG"): 0.90,
+    ("PARTICIPLE_AN", "ACCUSATIVE"): 0.88,
+    ("PARTICIPLE_AN", "DATIVE"): 0.88,
+    ("PARTICIPLE_AN", "LOCATIVE"): 0.88,
+    ("PARTICIPLE_AN", "ABLATIVE"): 0.88,
+    ("PARTICIPLE_AN", "GENITIVE"): 0.88,
+    ("PARTICIPLE_MIS", "PLURAL"): 0.95,
+    ("PARTICIPLE_MIS", "POSSESSIVE_3SG"): 0.90,
+    ("PARTICIPLE_MIS", "ACCUSATIVE"): 0.88,
+    ("PARTICIPLE_MIS", "DATIVE"): 0.88,
+    ("PARTICIPLE_MIS", "LOCATIVE"): 0.88,
+    ("PARTICIPLE_MIS", "ABLATIVE"): 0.88,
+    ("PARTICIPLE_MIS", "GENITIVE"): 0.88,
     ("VERBAL_NOUN", "AGENTIVE"): 0.85,
     ("VERBAL_NOUN", "POSSESSIVE_1SG"): 0.90,
     ("VERBAL_NOUN", "POSSESSIVE_2SG"): 0.90,
@@ -1855,6 +1969,18 @@ def _suffix_transition_prob(prev: SuffixFunction, nxt: SuffixFunction) -> float:
     return 0.70
 
 
+def _diacritic_mismatch_count(matched_prefix: str, root: RootEntry) -> int:
+    """Count Turkish diacritic mismatches when an ASCII-folded root matched ``matched_prefix``."""
+    if matched_prefix == root.surface or matched_prefix in root.bound_allomorphs:
+        return 0
+    if _ascii_fold(root.surface) == matched_prefix:
+        return sum(1 for a, b in zip(matched_prefix, root.surface) if a != b)
+    for b in root.bound_allomorphs:
+        if _ascii_fold(b) == matched_prefix:
+            return sum(1 for a, b_ch in zip(matched_prefix, b) if a != b_ch)
+    return 0
+
+
 def compute_lexicalization_economy_prior(
     *,
     economy_lambda: float,
@@ -1863,20 +1989,22 @@ def compute_lexicalization_economy_prior(
     root_lemma: str,
     has_grounded_sense: bool,
     has_exact_whole_word: bool,
+    has_longer_stem: bool = False,
     root_head_role: str = "DOMAIN_MODIFIER",
     applied_functions: Sequence[str] = (),
 ) -> float:
     """Universal Turkish morphological lexicalization economy prior (Zipf / MDL principle).
 
     1. Penalizes derivational suffix depth via ``exp(-economy_lambda * n_deriv)``.
-    2. When an exact unsegmented lexicon lemma exists for the surface word (e.g. ``usta``,
-       ``hasta``, ``pasta``, ``hacı``, ``doğan``, ``bakım``), gently downweights
-       re-segmentations built on ungrounded ultra-short 2-3 char non-head stubs (``us + -ta``,
-       ``has + -ta``, ``ha + -cı``) or accidental 1st/2nd-person possessive splits
-       (``doğa + -n``, ``bakı + -m``) without ever deleting them — keeping genuine core
-       lexical roots (``ev + -den``, ``ev + -e``), rich-stem segmentations (``midye + -ci``,
-       ``merkez + -i``), and suffix-only forms (``et + -çi``, ``su + -cu``) untouched.
+    2. Downweights re-segmentations built on ungrounded ultra-short 2-char non-head
+       stubs (``se + -si`` vs ``ses + -i``, ``ha + -cı`` vs ``hacı``, ``us + -ta`` vs
+       ``usta``) whenever an exact whole word OR a strictly longer valid stem exists —
+       and gently downweights 3-char stubs / accidental 1st/2nd-person possessive splits
+       (``doğa + -n``, ``bakı + -m``) when an exact whole word exists — while keeping
+       genuine core lexical roots (``ev + -den``, ``su + -cu``, ``et + -çi``) untouched.
     """
+    if economy_lambda == 0.0:
+        return 1.0
     econ = math.exp(-economy_lambda * n_deriv)
     is_core_lexical = has_grounded_sense or root_head_role in {
         "CONCRETE_HEAD",
@@ -1884,14 +2012,17 @@ def compute_lexicalization_economy_prior(
         "CONTAINER_HEAD",
         "ADDRESS_HEAD",
     }
-    if n_suffixes > 0 and has_exact_whole_word and not is_core_lexical:
+    if n_suffixes > 0 and not is_core_lexical:
         stem_len = len(root_lemma)
-        if stem_len <= 2:
+        if stem_len <= 2 and (has_exact_whole_word or has_longer_stem):
             econ *= 0.18
-        elif stem_len == 3:
-            econ *= 0.35
-        elif any(fn in {"POSSESSIVE_1SG", "POSSESSIVE_2SG"} for fn in applied_functions):
-            econ *= 0.45
+        elif has_exact_whole_word:
+            if stem_len == 3:
+                econ *= 0.35
+            elif any(
+                fn in {"POSSESSIVE_1SG", "POSSESSIVE_2SG"} for fn in applied_functions
+            ):
+                econ *= 0.45
     return econ
 
 
@@ -1915,7 +2046,23 @@ class MorphotacticAndSenseScorer:
         if not segmentations:
             return []
 
-        has_exact_whole_word = any(len(seg.suffixes) == 0 for seg in segmentations)
+        has_exact_whole_word = any(
+            len(seg.suffixes) == 0
+            and any(
+                _diacritic_mismatch_count(seg.matched_root_surface, r) == 0
+                for r in seg.root_entries
+            )
+            for seg in segmentations
+        )
+        max_stem_len = max(
+            (
+                len(r.lemma)
+                for seg in segmentations
+                for r in seg.root_entries
+                if _diacritic_mismatch_count(seg.matched_root_surface, r) == 0
+            ),
+            default=0,
+        )
         raw_scored: list[tuple[ScoredWordHypothesis, float]] = []
 
         for seg in segmentations:
@@ -1932,6 +2079,22 @@ class MorphotacticAndSenseScorer:
                 continue
 
             for root in seg.root_entries:
+                # Irregular y-buffer nouns ("su" -> "suy-", "ne" -> "ney-") already
+                # cover -yI/-yA via their bound stem + -I/-(y)A; skip duplicate free
+                # root + buffer-y -yI so ACCUSATIVE is not double-counted against POSS3!
+                if (
+                    root.lemma in _Y_BUFFER_NOMINAL_ROOTS
+                    and seg.matched_root_surface == root.surface
+                    and surface_suffixes
+                    and surface_suffixes[0].canonical == "-yI"
+                ):
+                    continue
+                diacritic_mismatches = _diacritic_mismatch_count(
+                    seg.matched_root_surface, root
+                )
+                diacritic_prior = (
+                    0.30 ** diacritic_mismatches if diacritic_mismatches > 0 else 1.0
+                )
                 for spec_combo in itertools.product(*per_pos_specs):
                     applied = tuple(
                         AppliedSuffix(
@@ -1960,7 +2123,7 @@ class MorphotacticAndSenseScorer:
                             )
                         curr_pos = app.resulting_pos
 
-                    # 2. Lexicalization Economy Prior (derivational depth + whole-word vs short-stub law)
+                    # 2. Lexicalization Economy Prior (derivational depth + whole-word / longest-stem law)
                     n_deriv = sum(
                         1 for a in applied if a.function in _DERIVATIONAL_FUNCTIONS
                     )
@@ -1990,6 +2153,9 @@ class MorphotacticAndSenseScorer:
                             root_lemma=root.lemma,
                             has_grounded_sense=has_grounded,
                             has_exact_whole_word=has_exact_whole_word,
+                            has_longer_stem=(
+                                len(root.lemma) <= 2 and max_stem_len >= 3
+                            ),
                             root_head_role=root.head_role,
                             applied_functions=tuple(a.function for a in applied),
                         )
@@ -2021,6 +2187,7 @@ class MorphotacticAndSenseScorer:
                             * sense_prior
                             * func_prior_prod
                             * head_role_prior
+                            * diacritic_prior
                         )
                         hyp = ScoredWordHypothesis(
                             segmentation=seg,
@@ -2041,9 +2208,12 @@ class MorphotacticAndSenseScorer:
         if total <= 0.0:
             return []
 
+        has_any_morph_valid = any(h.morphotactic_prob >= 0.05 for h, _ in raw_scored)
         normalized: list[ScoredWordHypothesis] = []
         for hyp, raw_score in raw_scored:
-            prob = raw_score / total
+            # Never normalize morphotactically impossible chains (e.g. VERB + DATIVE/2SG
+            # with morphotactic_prob=0.001) into a fake 1.00 winner when ZERO valid parses exist!
+            prob = (raw_score / total) if has_any_morph_valid else min(raw_score, 0.01)
             normalized.append(replace(hyp, combined_word_prob=round(prob, 4)))
 
         normalized.sort(
@@ -3357,24 +3527,59 @@ class CompoundNPAndContextResolver:
         selected_per_token: Sequence[ScoredWordHypothesis | None],
         *,
         include_head_as_person: bool = False,
+        raw_text: str = "",
+        raw_tokens: Sequence[str] = (),
     ) -> tuple[set[int], set[int]]:
-        """Detect pre-head honorific titles and the 1-2 person tokens they govern."""
+        """Detect pre-nominal & post-nominal honorific titles and the person tokens they govern."""
 
         end_limit = c_end if include_head_as_person else eff_idx
         title_indices: set[int] = set()
         person_indices: set[int] = set()
 
+        _post_nominal_honorifics = {
+            "usta",
+            "efendi",
+            "bey",
+            "hanım",
+            "hanim",
+            "ağa",
+            "aga",
+            "baba",
+            "dede",
+            "hoca",
+            "paşa",
+            "pasa",
+            "abi",
+            "abla",
+            "amca",
+            "dayı",
+            "dayi",
+            "teyze",
+        }
+
+        def _is_apostrophe_suffix(pos: int) -> bool:
+            if pos <= c_start or not raw_text or not raw_tokens or pos >= len(raw_tokens):
+                return False
+            return norm_tokens[pos] in _APOSTROPHE_INFLECTION_MAP and _has_apostrophe_between(
+                raw_text, raw_tokens[pos - 1], raw_tokens[pos]
+            )
+
         def _is_title_at(pos: int) -> bool:
             if pos >= end_limit:
+                return False
+            if _is_apostrophe_suffix(pos):
                 return False
             nt = norm_tokens[pos]
             ft = _ascii_fold(nt)
             if nt in _UNCONDITIONAL_SHORT_TITLES or ft in _UNCONDITIONAL_SHORT_TITLES:
-                # In fallback without a venue head, still require at least one following token
+                # In fallback without a venue head, still require at least one following non-suffix token
+                nxt = pos + 1
+                if nxt >= end_limit or _is_apostrophe_suffix(nxt):
+                    return False
                 return pos < end_limit - 1 if include_head_as_person else pos < eff_idx
             if nt in _CONTEXTUAL_TITLES or ft in _CONTEXTUAL_TITLES:
                 nxt = pos + 1
-                if nxt >= end_limit:
+                if nxt >= end_limit or _is_apostrophe_suffix(nxt):
                     return False
                 nxt_nt = norm_tokens[nxt]
                 nxt_ft = _ascii_fold(nxt_nt)
@@ -3405,6 +3610,14 @@ class CompoundNPAndContextResolver:
             claimed = 0
             k = t_end
             while k < end_limit and claimed < 2:
+                if _is_apostrophe_suffix(k):
+                    # Apostrophe-attached inflectional suffix (e.g. "Hüseyin'in")
+                    # belongs to its host token's span without consuming a name slot!
+                    if (k - 1) in person_indices:
+                        person_indices.add(k)
+                        k += 1
+                        continue
+                    break
                 nt = norm_tokens[k]
                 ft = _ascii_fold(nt)
                 sel_k = selected_per_token[k]
@@ -3427,8 +3640,50 @@ class CompoundNPAndContextResolver:
                 person_indices.add(k)
                 claimed += 1
                 k += 1
+                if k < end_limit and _is_apostrophe_suffix(k):
+                    person_indices.add(k)
+                    k += 1
 
             i = max(t_end, k)
+
+        # Post-nominal Turkish honorific titles ("Ali Usta'nın Yeri", "Mehmet Efendi",
+        # "Ömer Usta"): a post-nominal title not already paired forward governs the
+        # immediately preceding non-head personal name token!
+        post_limit = c_end if include_head_as_person else max(eff_idx, min(c_end, eff_idx + 1))
+        for pos in range(c_start + 1, post_limit):
+            if pos in title_indices or _is_apostrophe_suffix(pos):
+                continue
+            nt = norm_tokens[pos]
+            ft = _ascii_fold(nt)
+            if nt not in _post_nominal_honorifics and ft not in _post_nominal_honorifics:
+                continue
+            # Do not reclassify a concrete/container venue head at eff_idx unless it's
+            # a pure honorific (not a venue head itself)
+            if pos == eff_idx and not include_head_as_person:
+                sel_pos = selected_per_token[pos]
+                if _is_venue_or_concept_head(nt, sel_pos):
+                    continue
+            prev = pos - 1
+            if prev in title_indices or _is_apostrophe_suffix(prev):
+                continue
+            prev_nt = norm_tokens[prev]
+            prev_sel = selected_per_token[prev]
+            if _is_toponym_token(prev_nt, prev_sel) or _is_venue_or_concept_head(
+                prev_nt, prev_sel
+            ):
+                continue
+            prev_has_domain = (
+                prev_sel is not None
+                and prev_sel.sense is not None
+                and prev_sel.sense.concept_id is not None
+                and not prev_sel.sense.sense_id.startswith("PROPER")
+            )
+            if prev_has_domain:
+                continue
+            title_indices.add(pos)
+            if pos + 1 < post_limit and _is_apostrophe_suffix(pos + 1):
+                title_indices.add(pos + 1)
+            person_indices.add(prev)
 
         return title_indices, person_indices
 
@@ -5051,6 +5306,8 @@ class CompoundNPAndContextResolver:
                 norm_tokens,
                 selected_per_token,
                 include_head_as_person=not has_clause_concept_head,
+                raw_text=text,
+                raw_tokens=raw_tokens,
             )
             all_title_indices.update(title_indices)
             all_titled_person_indices.update(person_indices)

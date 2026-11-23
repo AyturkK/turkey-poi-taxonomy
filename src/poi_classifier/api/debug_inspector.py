@@ -2089,7 +2089,19 @@ def _audit_leaf_categories(
             )
             for h in valid_hyps
         )
-        if valid_hyps and not has_exact_root and not has_core_head_or_concept:
+        top_is_single_char_accidental = bool(
+            valid_hyps
+            and len(valid_hyps[0].applied_suffixes) == 1
+            and len(valid_hyps[0].applied_suffixes[0].surface) == 1
+            and valid_hyps[0].applied_suffixes[0].function
+            in {"POSSESSIVE_1SG", "POSSESSIVE_2SG", "DATIVE"}
+        )
+        if (
+            valid_hyps
+            and top_is_single_char_accidental
+            and not has_exact_root
+            and not has_core_head_or_concept
+        ):
             if cats == {"NP_POSS_PERS"} and raw_token[:1].isupper():
                 open_w = 0.45
             elif raw_token[:1].isupper():
@@ -2362,7 +2374,8 @@ def _run_cyk_with_chart_trace(
                                 and j < n
                             )
                             if (
-                                rule_name == "BARE_MODIFICATION"
+                                rule_name in {"BARE_MODIFICATION", "PERS_POSS_MODIFICATION"}
+                                and r_cat == "NP_BARE"
                                 and j - split == 1
                                 and units[split].is_adjective_only
                                 and not is_num_adj_modifier
@@ -2960,7 +2973,11 @@ def inspect_cyk_debug(payload: CYKDebugRequest) -> CYKDebugResponse:
             is_colloquial_fallback=root.is_colloquial_fallback,
             tree=_serialize_debug_tree(root),
         )
-        for idx, root in enumerate(chosen_roots[: payload.max_total_trees])
+        for idx, root in enumerate(
+            _NP_CHART_PARSER.select_diverse_top_trees(
+                chosen_roots, payload.max_total_trees
+            )
+        )
     ]
 
     populated_cells = sum(1 for c in chart_cells if c.total_kept_trees > 0)
@@ -3803,6 +3820,8 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         norm_tokens=norm_tokens,
         selected_per_token=raw_selected_per_token,
         include_head_as_person=False,
+        raw_text=text,
+        raw_tokens=raw_tokens,
     )
     unconditional_title_indices = {
         idx
@@ -4508,6 +4527,8 @@ def inspect_semantics_batch_debug(
             norm_tokens=norm_tokens,
             selected_per_token=raw_selected_per_token,
             include_head_as_person=False,
+            raw_text=text,
+            raw_tokens=raw_tokens,
         )
         unconditional_title_indices = {
             idx

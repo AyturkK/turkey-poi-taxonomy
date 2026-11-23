@@ -1310,3 +1310,105 @@ def test_step1_clean_upstream_handoff_no_root_pruning_or_prelocking() -> None:
         m.annotated_chain == "Sinan[PROPER_OR_OOV]"
         for m in sinan.candidates[0].leaf_morph_assignments
     )
+
+
+def test_upstream_layer12_and_cyk_handoff_invariants() -> None:
+    """Regression suite for L1-2 morphology & L3A CYK upstream handoff invariants (zero word hacks)."""
+    from poi_classifier.api.debug_inspector import (
+        CYKDebugRequest,
+        SemanticsDebugRequest,
+        inspect_cyk_debug,
+        inspect_semantics_debug,
+    )
+
+    # 1. Closed-class vowel syncope: "tatil" must NOT generate phantom syncope "tatl",
+    #    so "Tatlı" in "Ağzı Tatlı Pastanesi" stays strictly NP_BARE (no bogus N_POSS3/NP_ACC),
+    #    while genuine Turkish syncope ("Ağzı" = ağız+-ı) still works cleanly.
+    tatli_cyk = inspect_cyk_debug(CYKDebugRequest(text="Ağzı Tatlı Pastanesi"))
+    tatli_sem = inspect_semantics_debug(SemanticsDebugRequest(text="Ağzı Tatlı Pastanesi"))
+    assert tatli_cyk.atomic_units[1].categories == ["NP_BARE"]
+    assert tatli_sem.token_provenance_and_wsd[1].cyk_assigned_categories == ["NP_BARE"]
+    assert not any(
+        "tatil" in ch for ch in tatli_sem.token_provenance_and_wsd[1].layer2_competing_chains
+    )
+    assert tatli_sem.token_provenance_and_wsd[0].layer2_competing_chains[0].startswith(
+        "ağız[NOUN] + -ı[POSSESSIVE_3SG]"
+    )
+
+    # 2. Irregular y-buffer nominal stem ("su" -> "suy-") + ASCII diacritic-mismatch penalty +
+    #    productive -mIş participle ("Sıkılmış" -> sıkıl[VERB] + -mış[PARTICIPLE_MIS]):
+    suyu_cyk = inspect_cyk_debug(CYKDebugRequest(text="Taze Sıkılmış Portakal Suyu Büfesi"))
+    suyu_sem = inspect_semantics_debug(
+        SemanticsDebugRequest(text="Taze Sıkılmış Portakal Suyu Büfesi")
+    )
+    assert suyu_sem.token_provenance_and_wsd[1].layer2_competing_chains[0].startswith(
+        "sıkıl[VERB] + -mış[PARTICIPLE_MIS]"
+    )
+    assert suyu_sem.token_provenance_and_wsd[3].layer2_competing_chains[0].startswith(
+        "su[NOUN] + -u[POSSESSIVE_3SG]"
+    )
+    assert "N_POSS3" in suyu_cyk.atomic_units[3].categories
+    assert any("[Portakal Suyu]" in t.brackets for t in suyu_cyk.complete_trees[:3])
+
+    # 3. Longest-stem 2-char stub economy law: "Sesi" ranks ses+-i[POSS3] #1 above 2-char se+-si
+    sesi_sem = inspect_semantics_debug(SemanticsDebugRequest(text="Tıbbın Sesi Eczanesi"))
+    assert sesi_sem.token_provenance_and_wsd[1].layer2_competing_chains[0].startswith(
+        "ses[NOUN] + -i[POSSESSIVE_3SG]"
+    )
+    # Genuine 2-char roots with no longer competing stem stay unaffected
+    sucu_sem = inspect_semantics_debug(SemanticsDebugRequest(text="Sucu Ali"))
+    assert sucu_sem.token_provenance_and_wsd[0].layer2_competing_chains[0].startswith(
+        "su[NOUN] + -cu[AGENTIVE]"
+    )
+
+    # 4. Productive -(y)An participle + impossible-chain guard ("Kaybolan" & "Berber Sinan")
+    kaybolan_sem = inspect_semantics_debug(
+        SemanticsDebugRequest(text="Kaybolan Yıllar Kıraathanesi")
+    )
+    assert kaybolan_sem.token_provenance_and_wsd[0].layer2_competing_chains[0].startswith(
+        "kaybol[VERB] + -an[PARTICIPLE_AN]"
+    )
+    sinan_hyps = DEFAULT_TURKISH_MORPHOSYNTAX.wrapper.process_word_with_fallback("Sinan")
+    assert all(h.combined_word_prob <= 0.05 for h in sinan_hyps)
+
+    # 5. Precision PROPER_OR_OOV smoothing (no spurious NP_BARE on genuine genitive/ablative nouns)
+    #    + NP_ABL nominal/participial modification ("Güneşten Gelen Enerji Sistemleri"):
+    for phrase, expected_cats in (
+        ("Bebeğin Dünyası", ["NP_POSS_PERS", "NP_GEN"]),
+        ("Tıbbın Sesi Eczanesi", ["NP_POSS_PERS", "NP_GEN"]),
+        ("Gönlümün Sultanı Çay Bahçesi", ["NP_GEN"]),
+        ("Güneşten Gelen Enerji Sistemleri", ["NP_ABL"]),
+    ):
+        cyk_r = inspect_cyk_debug(CYKDebugRequest(text=phrase))
+        sem_r = inspect_semantics_debug(SemanticsDebugRequest(text=phrase))
+        assert cyk_r.atomic_units[0].categories == expected_cats, phrase
+        assert sem_r.token_provenance_and_wsd[0].cyk_assigned_categories == expected_cats, phrase
+        assert "NP_BARE" not in cyk_r.atomic_units[0].categories, phrase
+
+    gunes_cyk = inspect_cyk_debug(CYKDebugRequest(text="Güneşten Gelen Enerji Sistemleri"))
+    assert not gunes_cyk.used_relaxed_fallback
+    assert any("[[Güneşten Gelen] [Enerji Sistemleri]]" == t.brackets for t in gunes_cyk.complete_trees)
+
+    # 6. Pre-coordination modifier scope + diversity-preserving top-K selection:
+    cilingir_cyk = inspect_cyk_debug(CYKDebugRequest(text="24 Saat Açık Çilingir ve Anahtarcı"))
+    assert any("[Çilingir [ve Anahtarcı]]" in t.brackets for t in cilingir_cyk.complete_trees)
+
+    evden_cyk = inspect_cyk_debug(CYKDebugRequest(text="Evden Eve Nakliyat ve Depolama"))
+    assert any("[[Evden Eve] [Nakliyat [ve Depolama]]]" == t.brackets for t in evden_cyk.complete_trees)
+    assert any("[[[Evden Eve] Nakliyat] [ve Depolama]]" == t.brackets for t in evden_cyk.complete_trees)
+
+    oto_cyk = inspect_cyk_debug(CYKDebugRequest(text="1. Sınıf Oto Yıkama ve Yağ Değişimi"))
+    oto_root_cats = {t.root_category for t in oto_cyk.complete_trees}
+    assert {"NP_POSS", "NP_COORD_MULTI"} <= oto_root_cats
+
+    # 7. Apostrophe-suffix & post-nominal honorific guard:
+    doner_sem = inspect_semantics_debug(SemanticsDebugRequest(text="Dönerci Ali Usta'nın Yeri"))
+    toks_d = doner_sem.token_provenance_and_wsd
+    assert toks_d[1].raw_token == "Ali" and toks_d[1].is_titled_person_member is True
+    assert toks_d[2].raw_token == "Usta" and toks_d[2].is_honorific_title is True
+    assert toks_d[3].raw_token == "nın" and toks_d[3].is_titled_person_member is False
+
+    gozluk_sem = inspect_semantics_debug(SemanticsDebugRequest(text="Gözlükçü Mehmet Efendi"))
+    toks_g = gozluk_sem.token_provenance_and_wsd
+    assert toks_g[1].raw_token == "Mehmet" and toks_g[1].is_titled_person_member is True
+    assert toks_g[2].raw_token == "Efendi" and toks_g[2].is_honorific_title is True

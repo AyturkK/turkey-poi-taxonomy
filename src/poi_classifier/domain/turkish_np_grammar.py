@@ -125,6 +125,8 @@ GrammarRuleName = Literal[
     "DIR_RANGE_MOD",
     "DAT_MODIFICATION",
     "DAT_COMPOUND_MOD",
+    "ABL_MODIFICATION",
+    "ABL_COMPOUND_MOD",
     "OBJECT_VERB",
     "DATIVE_VERB",
     "ABLATIVE_VERB",
@@ -180,6 +182,8 @@ GRAMMAR_RULE_LABELS_TR: dict[GrammarRuleName, str] = {
     "DIR_RANGE_MOD": "Yön Aralığı Niteleyicili Öbek ([evden eve] + NP)",
     "DAT_MODIFICATION": "Yönelme Ekli Ad Öbeği (NP_DAT + NP_BARE, ör. Geleceğe Adım)",
     "DAT_COMPOUND_MOD": "Yönelme Ekli Tamlama (NP_DAT + NP_POSS)",
+    "ABL_MODIFICATION": "Ayrılma Ekli Ad / Ortaç Öbeği (NP_ABL + NP_BARE, ör. Güneşten Gelen)",
+    "ABL_COMPOUND_MOD": "Ayrılma Ekli Tamlama (NP_ABL + NP_POSS, ör. Doğadan Lezzetler)",
     "OBJECT_VERB": "Belirtili Nesne + Eylem (NP_ACC + VERB)",
     "DATIVE_VERB": "Yönelme Tümleci + Eylem (NP_DAT + VERB)",
     "ABLATIVE_VERB": "Ayrılma Tümleci + Eylem (NP_ABL + VERB)",
@@ -483,6 +487,7 @@ _STRICT_BINARY_RULES_MULTI: dict[
     ("NP_COORD_BARE", "NP_POSS"): (("NP_POSS", "SHARED_HEAD_COMPOUND", 0.96),),
     ("NP_COORD_BARE", "NP_BARE"): (("NP_BARE", "SHARED_HEAD_BARE", 0.92),),
     ("NP_BARE", "NP_COORD_BARE"): (("NP_COORD_BARE", "BARE_MODIFICATION", 0.90),),
+    ("NP_BARE", "NP_COORD_MULTI"): (("NP_COORD_MULTI", "BARE_MODIFICATION", 0.91),),
     # Multi-venue coordination ("[Kafe [ve [Oyun Salonu]]]", "[[Oyun Salonu] [ve Kafe]]")
     ("NP_BARE", "COORD_TAIL_POSS"): (("NP_COORD_MULTI", "MULTI_VENUE_COORD", 0.95),),
     ("NP_POSS", "COORD_TAIL_POSS"): (("NP_COORD_MULTI", "MULTI_VENUE_COORD", 0.96),),
@@ -497,13 +502,16 @@ _STRICT_BINARY_RULES_MULTI: dict[
     ("PP_INST", "NP_BARE"): (("NP_BARE", "INST_ADJUNCT_LEFT", 0.93),),
     ("PP_INST", "NP_POSS"): (("NP_POSS", "INST_ADJUNCT_LEFT", 0.95),),
 
-    # --- 5. Turkish Directional Case-Range & Dative Nominal Modifiers ---
-    # ("Evden Eve Nakliyat", "Geleceğe Adım Anaokulu", "Denize Sıfır Kafe")
+    # --- 5. Turkish Directional Case-Range, Dative & Ablative Nominal Modifiers ---
+    # ("Evden Eve Nakliyat", "Geleceğe Adım Anaokulu", "Güneşten Gelen Enerji Sistemleri")
     ("NP_ABL", "NP_DAT"): (("PP_DIR_RANGE", "ABL_DAT_RANGE", 0.94),),
     ("PP_DIR_RANGE", "NP_BARE"): (("NP_BARE", "DIR_RANGE_MOD", 0.94),),
     ("PP_DIR_RANGE", "NP_POSS"): (("NP_POSS", "DIR_RANGE_MOD", 0.95),),
+    ("PP_DIR_RANGE", "NP_COORD_MULTI"): (("NP_COORD_MULTI", "DIR_RANGE_MOD", 0.94),),
     ("NP_DAT", "NP_BARE"): (("NP_BARE", "DAT_MODIFICATION", 0.80),),
     ("NP_DAT", "NP_POSS"): (("NP_POSS", "DAT_COMPOUND_MOD", 0.82),),
+    ("NP_ABL", "NP_BARE"): (("NP_BARE", "ABL_MODIFICATION", 0.82),),
+    ("NP_ABL", "NP_POSS"): (("NP_POSS", "ABL_COMPOUND_MOD", 0.84),),
 
     # --- 6. Turkish Verbal Predicates & Case-Governed Complements ("kımızı al", "eve git") ---
     # Enables joint morpho-syntactic disambiguation of accusative vs possessive-3sg ("kımızı").
@@ -674,11 +682,12 @@ def _infer_leaf_categories(
 
     # Open-class proper-noun / OOV smoothing law:
     # Proper names are an open class in Turkish (e.g. "Hasan" accidentally matching
-    # "hasa + -n[2SG]", "Emre" accidentally matching "emir + -e[DATIVE]"). When a non-exact
-    # word has ONLY personal-possessive or oblique-case splits on ungrounded non-head stems
-    # (and is NOT an N_POSS3 compound head like "Hastanesi"), also license an unsegmented
-    # NP_BARE open-class stem so Layer 3A cleanly distinguishes proper-name NP_BARE from
-    # inflected NP_POSS_PERS / NP_DAT!
+    # "hasa + -n[2SG]", "Emre" matching "emir + -e[DATIVE]", "Sekin" matching
+    # "seki + -n[2SG]"). Only license an unsegmented NP_BARE open-class stem when
+    # the top valid morphological parse is an accidental single 1-char suffix split
+    # (-n 2SG, -m 1SG, -a/-e DAT) on a non-core stem — NEVER on genuine multi-char
+    # genitive/ablative/locative/multi-suffix inflections (Bebeğin, Şehrin, Tıbbın,
+    # Gönlümün, Güneşten, Fırında)!
     if (
         cats
         and "NP_BARE" not in cats
@@ -701,7 +710,19 @@ def _infer_leaf_categories(
             )
             for h in valid_hyps
         )
-        if valid_hyps and not has_exact_root and not has_core_head_or_concept:
+        top_is_single_char_accidental = bool(
+            valid_hyps
+            and len(valid_hyps[0].applied_suffixes) == 1
+            and len(valid_hyps[0].applied_suffixes[0].surface) == 1
+            and valid_hyps[0].applied_suffixes[0].function
+            in {"POSSESSIVE_1SG", "POSSESSIVE_2SG", "DATIVE"}
+        )
+        if (
+            valid_hyps
+            and top_is_single_char_accidental
+            and not has_exact_root
+            and not has_core_head_or_concept
+        ):
             if cats == {"NP_POSS_PERS"} and raw_token[:1].isupper():
                 open_w = 0.45
             elif raw_token[:1].isupper():
@@ -887,6 +908,53 @@ class TurkishNPChartParser:
 
         return units
 
+    @staticmethod
+    def select_diverse_top_trees(
+        roots: Sequence[SyntaxTreeNode],
+        max_total_trees: int,
+    ) -> tuple[SyntaxTreeNode, ...]:
+        """Select up to ``max_total_trees`` while preserving syntactic category/rule diversity.
+
+        Prevents Catalan left-branching permutations of a single ``(category, rule)``
+        bucket (e.g. 15 variants of ``CHAINED_RIGHT_COMPOUND``) from starving genuinely
+        distinct syntactic scopes such as ``MULTI_VENUE_COORD``, ``INST_ADJUNCT_LEFT``,
+        or ``SHARED_HEAD_INDEFINITE`` before Layer 3B semantic evaluation.
+        """
+        if len(roots) <= max_total_trees:
+            return tuple(roots)
+
+        buckets: dict[tuple[NPCategory, GrammarRuleName], list[SyntaxTreeNode]] = {}
+        for node in roots:
+            buckets.setdefault((node.category, node.rule), []).append(node)
+
+        ordered_keys = sorted(
+            buckets.keys(),
+            key=lambda k: (-buckets[k][0].structural_prior, k[0], k[1]),
+        )
+        selected: list[SyntaxTreeNode] = []
+        round_idx = 0
+        while len(selected) < max_total_trees:
+            added_any = False
+            for key in ordered_keys:
+                bucket = buckets[key]
+                if round_idx < len(bucket):
+                    selected.append(bucket[round_idx])
+                    added_any = True
+                    if len(selected) >= max_total_trees:
+                        break
+            if not added_any:
+                break
+            round_idx += 1
+
+        selected.sort(
+            key=lambda node: (
+                -node.structural_prior,
+                node.category,
+                node.format_brackets(),
+            )
+        )
+        return tuple(selected)
+
     def parse(
         self,
         units: Sequence[AtomicNPUnit],
@@ -907,7 +975,7 @@ class TurkishNPChartParser:
             is_fallback=False,
         )
         if strict_roots:
-            return tuple(strict_roots[:max_total_trees])
+            return self.select_diverse_top_trees(strict_roots, max_total_trees)
 
         # Relaxed fallback only if strict Turkish grammar yields zero complete parses
         relaxed_roots = self._run_cyk(
@@ -917,7 +985,7 @@ class TurkishNPChartParser:
             is_fallback=True,
         )
         if relaxed_roots:
-            return tuple(relaxed_roots[:max_total_trees])
+            return self.select_diverse_top_trees(relaxed_roots, max_total_trees)
 
         return ()
 
@@ -1045,7 +1113,8 @@ class TurkishNPChartParser:
                                     and j < n
                                 )
                                 if (
-                                    rule_name == "BARE_MODIFICATION"
+                                    rule_name in {"BARE_MODIFICATION", "PERS_POSS_MODIFICATION"}
+                                    and r_cat == "NP_BARE"
                                     and j - split == 1
                                     and units[split].is_adjective_only
                                     and not is_num_adj_modifier
