@@ -1491,3 +1491,132 @@
     text-align: left;
   }
 }
+
+/* Stage 3: 4-Stage Coarse-to-Fine Cascade Funnel, Reading Groups & Eliminated Drawer */
+.dbg-funnel-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.dbg-funnel-step {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #f5faf7;
+  border: 1px solid #d2e2d7;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dbg-funnel-step--gate {
+  background: #fef8f5;
+  border-color: #ecc9bd;
+}
+
+.dbg-funnel-step--rank {
+  background: #edf8f1;
+  border-color: #9ecfb2;
+}
+
+.dbg-funnel-kicker {
+  font-size: 10px;
+  font-weight: 700;
+  color: #496b5c;
+  letter-spacing: 0.4px;
+}
+
+.dbg-funnel-val {
+  font-size: 15px;
+  font-weight: 700;
+  color: #13352f;
+}
+
+.dbg-funnel-sub {
+  font-size: 11px;
+  color: #4a665a;
+  line-height: 1.35;
+}
+
+.dbg-reading-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dbg-reading-card {
+  width: 100%;
+  text-align: left;
+  padding: 10px 13px;
+  border-radius: 9px;
+  background: #ffffff;
+  border: 1.5px solid #d4e3d9;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.dbg-reading-card:hover {
+  background: #f4faf6;
+  border-color: #5b9378;
+}
+
+.dbg-reading-card--top {
+  border-color: #1e7353;
+  background: #f2fbf6;
+}
+
+.dbg-slot-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.dbg-slot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: #eff6f2;
+  border: 1px solid #c7ddd0;
+  font-size: 11.5px;
+  color: #12362e;
+}
+
+.dbg-slot-pill--warn {
+  background: #fff7e6;
+  border-color: #e9c983;
+  color: #774707;
+}
+
+.dbg-slot-role {
+  font-size: 10px;
+  font-weight: 700;
+  color: #3f6757;
+}
+
+.dbg-elim-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #fdf6f4;
+  border: 1px solid #ecc7bd;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+@media (max-width: 900px) {
+  .dbg-funnel-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .dbg-funnel-grid {
+    grid-template-columns: 1fr;
+  }
+}

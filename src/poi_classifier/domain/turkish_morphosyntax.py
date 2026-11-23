@@ -3050,6 +3050,7 @@ class CompoundNPAndContextResolver:
             lexicon,
             ontology_root_by_id=self.ontology_root_by_id,
             ontology_ancestors_by_id=self.ontology_ancestors_by_id,
+            compound_modifier_lemmas=_COMPOUND_CONCEPT_MODIFIER_LEMMAS,
         )
         self._phrase_cache: dict[str, PhraseAnalysisResult] = {}
         self._phrase_cache_lock = threading.Lock()

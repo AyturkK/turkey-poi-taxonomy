@@ -108,6 +108,7 @@ export function SemanticsDebugStage({
   const [singleTab, setSingleTab] = useState<SingleInspectorTab>('decisions')
   const [selectedRank, setSelectedRank] = useState<number>(1)
   const [selectedNode, setSelectedNode] = useState<SemanticTreeNodeDebug | null>(null)
+  const [showEliminated, setShowEliminated] = useState<boolean>(true)
   const [jsonScope, setJsonScope] = useState<'candidate' | 'full'>('candidate')
   const [copiedJson, setCopiedJson] = useState<boolean>(false)
   const singleAbortRef = useRef<AbortController | null>(null)
@@ -706,18 +707,153 @@ export function SemanticsDebugStage({
             ))}
           </div>
 
-          {/* 3.1 N-BEST CANDIDATES & ITEMIZED DECISION REASONING */}
+          {/* 3.1 4-STAGE COARSE-TO-FINE CASCADE, READING GROUPS & N-BEST DISTRIBUTION */}
           {(singleTab === 'decisions' || singleTab === 'all') && (
             <div className="dbg-layer-card">
               <div className="dbg-section-head">
                 <h3 className="dbg-section-title">
                   <span className="dbg-step-tag dbg-mono">ADIM 3.1</span>
-                  Tüm Aday Ağaçların Olasılıksal Dağılımı &amp; Neden Bu Karar Verildi?
+                  Genelden Özele 4 Kademeli Anlambilim Süzgeci &amp; Olasılıksal Sıralama
                 </h3>
                 <span className="dbg-mono" style={{ fontSize: 11.5, color: '#4d6a5e' }}>
-                  Hiçbir dal erken silinmez · T={data.softmax_temperature.toFixed(2)}
+                  Yalnızca mantıksal imkânsızlar elenir · Nadir yorumlar düşük olasılıkla korunur ·
+                  T={data.softmax_temperature.toFixed(2)}
                 </span>
               </div>
+
+              {/* 4-Stage Coarse-to-Fine Funnel Strip */}
+              {data.cascade_summary && data.cascade_summary.total_input_candidates > 0 && (
+                <div className="dbg-funnel-grid">
+                  <div className="dbg-funnel-step">
+                    <span className="dbg-funnel-kicker dbg-mono">GİRDİ · K3A CYK × K2 MORF</span>
+                    <span className="dbg-funnel-val dbg-mono">
+                      {data.cascade_summary.total_input_candidates} aday dal
+                    </span>
+                    <span className="dbg-funnel-sub">
+                      Dilbilgisi ve morfolojinin ürettiği tüm olası dallar
+                    </span>
+                  </div>
+                  <div className="dbg-funnel-step dbg-funnel-step--gate">
+                    <span className="dbg-funnel-kicker dbg-mono">KADEME 1 · MANTIKSAL KAPI</span>
+                    <span className="dbg-funnel-val dbg-mono">
+                      {data.cascade_summary.stage1_eliminated_count > 0
+                        ? `-${data.cascade_summary.stage1_eliminated_count} elendi → ${data.cascade_summary.stage1_surviving_count} geçerli`
+                        : `0 ihlal → ${data.cascade_summary.stage1_surviving_count} geçerli`}
+                    </span>
+                    <span className="dbg-funnel-sub">
+                      Sahipsiz ünvan / kopuk sayısal niteleyici elemesi
+                    </span>
+                  </div>
+                  <div className="dbg-funnel-step">
+                    <span className="dbg-funnel-kicker dbg-mono">KADEME 2–3 · ROL &amp; KAVRAM</span>
+                    <span className="dbg-funnel-val dbg-mono">
+                      {data.cascade_summary.distinct_semantic_readings_count} farklı okuma
+                    </span>
+                    <span className="dbg-funnel-sub">
+                      Yüksek: {data.cascade_summary.high_plausibility_count} · Orta:{' '}
+                      {data.cascade_summary.medium_plausibility_count} · Nadir:{' '}
+                      {data.cascade_summary.low_rare_plausibility_count}
+                    </span>
+                  </div>
+                  <div className="dbg-funnel-step dbg-funnel-step--rank">
+                    <span className="dbg-funnel-kicker dbg-mono">KADEME 4 · BASKIN OKUMA</span>
+                    <span className="dbg-funnel-val dbg-mono">
+                      {data.semantic_reading_groups[0]
+                        ? `%${(data.semantic_reading_groups[0].combined_posterior_prob * 100).toFixed(1)}`
+                        : '—'}
+                    </span>
+                    <span className="dbg-funnel-sub">
+                      {data.semantic_reading_groups[0]
+                        ? `${data.semantic_reading_groups[0].tree_count} eşdeğer ağaç toplamı`
+                        : 'Aday bulunamadı'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Grouped Distinct Semantic Slot Readings */}
+              {data.semantic_reading_groups && data.semantic_reading_groups.length > 0 && (
+                <div>
+                  <div className="dbg-section-head" style={{ marginBottom: 6 }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 700, color: '#184438' }}>
+                      Anlamsal Okuma Grupları (Eşdeğer Parantezlemeler Birleştirilmiş)
+                    </span>
+                    <span className="dbg-mono" style={{ fontSize: 11, color: '#4c6d5f' }}>
+                      İlgili aday ağaca atlamak için bir okuma kartına tıklayın
+                    </span>
+                  </div>
+                  <div className="dbg-reading-groups">
+                    {data.semantic_reading_groups.map((grp) => (
+                      <button
+                        key={`grp-${grp.group_rank}-${grp.slot_summary_tr}`}
+                        type="button"
+                        className={`dbg-reading-card ${
+                          grp.group_rank === 1 ? 'dbg-reading-card--top' : ''
+                        }`}
+                        onClick={() => {
+                          const target = data.candidates.find(
+                            (c) => c.rank === grp.best_candidate_rank,
+                          )
+                          if (target) handleSelectCandidate(target)
+                        }}
+                      >
+                        <div className="dbg-section-head">
+                          <div className="dbg-slot-pill-row">
+                            <span className="dbg-step-tag dbg-mono">#{grp.group_rank}</span>
+                            {grp.semantic_slots.length > 0 ? (
+                              grp.semantic_slots.map((sl, sIdx) => (
+                                <span
+                                  key={sIdx}
+                                  className={`dbg-slot-pill ${
+                                    sl.slot_kind === 'UNATTESTED_MODIFIER' ||
+                                    sl.slot_kind === 'UNATTESTED_VENUE_EXT' ||
+                                    sl.plausibility_note_tr
+                                      ? 'dbg-slot-pill--warn'
+                                      : ''
+                                  }`}
+                                  title={sl.plausibility_note_tr || sl.slot_label_tr}
+                                >
+                                  <strong>{sl.raw_text}</strong>
+                                  <span className="dbg-slot-role dbg-mono">
+                                    ({sl.slot_label_tr})
+                                  </span>
+                                </span>
+                              ))
+                            ) : (
+                              <span className="dbg-mono" style={{ fontSize: 12 }}>
+                                {grp.slot_summary_tr}
+                              </span>
+                            )}
+                          </div>
+                          <div className="dbg-flag-row dbg-mono">
+                            <span
+                              className={`dbg-badge ${
+                                grp.plausibility_tier === 'high'
+                                  ? 'dbg-badge--ok'
+                                  : grp.plausibility_tier === 'medium'
+                                    ? 'dbg-badge--warn'
+                                    : 'dbg-badge--muted'
+                              }`}
+                            >
+                              {grp.plausibility_tier === 'high'
+                                ? 'Yüksek Uyum'
+                                : grp.plausibility_tier === 'medium'
+                                  ? 'Olası / Orta'
+                                  : 'Düşük / Nadir'}
+                            </span>
+                            <span className="dbg-badge dbg-badge--info">
+                              {grp.tree_count} ağaç
+                            </span>
+                            <strong style={{ fontSize: 13, color: '#113a2e' }}>
+                              %{(grp.combined_posterior_prob * 100).toFixed(1)}
+                            </strong>
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {data.candidates.length === 0 ? (
                 <div className="dbg-empty">
@@ -730,9 +866,9 @@ export function SemanticsDebugStage({
                       <thead>
                         <tr>
                           <th>#</th>
-                          <th>Parantezleme &amp; Anlamsal Örüntü</th>
+                          <th>Parantezleme &amp; Yuva Okuması</th>
                           <th>Alan / Kavram &amp; Keşif Adayları</th>
-                          <th>Skor Dökümü (CYK + Anlam + Büt)</th>
+                          <th>Skor Dökümü (CYK + Anl + Büt + Kav)</th>
                           <th>Sonsal Olasılık</th>
                         </tr>
                       </thead>
@@ -747,12 +883,29 @@ export function SemanticsDebugStage({
                             >
                               <td className="dbg-mono">
                                 <strong>#{cand.rank}</strong>
-                                {cand.is_winner && (
+                                {cand.is_winner ? (
                                   <span
                                     className="dbg-badge dbg-badge--ok"
                                     style={{ display: 'block', marginTop: 4 }}
                                   >
                                     Baskın
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`dbg-badge ${
+                                      cand.plausibility_tier === 'high'
+                                        ? 'dbg-badge--ok'
+                                        : cand.plausibility_tier === 'medium'
+                                          ? 'dbg-badge--warn'
+                                          : 'dbg-badge--muted'
+                                    }`}
+                                    style={{ display: 'block', marginTop: 4 }}
+                                  >
+                                    {cand.plausibility_tier === 'high'
+                                      ? 'Yüksek'
+                                      : cand.plausibility_tier === 'medium'
+                                        ? 'Olası'
+                                        : 'Nadir'}
                                   </span>
                                 )}
                               </td>
@@ -769,7 +922,7 @@ export function SemanticsDebugStage({
                                   )}
                                 </div>
                                 <div style={{ fontSize: 11.5, color: '#1b5542', marginTop: 3 }}>
-                                  {cand.semantic_pattern_tr}
+                                  {cand.slot_summary_tr || cand.semantic_pattern_tr}
                                 </div>
                                 {cand.leaf_morph_assignments.length > 0 && (
                                   <div className="dbg-flag-row dbg-mono" style={{ marginTop: 4 }}>
@@ -840,12 +993,19 @@ export function SemanticsDebugStage({
                                 <div>
                                   CYK: {cand.structural_prior.toFixed(3)} + Anl:{' '}
                                   {cand.semantic_bonus >= 0 ? '+' : ''}
-                                  {cand.semantic_bonus.toFixed(3)}
+                                  {cand.semantic_bonus.toFixed(2)}
                                   {cand.entity_cohesion_bonus !== 0 && (
                                     <>
                                       {' '}
                                       + Büt: {cand.entity_cohesion_bonus >= 0 ? '+' : ''}
                                       {cand.entity_cohesion_bonus.toFixed(2)}
+                                    </>
+                                  )}
+                                  {cand.conceptual_plausibility_bonus !== 0 && (
+                                    <>
+                                      {' '}
+                                      + Kav: {cand.conceptual_plausibility_bonus >= 0 ? '+' : ''}
+                                      {cand.conceptual_plausibility_bonus.toFixed(2)}
                                     </>
                                   )}
                                   {cand.morph_prior_adjustment !== 0 && (
@@ -887,6 +1047,71 @@ export function SemanticsDebugStage({
                       </tbody>
                     </table>
                   </div>
+
+                  {/* Stage 1 Hard Logical Gate Eliminations (Transparent Audit Drawer) */}
+                  {data.eliminated_candidates && data.eliminated_candidates.length > 0 && (
+                    <div className="dbg-elim-box">
+                      <div className="dbg-section-head">
+                        <div className="dbg-flag-row">
+                          <span className="dbg-badge dbg-badge--err dbg-mono">
+                            KADEME 1 · MANTIKSAL ELEME ({data.eliminated_candidates.length} dal ·
+                            %0.0)
+                          </span>
+                          <span style={{ fontSize: 12, color: '#6b291d', fontWeight: 600 }}>
+                            Gerçekten mantıksal olarak geçersiz olan dallar olasılık dağılımından
+                            açık gerekçeyle çıkarıldı
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="dbg-mini-btn"
+                          onClick={() => setShowEliminated((prev) => !prev)}
+                        >
+                          {showEliminated ? 'Gizle ▲' : 'Elenenleri Göster ▼'}
+                        </button>
+                      </div>
+                      {showEliminated && (
+                        <div className="dbg-table-wrap">
+                          <table className="dbg-table">
+                            <thead>
+                              <tr>
+                                <th>Elenen Parantezleme</th>
+                                <th>Kural</th>
+                                <th>Sorunlu Parça</th>
+                                <th>Mantıksal Eleme Gerekçesi</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {data.eliminated_candidates.map((el, eIdx) => (
+                                <tr key={`elim-${eIdx}-${el.brackets}`}>
+                                  <td className="dbg-mono" style={{ fontSize: 11.5 }}>
+                                    <strong>{el.brackets}</strong>
+                                    <div style={{ fontSize: 10.5, color: '#6d7f75' }}>
+                                      CYK prior: {el.structural_prior.toFixed(3)}
+                                    </div>
+                                  </td>
+                                  <td className="dbg-mono">
+                                    <span className="dbg-badge dbg-badge--err">
+                                      {el.elimination_rule_label_tr}
+                                    </span>
+                                    <div style={{ fontSize: 10, color: '#7a4439', marginTop: 2 }}>
+                                      {el.elimination_rule_code}
+                                    </div>
+                                  </td>
+                                  <td className="dbg-mono">
+                                    <strong>&quot;{el.offending_span}&quot;</strong>
+                                  </td>
+                                  <td style={{ fontSize: 11.5, color: '#4d231b' }}>
+                                    {el.elimination_reason_tr}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Selected Candidate Explicit Decision Audit ("Neden Bu Karar Verildi?") */}
                   {selectedCandidate && (

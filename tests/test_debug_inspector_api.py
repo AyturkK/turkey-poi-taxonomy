@@ -703,3 +703,63 @@ def test_layer3b_joint_multimorph_evaluation_and_np_dat_and_standalone_pipeline(
     assert dec_by_id["c2"]["category_id"] == "food.restaurants.fish.hamsici"
     assert dec_by_id["c4"]["status"] == "unassigned"
     assert dec_by_id["c4"]["stopping_reason"] == "location_only_abstention"
+
+
+def test_debug_semantics_4stage_coarse_to_fine_cascade() -> None:
+    """Layer 3B coarse-to-fine cascade:
+    - Stage 1 eliminates logically impossible parses (orphan honorific title, stranded numeral)
+      with transparent rationales
+    - Stage 2-3 score conceptual/lexical naturalness softly (preserving rare but possible
+      readings like 'Dr Behçet Uz Çocuk + Hastanesi' and 'Dr Behçet + Uz Çocuk Hastanesi')
+    - Stage 4 produces calibrated posterior distribution & semantic reading groups."""
+
+    resp = client.post(
+        "/api/debug/semantics",
+        json={"text": "Dr Behçet Uz Çocuk Hastanesi", "max_candidate_trees": 16},
+    )
+    assert resp.status_code == 200
+    d = resp.json()
+
+    # Stage 1 eliminates all 5 orphan-title trees ([Dr [Behçet [Uz [Çocuk Hastanesi]]]], etc.)
+    cs = d["cascade_summary"]
+    assert cs["total_input_candidates"] == 14
+    assert cs["stage1_eliminated_count"] == 5
+    assert cs["stage1_surviving_count"] == 9
+    assert cs["elimination_counts_by_rule"].get("ORPHAN_HONORIFIC_TITLE") == 5
+    elim_brackets = {e["brackets"] for e in d["eliminated_candidates"]}
+    assert "[Dr [Behçet [Uz [Çocuk Hastanesi]]]]" in elim_brackets
+
+    # Stage 2-4 surviving ordering & preservation of rare plausible readings:
+    by_br = {c["brackets"]: c for c in d["candidates"]}
+    assert "[Dr [Behçet [Uz [Çocuk Hastanesi]]]]" not in by_br
+
+    best = by_br["[[Dr [Behçet Uz]] [Çocuk Hastanesi]]"]
+    uz_cocuk_hast = by_br["[[Dr Behçet] [Uz [Çocuk Hastanesi]]]"]
+    cocuk_surname = by_br["[[[Dr [Behçet Uz]] Çocuk] Hastanesi]"]
+    unattested_uz_cocuk = by_br["[[Dr Behçet] [[Uz Çocuk] Hastanesi]]"]
+
+    # 1. Harmonious reading ranks #1 with positive conceptual bonus & >65% combined reading group mass
+    assert best["conceptual_plausibility_bonus"] > 0.0
+    assert d["semantic_reading_groups"][0]["combined_posterior_prob"] >= 0.65
+
+    # 2. Rare plausible readings are NOT eliminated, stay strictly below #1
+    assert best["posterior_prob"] > uz_cocuk_hast["posterior_prob"] > 0.05
+    assert best["posterior_prob"] > cocuk_surname["posterior_prob"] > 0.02
+    assert cocuk_surname["conceptual_plausibility_bonus"] < 0.0
+
+    # 3. Unattested inner compound "[Uz Çocuk] + Hastanesi" ranks below "[Uz [Çocuk Hastanesi]]"
+    assert uz_cocuk_hast["posterior_prob"] > unattested_uz_cocuk["posterior_prob"]
+    assert unattested_uz_cocuk["conceptual_plausibility_bonus"] < 0.0
+    assert any(
+        n["rule_code"] == "UNATTESTED_INNER_MODIFIER_COMPOUND"
+        for n in unattested_uz_cocuk["cascade_notes"]
+    )
+
+    # 4. Stranded numeral quantifier ("5 Boyutlu Sinema") eliminated at Stage 1
+    resp_num = client.post("/api/debug/semantics", json={"text": "5 Boyutlu Sinema"})
+    assert resp_num.status_code == 200
+    d_num = resp_num.json()
+    assert d_num["cascade_summary"]["stage1_eliminated_count"] == 1
+    assert d_num["eliminated_candidates"][0]["elimination_rule_code"] == "STRANDED_QUANTIFIER_NUMERAL"
+    assert d_num["candidates"][0]["brackets"] == "[[5 Boyutlu] Sinema]"
+    assert d_num["candidates"][0]["posterior_prob"] == 1.0

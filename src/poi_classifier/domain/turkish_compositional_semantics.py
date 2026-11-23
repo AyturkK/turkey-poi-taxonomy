@@ -283,6 +283,51 @@ class LeafMorphAssignment:
 
 
 @dataclass(frozen=True)
+class SemanticSlotItem:
+    """One human-readable semantic slot in a candidate tree (e.g. Title / Person / Venue Type)."""
+
+    start_token: int
+    end_token: int
+    raw_text: str
+    slot_kind: str
+    slot_label_tr: str
+    plausibility_note_tr: str = ""
+
+
+@dataclass(frozen=True)
+class CascadeStageNote:
+    """One transparent coarse-to-fine evaluation note from Stages 1..4 of Layer 3B."""
+
+    stage: Literal[
+        "STAGE_1_LOGICAL_GATE",
+        "STAGE_2_COMPOSITIONAL_ROLES",
+        "STAGE_3_LEXICAL_CONCEPTUAL",
+        "STAGE_4_PROBABILISTIC_RANKING",
+    ]
+    rule_code: str
+    delta: float
+    is_elimination: bool
+    span_text: str
+    explanation_tr: str
+
+
+@dataclass(frozen=True)
+class EliminatedSemanticCandidate:
+    """A CYK parse tree rejected at Stage 1 (hard logical gate) with an explicit rationale."""
+
+    brackets: str
+    root_category: str
+    root_rule: str
+    structural_prior: float
+    elimination_stage: Literal["STAGE_1_LOGICAL_GATE"]
+    elimination_rule_code: str
+    elimination_rule_label_tr: str
+    elimination_reason_tr: str
+    offending_span: str
+    semantic_slots: tuple[SemanticSlotItem, ...] = ()
+
+
+@dataclass(frozen=True)
 class EvaluatedSemanticCandidate:
     """One fully evaluated (CYK tree x morphological reading) candidate with posterior probability."""
 
@@ -300,8 +345,24 @@ class EvaluatedSemanticCandidate:
     is_colloquial_fallback: bool = False
     morph_prior_adjustment: float = 0.0
     lexical_grounding_bonus: float = 0.0
+    conceptual_plausibility_bonus: float = 0.0
     leaf_morph_assignments: tuple[LeafMorphAssignment, ...] = ()
     chosen_hyps_by_token: tuple[tuple[int, ScoredWordHypothesis], ...] = ()
+    cascade_notes: tuple[CascadeStageNote, ...] = ()
+    semantic_slots: tuple[SemanticSlotItem, ...] = ()
+    slot_summary_tr: str = ""
+    plausibility_tier: Literal["high", "medium", "low_rare"] = "high"
+
+
+@dataclass(frozen=True)
+class SemanticCascadeResult:
+    """Complete output of Layer 3B's 4-stage coarse-to-fine evaluation cascade."""
+
+    total_input_candidates: int
+    stage1_eliminated_count: int
+    surviving_candidates: tuple[EvaluatedSemanticCandidate, ...]
+    eliminated_candidates: tuple[EliminatedSemanticCandidate, ...]
+    stage1_fallback_bypassed: bool = False
 
 
 @dataclass(frozen=True)
@@ -343,10 +404,14 @@ class TurkishCompositionalSemanticsEngine:
         *,
         ontology_root_by_id: Mapping[str, str],
         ontology_ancestors_by_id: Mapping[str, frozenset[str]],
+        compound_modifier_lemmas: frozenset[str] = frozenset(),
     ) -> None:
         self.lexicon = lexicon
         self.ontology_root_by_id = ontology_root_by_id
         self.ontology_ancestors_by_id = ontology_ancestors_by_id
+        self.compound_modifier_lemmas: frozenset[str] = frozenset(
+            normalize_label(m) for m in compound_modifier_lemmas if m
+        )
 
     def _is_same_branch(self, left_cid: str | None, head_cid: str | None) -> bool:
         if left_cid is None or head_cid is None:
@@ -856,7 +921,497 @@ class TurkishCompositionalSemanticsEngine:
 
         return results
 
-    def evaluate_all_trees(
+    def _is_compound_modifier_token(
+        self,
+        idx: int,
+        norm_tokens: Sequence[str],
+        assigned_sel: Sequence[ScoredWordHypothesis | None],
+    ) -> bool:
+        if not self.compound_modifier_lemmas or not (0 <= idx < len(norm_tokens)):
+            return False
+        nt = normalize_label(norm_tokens[idx])
+        if nt in self.compound_modifier_lemmas:
+            return True
+        sel = assigned_sel[idx] if idx < len(assigned_sel) else None
+        if sel is not None and normalize_label(sel.root_entry.lemma) in self.compound_modifier_lemmas:
+            return True
+        return False
+
+    def _check_stage1_logical_gate(
+        self,
+        sem_tree: SemanticTreeNodeTrace,
+        *,
+        raw_tokens: Sequence[str],
+        assigned_sel: Sequence[ScoredWordHypothesis | None],
+        title_indices: set[int],
+    ) -> tuple[str, str, str, str] | None:
+        """Stage 1 (Hard Logical Gate): detect truly impossible/degenerate structural readings.
+
+        Returns ``(rule_code, rule_label_tr, reason_tr, offending_span)`` if the tree
+        violates a hard universal Turkish semantic-logical constraint, else ``None``.
+        """
+        venue_behaviors = {
+            "CONCRETE_HEAD",
+            "POLYMORPHIC_COMMERCIAL",
+            "CONTAINER_HEAD",
+            "ADDRESS_HEAD",
+            "MULTI_VENUE",
+        }
+
+        def _scan(node: SemanticTreeNodeTrace) -> tuple[str, str, str, str] | None:
+            if node.left is None or node.right is None:
+                return None
+
+            left_n = node.left
+            right_n = node.right
+
+            # Rule 1A: ORPHAN_HONORIFIC_TITLE
+            # A personal honorific title ("Dr", "Prof", "Prof Dr", "Av", "Şehit") MUST bind to
+            # a person name on its right — it can NEVER stand orphaned directly modifying an
+            # already-complete venue/institution subtree (e.g. "[Dr] + [Behçet [Uz [Çocuk Hastanesi]]]").
+            if title_indices and left_n.start_token < left_n.end_token:
+                left_all_titles = all(
+                    i in title_indices for i in range(left_n.start_token, left_n.end_token)
+                )
+                right_is_venue = right_n.is_complete_venue or right_n.head_behavior in venue_behaviors
+                if left_all_titles and right_is_venue:
+                    return (
+                        "ORPHAN_HONORIFIC_TITLE",
+                        "Sahipsiz Ünvan Başı",
+                        (
+                            f"'{left_n.raw_text}' kişi ünvanı herhangi bir kişi adına bağlanmadan "
+                            f"tek başına mekân öbeğine ('{right_n.raw_text}') bağlandı; "
+                            "Türkçede kişi ünvanları doğrudan mekân türü niteleyicisi olamaz."
+                        ),
+                        left_n.raw_text,
+                    )
+
+            # Rule 1B: STRANDED_QUANTIFIER_NUMERAL
+            # A bare numeral ("5", "24") followed immediately by a "-lI" measure adjective
+            # ("Boyutlu", "Nolu", "Katlı") cannot detach from its adjective to modify a venue alone.
+            if (
+                left_n.end_token - left_n.start_token == 1
+                and right_n.end_token - right_n.start_token >= 2
+                and (right_n.is_complete_venue or right_n.head_behavior in venue_behaviors)
+            ):
+                l_idx = left_n.start_token
+                l_tok = raw_tokens[l_idx] if l_idx < len(raw_tokens) else left_n.raw_text
+                nxt_idx = left_n.end_token
+                if l_tok.replace(".", "").isdigit() and nxt_idx < len(assigned_sel):
+                    nxt_sel = assigned_sel[nxt_idx]
+                    nxt_is_li = bool(
+                        nxt_sel is not None
+                        and any(a.function == "WITH_LI" for a in nxt_sel.applied_suffixes)
+                    ) or normalize_label(raw_tokens[nxt_idx]) in {"nolu", "boyutlu", "katlı", "katli"}
+                    if nxt_is_li:
+                        return (
+                            "STRANDED_QUANTIFIER_NUMERAL",
+                            "Kopuk Sayısal Niteleyici",
+                            (
+                                f"'{left_n.raw_text}' sayısı kendisini izleyen '{raw_tokens[nxt_idx]}' "
+                                f"ölçü sıfatıyla birleşmeden doğrudan '{right_n.raw_text}' öbeğine bağlandı."
+                            ),
+                            left_n.raw_text,
+                        )
+
+            res_l = _scan(left_n)
+            if res_l is not None:
+                return res_l
+            return _scan(right_n)
+
+        return _scan(sem_tree)
+
+    def _evaluate_stage3_lexical_conceptual(
+        self,
+        tree: SyntaxTreeNode,
+        sem_tree: SemanticTreeNodeTrace,
+        *,
+        clause_start: int,
+        clause_end: int,
+        raw_tokens: Sequence[str],
+        norm_tokens: Sequence[str],
+        assigned_sel: Sequence[ScoredWordHypothesis | None],
+        title_indices: set[int],
+    ) -> tuple[float, list[CascadeStageNote]]:
+        """Stage 3 (Lexical, Conceptual & Collocational Plausibility — soft probabilistic rules).
+
+        Never eliminates plausible trees; scores lexical/conceptual naturalness transparently:
+          - Rewards preserving known institutional subtype compounds intact (e.g. 'Çocuk Hastanesi')
+          - Softly penalizes absorbing a known subtype modifier as a rare person surname
+            (e.g. 'Dr Behçet Uz Çocuk + Hastanesi')
+          - Softly penalizes unattested inner modifier pairs (e.g. '[Uz Çocuk] + Hastanesi')
+        """
+        bonus = 0.0
+        notes: list[CascadeStageNote] = []
+        all_nodes = tree.collect_all_nodes()
+        node_span_set = {(n.start_token, n.end_token) for n in all_nodes}
+
+        # 3A. Known Institutional Subtype Compound Cohesion (e.g. "Çocuk Hastanesi", "Göz Kliniği")
+        for k in range(clause_start, clause_end - 1):
+            if k in title_indices:
+                continue
+            if not self._is_compound_modifier_token(k, norm_tokens, assigned_sel):
+                continue
+            nxt = k + 1
+            nxt_sel = assigned_sel[nxt] if nxt < len(assigned_sel) else None
+            nxt_is_head = bool(
+                nxt_sel is not None
+                and nxt_sel.effective_head_role in {"CONCRETE_HEAD", "CONTAINER_HEAD"}
+            )
+            if not nxt_is_head:
+                continue
+
+            pair_txt = f"{raw_tokens[k]} {raw_tokens[nxt]}"
+            if (k, k + 2) in node_span_set:
+                bonus += 0.14
+                notes.append(
+                    CascadeStageNote(
+                        stage="STAGE_3_LEXICAL_CONCEPTUAL",
+                        rule_code="KNOWN_SUBTYPE_INTACT",
+                        delta=0.14,
+                        is_elimination=False,
+                        span_text=pair_txt,
+                        explanation_tr=(
+                            f"Sözlük/Kavram uyumu: yerleşik tür tamlaması '{pair_txt}' "
+                            "bütün olarak korundu (+0.14)."
+                        ),
+                    )
+                )
+            elif any(
+                n.start_token < k
+                and n.end_token == k + 1
+                and any(t in title_indices for t in range(n.start_token, k))
+                for n in all_nodes
+            ):
+                bonus -= 0.14
+                notes.append(
+                    CascadeStageNote(
+                        stage="STAGE_3_LEXICAL_CONCEPTUAL",
+                        rule_code="SUBTYPE_SWALLOWED_AS_SURNAME",
+                        delta=-0.14,
+                        is_elimination=False,
+                        span_text=raw_tokens[k],
+                        explanation_tr=(
+                            f"Sözlük/Kavram uyarısı: '{raw_tokens[k]}' sözcüğü '{raw_tokens[nxt]}' "
+                            "başıyla yerleşik bir tür tamlaması kurmaya yatkındır; kişi soyadı/orta adı "
+                            "olarak yorumlanması imkânsız olmasa da düşük ihtimallidir (-0.14)."
+                        ),
+                    )
+                )
+
+        # 3B. Unattested Inner Modifier Compound (e.g. "[[Uz Çocuk] Hastanesi]")
+        def _scan_unattested(node: SemanticTreeNodeTrace) -> None:
+            nonlocal bonus
+            if node.left is None or node.right is None:
+                return
+            l_n = node.left
+            r_n = node.right
+            if (
+                l_n.left is not None
+                and l_n.right is not None
+                and l_n.rule == "BARE_MODIFICATION"
+                and (l_n.end_token - l_n.start_token) == 2
+                and (r_n.end_token - r_n.start_token) == 1
+                and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
+                and not any(i in title_indices for i in range(l_n.start_token, l_n.end_token))
+                and l_n.operator
+                not in {
+                    "COMPOUND_TEMPLATE",
+                    "APPOSITIVE_PROFESSION_NAME",
+                    "SPECIALIZE_POLYMORPHIC",
+                    "GOVERN_CONTAINER",
+                    "SHARED_HEAD_COORDINATION",
+                }
+            ):
+                i_l = l_n.start_token
+                i_r = l_n.start_token + 1
+                l_is_mod = self._is_compound_modifier_token(i_l, norm_tokens, assigned_sel)
+                r_is_mod = self._is_compound_modifier_token(i_r, norm_tokens, assigned_sel)
+                l_lem = (
+                    assigned_sel[i_l].root_entry.lemma
+                    if (i_l < len(assigned_sel) and assigned_sel[i_l] is not None)
+                    else norm_tokens[i_l]
+                )
+                r_lem = (
+                    assigned_sel[i_r].root_entry.lemma
+                    if (i_r < len(assigned_sel) and assigned_sel[i_r] is not None)
+                    else norm_tokens[i_r]
+                )
+                has_comp = self.lexicon.get_compound_sense(l_lem, r_lem) is not None
+                if r_is_mod and not l_is_mod and not has_comp:
+                    bonus -= 0.16
+                    notes.append(
+                        CascadeStageNote(
+                            stage="STAGE_3_LEXICAL_CONCEPTUAL",
+                            rule_code="UNATTESTED_INNER_MODIFIER_COMPOUND",
+                            delta=-0.16,
+                            is_elimination=False,
+                            span_text=l_n.raw_text,
+                            explanation_tr=(
+                                f"Sözlük/Eşdizimlilik uyarısı: '{l_n.raw_text}' sözlükte/ontolojide "
+                                "bilinen bir kavram ikilisi değildir; tek bir tamlayan olarak "
+                                f"'{r_n.raw_text}' başına bağlanması düşük ihtimallidir (-0.16)."
+                            ),
+                        )
+                    )
+            _scan_unattested(l_n)
+            _scan_unattested(r_n)
+
+        _scan_unattested(sem_tree)
+        return round(bonus, 4), notes
+
+    def _extract_semantic_slots(
+        self,
+        sem_tree: SemanticTreeNodeTrace,
+        *,
+        raw_tokens: Sequence[str],
+        norm_tokens: Sequence[str],
+        assigned_sel: Sequence[ScoredWordHypothesis | None],
+        title_indices: set[int],
+    ) -> tuple[tuple[SemanticSlotItem, ...], str]:
+        """Decompose a candidate tree into clear, human-readable functional slots."""
+        slots: list[SemanticSlotItem] = []
+
+        def _append_person_span_slots(node: SemanticTreeNodeTrace) -> None:
+            s_tok, e_tok = node.start_token, node.end_token
+            # Split contiguous leading honorific title(s) from the person name tokens inside this span
+            t_end = s_tok
+            while t_end < e_tok and t_end in title_indices:
+                t_end += 1
+            if t_end > s_tok:
+                slots.append(
+                    SemanticSlotItem(
+                        start_token=s_tok,
+                        end_token=t_end,
+                        raw_text=" ".join(raw_tokens[s_tok:t_end]),
+                        slot_kind="TITLE",
+                        slot_label_tr="Ünvan",
+                    )
+                )
+            if t_end < e_tok:
+                p_len = e_tok - t_end
+                last_is_subtype = self._is_compound_modifier_token(
+                    e_tok - 1, norm_tokens, assigned_sel
+                )
+                if p_len == 1:
+                    lbl = "Kişi İsmi"
+                    note = ""
+                elif p_len == 2 and not last_is_subtype:
+                    lbl = "Ad Soyad"
+                    note = ""
+                elif last_is_subtype:
+                    lbl = f"Ad / Orta Ad / Soyad (sıra dışı soyad: '{raw_tokens[e_tok - 1]}')"
+                    note = "Yerleşik tür sözcüğü soyad olarak yorumlandı"
+                else:
+                    lbl = f"Kişi Adı ({p_len} parça)"
+                    note = ""
+                slots.append(
+                    SemanticSlotItem(
+                        start_token=t_end,
+                        end_token=e_tok,
+                        raw_text=" ".join(raw_tokens[t_end:e_tok]),
+                        slot_kind="PERSON_NAME",
+                        slot_label_tr=lbl,
+                        plausibility_note_tr=note,
+                    )
+                )
+
+        def _append_venue_span_slots(node: SemanticTreeNodeTrace) -> None:
+            span_len = node.end_token - node.start_token
+            if span_len == 1:
+                slots.append(
+                    SemanticSlotItem(
+                        start_token=node.start_token,
+                        end_token=node.end_token,
+                        raw_text=node.raw_text,
+                        slot_kind="VENUE_TYPE",
+                        slot_label_tr="Mekân Türü",
+                    )
+                )
+                return
+            if (
+                node.left is not None
+                and node.right is not None
+                and node.left.end_token - node.left.start_token == 2
+                and node.right.end_token - node.right.start_token == 1
+                and node.left.rule == "BARE_MODIFICATION"
+                and self._is_compound_modifier_token(
+                    node.left.start_token + 1, norm_tokens, assigned_sel
+                )
+                and not self._is_compound_modifier_token(
+                    node.left.start_token, norm_tokens, assigned_sel
+                )
+            ):
+                slots.append(
+                    SemanticSlotItem(
+                        start_token=node.left.start_token,
+                        end_token=node.left.end_token,
+                        raw_text=node.left.raw_text,
+                        slot_kind="UNATTESTED_MODIFIER",
+                        slot_label_tr="Sözlükte Kayıtsız İkili",
+                        plausibility_note_tr="Yerleşik kavram ikilisi değil",
+                    )
+                )
+                slots.append(
+                    SemanticSlotItem(
+                        start_token=node.right.start_token,
+                        end_token=node.right.end_token,
+                        raw_text=node.right.raw_text,
+                        slot_kind="VENUE_TYPE",
+                        slot_label_tr="Mekân Türü",
+                    )
+                )
+                return
+            if (
+                span_len == 2
+                and self._is_compound_modifier_token(
+                    node.start_token, norm_tokens, assigned_sel
+                )
+            ):
+                slots.append(
+                    SemanticSlotItem(
+                        start_token=node.start_token,
+                        end_token=node.end_token,
+                        raw_text=node.raw_text,
+                        slot_kind="VENUE_TYPE",
+                        slot_label_tr="Mekân Türü (Yerleşik)",
+                    )
+                )
+                return
+            if (
+                span_len >= 3
+                and node.left is not None
+                and node.right is not None
+                and node.right.is_complete_venue
+            ):
+                slots.append(
+                    SemanticSlotItem(
+                        start_token=node.start_token,
+                        end_token=node.end_token,
+                        raw_text=node.raw_text,
+                        slot_kind="UNATTESTED_VENUE_EXT",
+                        slot_label_tr="Özgün Mekân Türü Adayı",
+                        plausibility_note_tr="Sözlükte kayıtsız genişletilmiş tür",
+                    )
+                )
+                return
+            slots.append(
+                SemanticSlotItem(
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                    slot_kind="VENUE_TYPE",
+                    slot_label_tr=node.semantic_role_label_tr,
+                )
+            )
+
+        if sem_tree.left is None or sem_tree.right is None:
+            slots.append(
+                SemanticSlotItem(
+                    start_token=sem_tree.start_token,
+                    end_token=sem_tree.end_token,
+                    raw_text=sem_tree.raw_text,
+                    slot_kind="ATOMIC",
+                    slot_label_tr=sem_tree.semantic_role_label_tr,
+                )
+            )
+        elif sem_tree.operator == "ATTACH_SPATIAL":
+            slots.append(
+                SemanticSlotItem(
+                    start_token=sem_tree.left.start_token,
+                    end_token=sem_tree.left.end_token,
+                    raw_text=sem_tree.left.raw_text,
+                    slot_kind="LOCATION_WHERE",
+                    slot_label_tr=sem_tree.left.semantic_role_label_tr,
+                )
+            )
+            slots.append(
+                SemanticSlotItem(
+                    start_token=sem_tree.right.start_token,
+                    end_token=sem_tree.right.end_token,
+                    raw_text=sem_tree.right.raw_text,
+                    slot_kind="VENUE_TYPE",
+                    slot_label_tr=sem_tree.right.semantic_role_label_tr,
+                )
+            )
+        elif sem_tree.operator == "GOVERN_CONTAINER" and sem_tree.left.operator == "APPOSITIVE_PROFESSION_NAME":
+            assert sem_tree.left.left is not None and sem_tree.left.right is not None
+            slots.append(
+                SemanticSlotItem(
+                    start_token=sem_tree.left.left.start_token,
+                    end_token=sem_tree.left.left.end_token,
+                    raw_text=sem_tree.left.left.raw_text,
+                    slot_kind="PROFESSION_AGENTIVE",
+                    slot_label_tr="Meslek / Uzmanlık (-CI)",
+                )
+            )
+            slots.append(
+                SemanticSlotItem(
+                    start_token=sem_tree.left.right.start_token,
+                    end_token=sem_tree.left.right.end_token,
+                    raw_text=sem_tree.left.right.raw_text,
+                    slot_kind="PERSON_NAME",
+                    slot_label_tr="Kişi / Sahip (+GEN)",
+                )
+            )
+            slots.append(
+                SemanticSlotItem(
+                    start_token=sem_tree.right.start_token,
+                    end_token=sem_tree.right.end_token,
+                    raw_text=sem_tree.right.raw_text,
+                    slot_kind="CONTAINER_HEAD",
+                    slot_label_tr="Taşıyıcı Baş",
+                )
+            )
+        elif sem_tree.operator == "APPOSITIVE_PROFESSION_NAME":
+            slots.append(
+                SemanticSlotItem(
+                    start_token=sem_tree.left.start_token,
+                    end_token=sem_tree.left.end_token,
+                    raw_text=sem_tree.left.raw_text,
+                    slot_kind="PROFESSION_AGENTIVE",
+                    slot_label_tr="Meslek / Uzmanlık (-CI)",
+                )
+            )
+            slots.append(
+                SemanticSlotItem(
+                    start_token=sem_tree.right.start_token,
+                    end_token=sem_tree.right.end_token,
+                    raw_text=sem_tree.right.raw_text,
+                    slot_kind="PERSON_NAME",
+                    slot_label_tr="Özel Ad / Kişi",
+                )
+            )
+        elif any(
+            i in title_indices
+            for i in range(sem_tree.left.start_token, sem_tree.left.end_token)
+        ):
+            _append_person_span_slots(sem_tree.left)
+            _append_venue_span_slots(sem_tree.right)
+        else:
+            slots.append(
+                SemanticSlotItem(
+                    start_token=sem_tree.left.start_token,
+                    end_token=sem_tree.left.end_token,
+                    raw_text=sem_tree.left.raw_text,
+                    slot_kind="LEFT_ROLE",
+                    slot_label_tr=sem_tree.left.semantic_role_label_tr,
+                )
+            )
+            slots.append(
+                SemanticSlotItem(
+                    start_token=sem_tree.right.start_token,
+                    end_token=sem_tree.right.end_token,
+                    raw_text=sem_tree.right.raw_text,
+                    slot_kind="RIGHT_ROLE",
+                    slot_label_tr=sem_tree.right.semantic_role_label_tr,
+                )
+            )
+
+        summary = " + ".join(f"{s.raw_text} ({s.slot_label_tr})" for s in slots)
+        return tuple(slots), summary
+
+    def evaluate_cascade(
         self,
         trees: Sequence[SyntaxTreeNode],
         *,
@@ -870,31 +1425,42 @@ class TurkishCompositionalSemanticsEngine:
         toponym_indices: set[int],
         hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]] | None = None,
         softmax_temperature: float = 0.25,
-    ) -> list[EvaluatedSemanticCandidate]:
-        """Evaluate ALL (CYK tree x surviving morphological reading) candidates jointly.
+    ) -> SemanticCascadeResult:
+        """Run Layer 3B's 4-stage coarse-to-fine semantic evaluation cascade.
 
-        Preserves both structural ambiguities (e.g. intact '[Dr Behçet Uz] [Çocuk Hastanesi]'
-        vs split '[Dr Behçet] [Uz [Çocuk Hastanesi]]') AND lexical-morphological ambiguities
-        (e.g. 'midye + -ci[AGENTIVE]' vs 'midyeci[NOUN]' on 'Midyeci Ahmet') so Layer 3B
-        debugging and downstream induction never lose valid hypotheses!
+        Stage 1 (Hard Logical Gate): Eliminates only genuinely impossible/degenerate
+          interpretations (e.g. orphan honorific title '[Dr] + [Behçet Uz Çocuk Hastanesi]')
+          with explicit transparent rationales — never silently dropped.
+        Stage 2 (Compositional Roles): Applies universal Turkish semantic operators and
+          extracts human-readable functional slot readings.
+        Stage 3 (Lexical, Conceptual & Collocational Plausibility): Scores known compound
+          subtypes ('Çocuk Hastanesi'), rare person-surname absorption, unattested inner
+          modifier pairs ('Uz Çocuk'), entity cohesion, and multi-morphology grounding
+          as soft probabilistic adjustments — preserving rare but possible interpretations!
+        Stage 4 (Probabilistic Ranking): Computes softmax posteriors over surviving trees.
         """
         if not trees:
-            return []
+            return SemanticCascadeResult(
+                total_input_candidates=0,
+                stage1_eliminated_count=0,
+                surviving_candidates=(),
+                eliminated_candidates=(),
+                stage1_fallback_bypassed=False,
+            )
 
-        raw_candidates: list[
+        # Build all candidate evaluations first so Stage 1 can inspect semantic roles cleanly
+        evaluated_pool: list[
             tuple[
-                float,
-                StructuredSemanticInterpretation,
-                SemanticTreeNodeTrace,
-                float,
+                SyntaxTreeNode,
+                list[ScoredWordHypothesis | None],
                 float,
                 float,
-                float,
-                float,
-                tuple[str, ...],
-                bool,
                 tuple[LeafMorphAssignment, ...],
                 tuple[tuple[int, ScoredWordHypothesis], ...],
+                _EvalState,
+                tuple[str, str, str, str] | None,
+                tuple[SemanticSlotItem, ...],
+                str,
             ]
         ] = []
 
@@ -922,127 +1488,278 @@ class TurkishCompositionalSemanticsEngine:
                     toponym_indices=toponym_indices,
                     build_trace=True,
                 )
-
-                # Finalize subject entities if not already materialized (single-subject tree)
-                if state.is_location_only:
-                    subjects: tuple[SubjectEntityFrame, ...] = ()
-                elif state.subject_entities:
-                    subjects = state.subject_entities
-                else:
-                    subjects = (
-                        SubjectEntityFrame(
-                            start_token=state.start_token,
-                            end_token=state.end_token,
-                            raw_text=state.raw_text,
-                            head_token_index=state.head_token_index,
-                            head_lemma=state.head_lemma,
-                            head_behavior=state.head_behavior,
-                            composed_concept_ids=state.concept_ids,
-                            suppressed_default_concept_id=state.suppressed_default_cid,
-                            specializing_modifier_index=state.specializing_mod_idx,
-                            specializing_modifier_lemma=state.specializing_mod_lemma,
-                            coordinated_modifier_indices=state.coord_mod_indices,
-                            composition_operator=state.operator,
-                            explanation=state.trace[-1] if state.trace else "",
-                        ),
-                    )
-
-                override_map: dict[int, TokenRoleOverride] = {}
-                for ov in state.role_overrides:
-                    override_map[ov.token_index] = ov
-                ordered_overrides = tuple(
-                    override_map[k] for k in sorted(override_map)
-                )
-
-                # Layer-3B multi-word titled-person entity cohesion scoring
-                entity_cohesion_bonus = 0.0
-                cohesion_notes: list[str] = []
-                if title_indices and titled_person_indices:
-                    all_nodes = tree.collect_all_nodes()
-                    node_span_set = {(n.start_token, n.end_token) for n in all_nodes}
-                    sorted_titles = sorted(
-                        i for i in title_indices if clause_start <= i < clause_end
-                    )
-                    visited_p: set[int] = set()
-                    for t_idx in sorted_titles:
-                        if t_idx in visited_p:
-                            continue
-                        t_end = t_idx + 1
-                        while t_end in title_indices:
-                            visited_p.add(t_end)
-                            t_end += 1
-                        p_end = t_end
-                        while p_end in titled_person_indices:
-                            visited_p.add(p_end)
-                            p_end += 1
-                        if p_end - t_idx >= 2:
-                            span_txt = " ".join(raw_tokens[t_idx:p_end])
-                            if (t_idx, p_end) in node_span_set:
-                                entity_cohesion_bonus += 0.16
-                                cohesion_notes.append(
-                                    f"Ünvanlı kişi öbeği '{span_txt}' bütün olarak korundu (+0.16)."
-                                )
-                            elif any(
-                                t_idx < n.start_token < p_end < n.end_token
-                                for n in all_nodes
-                            ):
-                                entity_cohesion_bonus -= 0.16
-                                cohesion_notes.append(
-                                    f"Ünvanlı kişi öbeği '{span_txt}' sınırı bölündü ve soyadı sağdaki öbeğe taşındı (-0.16)."
-                                )
-
-                total_score = round(
-                    tree.structural_prior
-                    + state.semantic_bonus
-                    + entity_cohesion_bonus
-                    + morph_adj
-                    + lex_ground_bonus,
-                    4,
-                )
-                interp = StructuredSemanticInterpretation(
-                    clause_start=clause_start,
-                    clause_end=clause_end,
-                    winning_tree_brackets=tree.format_brackets(),
-                    winning_root_category=tree.category,
-                    winning_root_rule=tree.rule,
-                    is_location_only_reference=state.is_location_only,
-                    spatial_adjuncts=state.spatial_adjuncts,
-                    instrumental_adjuncts=state.instrumental_adjuncts,
-                    subject_entities=subjects,
-                    coordinated_modifier_pairs=state.coordinated_pairs,
-                    token_role_overrides=ordered_overrides,
-                    composition_trace=state.trace,
-                    semantic_score=total_score,
-                )
                 assert state.node_trace is not None
-                raw_candidates.append(
+                stage1_violation = self._check_stage1_logical_gate(
+                    state.node_trace,
+                    raw_tokens=raw_tokens,
+                    assigned_sel=assigned_sel,
+                    title_indices=title_indices,
+                )
+                slots, slot_summary = self._extract_semantic_slots(
+                    state.node_trace,
+                    raw_tokens=raw_tokens,
+                    norm_tokens=norm_tokens,
+                    assigned_sel=assigned_sel,
+                    title_indices=title_indices,
+                )
+                evaluated_pool.append(
                     (
-                        total_score,
-                        interp,
-                        state.node_trace,
-                        round(tree.structural_prior, 4),
-                        round(state.semantic_bonus, 4),
-                        round(entity_cohesion_bonus, 4),
+                        tree,
+                        assigned_sel,
                         morph_adj,
                         lex_ground_bonus,
-                        tuple(cohesion_notes),
-                        tree.is_colloquial_fallback,
                         leaf_assignments,
                         chosen_pairs,
+                        state,
+                        stage1_violation,
+                        slots,
+                        slot_summary,
                     )
                 )
+
+        # Stage 1 Partitioning (with safety fallback if 100% of trees would be eliminated)
+        surviving_pool = [row for row in evaluated_pool if row[7] is None]
+        eliminated_rows = [row for row in evaluated_pool if row[7] is not None]
+        stage1_fallback_bypassed = False
+        if not surviving_pool:
+            surviving_pool = evaluated_pool
+            eliminated_rows = []
+            stage1_fallback_bypassed = True
+
+        eliminated_dtos: list[EliminatedSemanticCandidate] = []
+        seen_elim_brackets: set[str] = set()
+        for row in eliminated_rows:
+            tree_e, _sel, _ma, _lg, _la, _cp, _st, viol, slots_e, _ss = row
+            assert viol is not None
+            br = tree_e.format_brackets()
+            if br in seen_elim_brackets:
+                continue
+            seen_elim_brackets.add(br)
+            code, lbl, reason, offending = viol
+            eliminated_dtos.append(
+                EliminatedSemanticCandidate(
+                    brackets=br,
+                    root_category=tree_e.category,
+                    root_rule=tree_e.rule,
+                    structural_prior=round(tree_e.structural_prior, 4),
+                    elimination_stage="STAGE_1_LOGICAL_GATE",
+                    elimination_rule_code=code,
+                    elimination_rule_label_tr=lbl,
+                    elimination_reason_tr=reason,
+                    offending_span=offending,
+                    semantic_slots=slots_e,
+                )
+            )
+        eliminated_dtos.sort(key=lambda e: (-e.structural_prior, e.brackets))
+
+        # Stages 2 & 3: Score every logically valid candidate transparently
+        raw_candidates: list[
+            tuple[
+                float,
+                StructuredSemanticInterpretation,
+                SemanticTreeNodeTrace,
+                float,
+                float,
+                float,
+                float,
+                float,
+                float,
+                tuple[str, ...],
+                bool,
+                tuple[LeafMorphAssignment, ...],
+                tuple[tuple[int, ScoredWordHypothesis], ...],
+                tuple[CascadeStageNote, ...],
+                tuple[SemanticSlotItem, ...],
+                str,
+            ]
+        ] = []
+
+        for (
+            tree,
+            assigned_sel,
+            morph_adj,
+            lex_ground_bonus,
+            leaf_assignments,
+            chosen_pairs,
+            state,
+            _viol,
+            slots,
+            slot_summary,
+        ) in surviving_pool:
+            assert state.node_trace is not None
+
+            # Finalize subject entities
+            if state.is_location_only:
+                subjects: tuple[SubjectEntityFrame, ...] = ()
+            elif state.subject_entities:
+                subjects = state.subject_entities
+            else:
+                subjects = (
+                    SubjectEntityFrame(
+                        start_token=state.start_token,
+                        end_token=state.end_token,
+                        raw_text=state.raw_text,
+                        head_token_index=state.head_token_index,
+                        head_lemma=state.head_lemma,
+                        head_behavior=state.head_behavior,
+                        composed_concept_ids=state.concept_ids,
+                        suppressed_default_concept_id=state.suppressed_default_cid,
+                        specializing_modifier_index=state.specializing_mod_idx,
+                        specializing_modifier_lemma=state.specializing_mod_lemma,
+                        coordinated_modifier_indices=state.coord_mod_indices,
+                        composition_operator=state.operator,
+                        explanation=state.trace[-1] if state.trace else "",
+                    ),
+                )
+
+            override_map: dict[int, TokenRoleOverride] = {}
+            for ov in state.role_overrides:
+                override_map[ov.token_index] = ov
+            ordered_overrides = tuple(
+                override_map[k] for k in sorted(override_map)
+            )
+
+            cascade_notes: list[CascadeStageNote] = [
+                CascadeStageNote(
+                    stage="STAGE_1_LOGICAL_GATE",
+                    rule_code="LOGICAL_GATE_PASSED",
+                    delta=0.0,
+                    is_elimination=False,
+                    span_text=tree.format_brackets(),
+                    explanation_tr=(
+                        "Kademe 1 (Mantıksal Geçerlilik): Sahipsiz ünvan veya kopuk yapısal "
+                        "ihlal yok; aday olasılıksal değerlendirmeye geçti."
+                    ),
+                )
+            ]
+
+            # Stage 3A: Titled-person entity cohesion scoring
+            entity_cohesion_bonus = 0.0
+            cohesion_notes: list[str] = []
+            if title_indices and titled_person_indices:
+                all_nodes = tree.collect_all_nodes()
+                node_span_set = {(n.start_token, n.end_token) for n in all_nodes}
+                sorted_titles = sorted(
+                    i for i in title_indices if clause_start <= i < clause_end
+                )
+                visited_p: set[int] = set()
+                for t_idx in sorted_titles:
+                    if t_idx in visited_p:
+                        continue
+                    t_end = t_idx + 1
+                    while t_end in title_indices:
+                        visited_p.add(t_end)
+                        t_end += 1
+                    p_end = t_end
+                    while p_end in titled_person_indices:
+                        visited_p.add(p_end)
+                        p_end += 1
+                    if p_end - t_idx >= 2:
+                        span_txt = " ".join(raw_tokens[t_idx:p_end])
+                        if (t_idx, p_end) in node_span_set:
+                            entity_cohesion_bonus += 0.16
+                            note_txt = f"Ünvanlı kişi öbeği '{span_txt}' bütün olarak korundu (+0.16)."
+                            cohesion_notes.append(note_txt)
+                            cascade_notes.append(
+                                CascadeStageNote(
+                                    stage="STAGE_3_LEXICAL_CONCEPTUAL",
+                                    rule_code="ENTITY_COHESION_INTACT",
+                                    delta=0.16,
+                                    is_elimination=False,
+                                    span_text=span_txt,
+                                    explanation_tr=note_txt,
+                                )
+                            )
+                        elif any(
+                            t_idx < n.start_token < p_end < n.end_token
+                            for n in all_nodes
+                        ):
+                            entity_cohesion_bonus -= 0.16
+                            note_txt = (
+                                f"Ünvanlı kişi öbeği '{span_txt}' sınırı bölündü ve soyadı "
+                                "sağdaki mekân öbeğine taşındı (-0.16)."
+                            )
+                            cohesion_notes.append(note_txt)
+                            cascade_notes.append(
+                                CascadeStageNote(
+                                    stage="STAGE_3_LEXICAL_CONCEPTUAL",
+                                    rule_code="ENTITY_COHESION_SPLIT",
+                                    delta=-0.16,
+                                    is_elimination=False,
+                                    span_text=span_txt,
+                                    explanation_tr=note_txt,
+                                )
+                            )
+
+            # Stage 3B: Lexical, Conceptual & Collocational Plausibility
+            conceptual_bonus, stage3_notes = self._evaluate_stage3_lexical_conceptual(
+                tree,
+                state.node_trace,
+                clause_start=clause_start,
+                clause_end=clause_end,
+                raw_tokens=raw_tokens,
+                norm_tokens=norm_tokens,
+                assigned_sel=assigned_sel,
+                title_indices=title_indices,
+            )
+            cascade_notes.extend(stage3_notes)
+
+            total_score = round(
+                tree.structural_prior
+                + state.semantic_bonus
+                + entity_cohesion_bonus
+                + conceptual_bonus
+                + morph_adj
+                + lex_ground_bonus,
+                4,
+            )
+            interp = StructuredSemanticInterpretation(
+                clause_start=clause_start,
+                clause_end=clause_end,
+                winning_tree_brackets=tree.format_brackets(),
+                winning_root_category=tree.category,
+                winning_root_rule=tree.rule,
+                is_location_only_reference=state.is_location_only,
+                spatial_adjuncts=state.spatial_adjuncts,
+                instrumental_adjuncts=state.instrumental_adjuncts,
+                subject_entities=subjects,
+                coordinated_modifier_pairs=state.coordinated_pairs,
+                token_role_overrides=ordered_overrides,
+                composition_trace=state.trace,
+                semantic_score=total_score,
+            )
+            raw_candidates.append(
+                (
+                    total_score,
+                    interp,
+                    state.node_trace,
+                    round(tree.structural_prior, 4),
+                    round(state.semantic_bonus, 4),
+                    round(entity_cohesion_bonus, 4),
+                    conceptual_bonus,
+                    morph_adj,
+                    lex_ground_bonus,
+                    tuple(cohesion_notes),
+                    tree.is_colloquial_fallback,
+                    leaf_assignments,
+                    chosen_pairs,
+                    tuple(cascade_notes),
+                    slots,
+                    slot_summary,
+                )
+            )
 
         raw_candidates.sort(
             key=lambda item: (-item[0], -item[3], item[1].winning_tree_brackets)
         )
 
-        # Compute softmax posterior distribution over ALL evaluated candidates
+        # Stage 4: Softmax Probabilistic Ranking over ALL logically surviving trees
         temp = max(softmax_temperature, 0.05)
         max_sc = raw_candidates[0][0]
         exp_weights = [math.exp((item[0] - max_sc) / temp) for item in raw_candidates]
         z_sum = sum(exp_weights) or 1.0
 
-        results: list[EvaluatedSemanticCandidate] = []
+        surviving_results: list[EvaluatedSemanticCandidate] = []
         for idx, (item, ew) in enumerate(zip(raw_candidates, exp_weights)):
             (
                 total_sc,
@@ -1051,14 +1768,26 @@ class TurkishCompositionalSemanticsEngine:
                 st_prior,
                 sem_bonus,
                 ent_bonus,
+                conc_bonus,
                 m_adj,
                 l_ground,
                 c_notes,
                 is_colloq,
                 leaf_asgns,
                 ch_pairs,
+                casc_notes,
+                slots_c,
+                slot_sum_c,
             ) = item
-            results.append(
+            post = round(ew / z_sum, 4)
+            if idx == 0 or (post >= 0.20 and conc_bonus >= 0.0 and ent_bonus >= 0.0):
+                tier: Literal["high", "medium", "low_rare"] = "high"
+            elif post >= 0.05 and conc_bonus > -0.15:
+                tier = "medium"
+            else:
+                tier = "low_rare"
+
+            surviving_results.append(
                 EvaluatedSemanticCandidate(
                     rank=idx + 1,
                     interpretation=interp,
@@ -1067,7 +1796,7 @@ class TurkishCompositionalSemanticsEngine:
                     semantic_bonus=sem_bonus,
                     entity_cohesion_bonus=ent_bonus,
                     total_score=total_sc,
-                    posterior_prob=round(ew / z_sum, 4),
+                    posterior_prob=post,
                     semantic_pattern_tr=self._summarize_semantic_pattern_tr(sem_tree),
                     discovery_candidates=self._extract_discovery_candidates(
                         sem_tree, interp
@@ -1076,11 +1805,54 @@ class TurkishCompositionalSemanticsEngine:
                     is_colloquial_fallback=is_colloq,
                     morph_prior_adjustment=m_adj,
                     lexical_grounding_bonus=l_ground,
+                    conceptual_plausibility_bonus=conc_bonus,
                     leaf_morph_assignments=leaf_asgns,
                     chosen_hyps_by_token=ch_pairs,
+                    cascade_notes=casc_notes,
+                    semantic_slots=slots_c,
+                    slot_summary_tr=slot_sum_c,
+                    plausibility_tier=tier,
                 )
             )
-        return results
+
+        return SemanticCascadeResult(
+            total_input_candidates=len(evaluated_pool),
+            stage1_eliminated_count=len(eliminated_dtos),
+            surviving_candidates=tuple(surviving_results),
+            eliminated_candidates=tuple(eliminated_dtos),
+            stage1_fallback_bypassed=stage1_fallback_bypassed,
+        )
+
+    def evaluate_all_trees(
+        self,
+        trees: Sequence[SyntaxTreeNode],
+        *,
+        clause_start: int,
+        clause_end: int,
+        raw_tokens: Sequence[str],
+        norm_tokens: Sequence[str],
+        selected_per_token: Sequence[ScoredWordHypothesis | None],
+        title_indices: set[int],
+        titled_person_indices: set[int],
+        toponym_indices: set[int],
+        hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]] | None = None,
+        softmax_temperature: float = 0.25,
+    ) -> list[EvaluatedSemanticCandidate]:
+        """Evaluate ALL surviving (CYK tree x morphological reading) candidates via the 4-stage cascade."""
+        cascade = self.evaluate_cascade(
+            trees,
+            clause_start=clause_start,
+            clause_end=clause_end,
+            raw_tokens=raw_tokens,
+            norm_tokens=norm_tokens,
+            selected_per_token=selected_per_token,
+            title_indices=title_indices,
+            titled_person_indices=titled_person_indices,
+            toponym_indices=toponym_indices,
+            hyps_per_token=hyps_per_token,
+            softmax_temperature=softmax_temperature,
+        )
+        return list(cascade.surviving_candidates)
 
     def evaluate_trees(
         self,
@@ -2046,11 +2818,14 @@ class TurkishCompositionalSemanticsEngine:
                     trace=(*left.trace, *right.trace),
                     semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.20, 4),
                 )
-            # Grant local subtype bonus ONLY when directly combining a non-proper domain modifier
-            # with a bare concrete head (e.g. "Çocuk + Hastanesi"); attaching outer proper/sponsor
-            # tokens onto an already-composed head stays 0.0 so right-branching spines cannot stack free bonuses!
+            # Grant local subtype bonus ONLY when directly combining a single-token (non-proper)
+            # domain modifier with a bare concrete head (e.g. "Çocuk + Hastanesi"); attaching a
+            # multi-token person/sponsor phrase (like "Dr Behçet Uz Çocuk + Hastanesi") or outer
+            # sponsor tokens onto an already-composed head stays 0.0 so right-branching spines
+            # and absorbed-subtype person spans cannot collect the direct-subtype bonus!
             is_direct_domain_subtype = (
                 right.end_token - right.start_token == 1
+                and left.end_token - left.start_token == 1
                 and left.head_behavior == "DOMAIN_MODIFIER"
             )
             sponsor_bonus = 0.16 if is_direct_domain_subtype else 0.0

@@ -3118,6 +3118,67 @@ class LeafMorphAssignmentDebugDTO(BaseModel):
     is_alternative_reading: bool = False
 
 
+class SemanticSlotDebugDTO(BaseModel):
+    start_token: int
+    end_token: int
+    raw_text: str
+    slot_kind: str
+    slot_label_tr: str
+    plausibility_note_tr: str = ""
+
+
+class CascadeStageNoteDebugDTO(BaseModel):
+    stage: Literal[
+        "STAGE_1_LOGICAL_GATE",
+        "STAGE_2_COMPOSITIONAL_ROLES",
+        "STAGE_3_LEXICAL_CONCEPTUAL",
+        "STAGE_4_PROBABILISTIC_RANKING",
+    ]
+    rule_code: str
+    delta: float
+    is_elimination: bool
+    span_text: str
+    explanation_tr: str
+
+
+class EliminatedSemanticCandidateDebugDTO(BaseModel):
+    brackets: str
+    root_category: str
+    root_rule: str
+    structural_prior: float
+    elimination_stage: Literal["STAGE_1_LOGICAL_GATE"]
+    elimination_rule_code: str
+    elimination_rule_label_tr: str
+    elimination_reason_tr: str
+    offending_span: str
+    semantic_slots: list[SemanticSlotDebugDTO] = Field(default_factory=list)
+
+
+class SemanticReadingGroupDebugDTO(BaseModel):
+    group_rank: int
+    slot_summary_tr: str
+    semantic_slots: list[SemanticSlotDebugDTO] = Field(default_factory=list)
+    combined_posterior_prob: float
+    tree_count: int
+    best_candidate_rank: int
+    best_brackets: str
+    plausibility_tier: Literal["high", "medium", "low_rare"]
+    composed_concept_ids: list[str] = Field(default_factory=list)
+    discovery_candidates: list[str] = Field(default_factory=list)
+
+
+class CascadeFunnelSummaryDebugDTO(BaseModel):
+    total_input_candidates: int = 0
+    stage1_eliminated_count: int = 0
+    stage1_surviving_count: int = 0
+    stage1_fallback_bypassed: bool = False
+    elimination_counts_by_rule: dict[str, int] = Field(default_factory=dict)
+    distinct_semantic_readings_count: int = 0
+    high_plausibility_count: int = 0
+    medium_plausibility_count: int = 0
+    low_rare_plausibility_count: int = 0
+
+
 class SemanticCandidateDebugDTO(BaseModel):
     rank: int
     is_winner: bool
@@ -3126,11 +3187,14 @@ class SemanticCandidateDebugDTO(BaseModel):
     root_rule: str
     root_rule_label_tr: str
     semantic_pattern_tr: str
+    slot_summary_tr: str = ""
+    plausibility_tier: Literal["high", "medium", "low_rare"] = "high"
     domain_root: str = "unseen"
     domain_root_label_tr: str = ""
     structural_prior: float
     semantic_bonus: float
     entity_cohesion_bonus: float
+    conceptual_plausibility_bonus: float = 0.0
     morph_prior_adjustment: float = 0.0
     lexical_grounding_bonus: float = 0.0
     total_score: float
@@ -3139,6 +3203,8 @@ class SemanticCandidateDebugDTO(BaseModel):
     is_colloquial_fallback: bool
     decision_verdict_tr: str = ""
     decision_factors: list[DecisionFactorDebugDTO] = Field(default_factory=list)
+    semantic_slots: list[SemanticSlotDebugDTO] = Field(default_factory=list)
+    cascade_notes: list[CascadeStageNoteDebugDTO] = Field(default_factory=list)
     leaf_morph_assignments: list[LeafMorphAssignmentDebugDTO] = Field(default_factory=list)
     grammatical_subtrees: list[ExtractedSubtreePatternDebugDTO] = Field(default_factory=list)
     composed_concept_ids: list[str] = Field(default_factory=list)
@@ -3168,6 +3234,11 @@ class SemanticsDebugResponse(BaseModel):
     total_cyk_trees_evaluated: int = 0
     operator_counts_winner: dict[str, int] = Field(default_factory=dict)
     upstream_summary: UpstreamLayerHandoffDTO = Field(default_factory=UpstreamLayerHandoffDTO)
+    cascade_summary: CascadeFunnelSummaryDebugDTO = Field(
+        default_factory=CascadeFunnelSummaryDebugDTO
+    )
+    semantic_reading_groups: list[SemanticReadingGroupDebugDTO] = Field(default_factory=list)
+    eliminated_candidates: list[EliminatedSemanticCandidateDebugDTO] = Field(default_factory=list)
     timings_ms: SemanticsDebugTimingsDTO
     token_provenance_and_wsd: list[TokenProvenanceAndWSDDTO] = Field(default_factory=list)
     candidates: list[SemanticCandidateDebugDTO] = Field(default_factory=list)
@@ -3520,14 +3591,17 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         for k in range(u.start_token, u.end_token):
             cyk_cats_by_tok[k] = cats
 
-    # Run Layer-3B compositional semantics over ALL (CYK tree x surviving morphological reading)
-    # candidates (no premature single-hypothesis truncation!)
+    # Run Layer-3B 4-Stage Coarse-to-Fine Semantic Evaluation Cascade:
+    #   Stage 1: Hard logical gate (eliminates only impossible trees like orphan titles, transparently)
+    #   Stage 2: Compositional semantic operators & functional slot decomposition
+    #   Stage 3: Lexical, conceptual & collocational plausibility (soft probabilistic scoring)
+    #   Stage 4: Softmax probabilistic ranking over ALL surviving trees
     cond_hyps_per_token = [
         t.hypotheses if t.hypotheses else raw_hyps_per_token[i]
         for i, t in enumerate(analysis.tokens)
     ]
     t_sem = perf_counter()
-    evaluated_all = resolver.semantics_engine.evaluate_all_trees(
+    cascade = resolver.semantics_engine.evaluate_cascade(
         chosen_trees,
         clause_start=c_start,
         clause_end=c_end,
@@ -3540,6 +3614,7 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         hyps_per_token=cond_hyps_per_token,
         softmax_temperature=payload.softmax_temperature,
     )
+    evaluated_all = list(cascade.surviving_candidates)
     # Keep top max_candidate_trees while preserving normalized posterior sum == 1.0
     evaluated = evaluated_all[: payload.max_candidate_trees]
     if len(evaluated_all) > len(evaluated) and evaluated:
@@ -3672,11 +3747,14 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
                     interp.winning_root_rule, interp.winning_root_rule  # type: ignore[arg-type]
                 ),
                 semantic_pattern_tr=cand.semantic_pattern_tr,
+                slot_summary_tr=cand.slot_summary_tr,
+                plausibility_tier=cand.plausibility_tier,
                 domain_root=dom_root,
                 domain_root_label_tr=dom_root_lbl,
                 structural_prior=cand.structural_prior,
                 semantic_bonus=cand.semantic_bonus,
                 entity_cohesion_bonus=cand.entity_cohesion_bonus,
+                conceptual_plausibility_bonus=cand.conceptual_plausibility_bonus,
                 morph_prior_adjustment=cand.morph_prior_adjustment,
                 lexical_grounding_bonus=cand.lexical_grounding_bonus,
                 total_score=cand.total_score,
@@ -3693,6 +3771,28 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
                         explanation_tr=f.explanation_tr,
                     )
                     for f in decision_factors
+                ],
+                semantic_slots=[
+                    SemanticSlotDebugDTO(
+                        start_token=sl.start_token,
+                        end_token=sl.end_token,
+                        raw_text=sl.raw_text,
+                        slot_kind=sl.slot_kind,
+                        slot_label_tr=sl.slot_label_tr,
+                        plausibility_note_tr=sl.plausibility_note_tr,
+                    )
+                    for sl in cand.semantic_slots
+                ],
+                cascade_notes=[
+                    CascadeStageNoteDebugDTO(
+                        stage=cn.stage,
+                        rule_code=cn.rule_code,
+                        delta=cn.delta,
+                        is_elimination=cn.is_elimination,
+                        span_text=cn.span_text,
+                        explanation_tr=cn.explanation_tr,
+                    )
+                    for cn in cand.cascade_notes
                 ],
                 leaf_morph_assignments=[
                     LeafMorphAssignmentDebugDTO(
@@ -3822,11 +3922,86 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
     if candidate_dtos:
         _count_tree_operators(candidate_dtos[0].semantic_tree, op_counter)
 
+    # Group equivalent binary trees that yield the exact same semantic slot reading
+    reading_groups_map: dict[str, list[SemanticCandidateDebugDTO]] = {}
+    for c_dto in candidate_dtos:
+        key = c_dto.slot_summary_tr or c_dto.semantic_pattern_tr
+        reading_groups_map.setdefault(key, []).append(c_dto)
+
+    reading_group_dtos: list[SemanticReadingGroupDebugDTO] = []
+    for g_idx, (summary_key, members) in enumerate(
+        sorted(
+            reading_groups_map.items(),
+            key=lambda kv: (-sum(m.posterior_prob for m in kv[1]), kv[1][0].rank),
+        )
+    ):
+        rep = members[0]
+        comb_prob = round(min(1.0, sum(m.posterior_prob for m in members)), 4)
+        merged_cids = list(dict.fromkeys(cid for m in members for cid in m.composed_concept_ids))
+        merged_disc = list(dict.fromkeys(dc for m in members for dc in m.discovery_candidates))
+        reading_group_dtos.append(
+            SemanticReadingGroupDebugDTO(
+                group_rank=g_idx + 1,
+                slot_summary_tr=summary_key,
+                semantic_slots=rep.semantic_slots,
+                combined_posterior_prob=comb_prob,
+                tree_count=len(members),
+                best_candidate_rank=rep.rank,
+                best_brackets=rep.brackets,
+                plausibility_tier=rep.plausibility_tier,
+                composed_concept_ids=merged_cids,
+                discovery_candidates=merged_disc[:4],
+            )
+        )
+
+    elim_dtos = [
+        EliminatedSemanticCandidateDebugDTO(
+            brackets=e.brackets,
+            root_category=e.root_category,
+            root_rule=e.root_rule,
+            structural_prior=e.structural_prior,
+            elimination_stage=e.elimination_stage,
+            elimination_rule_code=e.elimination_rule_code,
+            elimination_rule_label_tr=e.elimination_rule_label_tr,
+            elimination_reason_tr=e.elimination_reason_tr,
+            offending_span=e.offending_span,
+            semantic_slots=[
+                SemanticSlotDebugDTO(
+                    start_token=sl.start_token,
+                    end_token=sl.end_token,
+                    raw_text=sl.raw_text,
+                    slot_kind=sl.slot_kind,
+                    slot_label_tr=sl.slot_label_tr,
+                    plausibility_note_tr=sl.plausibility_note_tr,
+                )
+                for sl in e.semantic_slots
+            ],
+        )
+        for e in cascade.eliminated_candidates
+    ]
+    elim_rule_counts = Counter(e.elimination_rule_code for e in elim_dtos)
+    cascade_summary = CascadeFunnelSummaryDebugDTO(
+        total_input_candidates=cascade.total_input_candidates,
+        stage1_eliminated_count=cascade.stage1_eliminated_count,
+        stage1_surviving_count=len(candidate_dtos),
+        stage1_fallback_bypassed=cascade.stage1_fallback_bypassed,
+        elimination_counts_by_rule=dict(elim_rule_counts),
+        distinct_semantic_readings_count=len(reading_group_dtos),
+        high_plausibility_count=sum(1 for c in candidate_dtos if c.plausibility_tier == "high"),
+        medium_plausibility_count=sum(
+            1 for c in candidate_dtos if c.plausibility_tier == "medium"
+        ),
+        low_rare_plausibility_count=sum(
+            1 for c in candidate_dtos if c.plausibility_tier == "low_rare"
+        ),
+    )
+
     handoff_note = (
         f"Katman 1-2: {c_end - c_start} belirteç ({ambiguous_morph_count} çoklu-kök/ek belirsizliği, "
         f"{oov_count} sözlük-dışı/özel ad, {typo_count} yazım onarımı) → "
-        f"Katman 3A CYK: {len(units)} atomik birimden {len(chosen_trees)} sözdizimi ağacı "
-        f"({active_grammar}) üretildi → Katman 3B: {len(candidate_dtos)} dal olasılıksal olarak değerlendirildi."
+        f"Katman 3A CYK: {len(units)} atomik birimden {len(chosen_trees)} ağaç ({active_grammar}) → "
+        f"Katman 3B Kademe 1: {cascade.stage1_eliminated_count} mantıksal ihlal elendi, "
+        f"{len(candidate_dtos)} geçerli dal ({len(reading_group_dtos)} anlamsal okuma) puanlandı."
     )
     upstream_summary = UpstreamLayerHandoffDTO(
         token_count=c_end - c_start,
@@ -3856,6 +4031,9 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         total_cyk_trees_evaluated=len(candidate_dtos),
         operator_counts_winner=dict(op_counter.most_common()),
         upstream_summary=upstream_summary,
+        cascade_summary=cascade_summary,
+        semantic_reading_groups=reading_group_dtos,
+        eliminated_candidates=elim_dtos,
         timings_ms=SemanticsDebugTimingsDTO(
             morphology_ms=round(morph_ms, 3),
             cyk_ms=round(cyk_ms, 3),

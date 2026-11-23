@@ -733,11 +733,28 @@ def build_candidate_decision_audit(
                 )
             )
 
+    for cn in cand.cascade_notes:
+        if cn.stage == "STAGE_3_LEXICAL_CONCEPTUAL" and cn.rule_code not in {
+            "ENTITY_COHESION_INTACT",
+            "ENTITY_COHESION_SPLIT",
+        } and abs(cn.delta) >= 1e-4:
+            factors.append(
+                DecisionFactor(
+                    source_layer="L3B_COHESION",
+                    kind=cn.rule_code,
+                    delta=round(cn.delta, 4),
+                    span_text=cn.span_text,
+                    explanation_tr=cn.explanation_tr,
+                )
+            )
+
     if cand.rank == 1:
         op_count = sum(1 for f in factors if f.source_layer == "L3B_OPERATOR")
         extra_parts: list[str] = []
         if abs(cand.entity_cohesion_bonus) >= 1e-4:
             extra_parts.append(f"varlık bütünlüğü ({cand.entity_cohesion_bonus:+.2f})")
+        if abs(cand.conceptual_plausibility_bonus) >= 1e-4:
+            extra_parts.append(f"kavram/sözlük uyumu ({cand.conceptual_plausibility_bonus:+.2f})")
         if abs(cand.morph_prior_adjustment) >= 1e-4:
             extra_parts.append(f"morfoloji önsel ({cand.morph_prior_adjustment:+.3f})")
         if abs(cand.lexical_grounding_bonus) >= 1e-4:
@@ -754,8 +771,13 @@ def build_candidate_decision_audit(
         diff_cyk = round(cand.structural_prior - winner.structural_prior, 4)
         diff_sem = round(cand.semantic_bonus - winner.semantic_bonus, 4)
         diff_coh = round(cand.entity_cohesion_bonus - winner.entity_cohesion_bonus, 4)
+        diff_conc = round(
+            cand.conceptual_plausibility_bonus - winner.conceptual_plausibility_bonus, 4
+        )
         diff_lex = round(cand.lexical_grounding_bonus - winner.lexical_grounding_bonus, 4)
         reasons: list[str] = []
+        if diff_conc < -0.01:
+            reasons.append(f"daha düşük sözlük/kavram uyumu ({diff_conc:+.2f})")
         if diff_coh < -0.01:
             reasons.append(f"varlık bütünlüğü cezası ({diff_coh:+.2f})")
         if diff_sem < -0.01:
@@ -769,7 +791,7 @@ def build_candidate_decision_audit(
         verdict = (
             f"Alternatif dal (#{cand.rank}, %{cand.posterior_prob * 100:.1f}): "
             f"Kazanan #1'e göre Δ = {diff_total:+.4f} ({', '.join(reasons)}); "
-            "erken silinmeden olasılık ağırlığıyla korundu."
+            "mantıksal olarak imkânsız olmadığı için düşük olasılıkla korundu."
         )
 
     return factors, verdict

@@ -731,6 +731,66 @@ export interface LeafMorphAssignmentDebug {
   is_alternative_reading: boolean
 }
 
+export interface SemanticSlotDebug {
+  start_token: number
+  end_token: number
+  raw_text: string
+  slot_kind: string
+  slot_label_tr: string
+  plausibility_note_tr: string
+}
+
+export interface CascadeStageNoteDebug {
+  stage:
+    | 'STAGE_1_LOGICAL_GATE'
+    | 'STAGE_2_COMPOSITIONAL_ROLES'
+    | 'STAGE_3_LEXICAL_CONCEPTUAL'
+    | 'STAGE_4_PROBABILISTIC_RANKING'
+  rule_code: string
+  delta: number
+  is_elimination: boolean
+  span_text: string
+  explanation_tr: string
+}
+
+export interface EliminatedSemanticCandidateDebug {
+  brackets: string
+  root_category: string
+  root_rule: string
+  structural_prior: number
+  elimination_stage: 'STAGE_1_LOGICAL_GATE'
+  elimination_rule_code: string
+  elimination_rule_label_tr: string
+  elimination_reason_tr: string
+  offending_span: string
+  semantic_slots: SemanticSlotDebug[]
+}
+
+export interface SemanticReadingGroupDebug {
+  group_rank: number
+  slot_summary_tr: string
+  semantic_slots: SemanticSlotDebug[]
+  combined_posterior_prob: number
+  tree_count: number
+  best_candidate_rank: number
+  best_brackets: string
+  plausibility_tier: 'high' | 'medium' | 'low_rare'
+  composed_concept_ids: string[]
+  discovery_candidates: string[]
+}
+
+export interface CascadeFunnelSummaryDebug {
+  total_input_candidates: number
+  stage1_eliminated_count: number
+  stage1_surviving_count: number
+  stage1_fallback_bypassed: boolean
+  elimination_counts_by_rule: Record<string, number>
+  distinct_semantic_readings_count: number
+  high_plausibility_count: number
+  medium_plausibility_count: number
+  low_rare_plausibility_count: number
+}
+
 export interface SemanticCandidateDebug {
   rank: number
   is_winner: boolean
@@ -739,11 +799,14 @@ export interface SemanticCandidateDebug {
   root_rule: string
   root_rule_label_tr: string
   semantic_pattern_tr: string
+  slot_summary_tr: string
+  plausibility_tier: 'high' | 'medium' | 'low_rare'
   domain_root: string
   domain_root_label_tr: string
   structural_prior: number
   semantic_bonus: number
   entity_cohesion_bonus: number
+  conceptual_plausibility_bonus: number
   morph_prior_adjustment: number
   lexical_grounding_bonus: number
   total_score: number
@@ -752,6 +815,8 @@ export interface SemanticCandidateDebug {
   is_colloquial_fallback: boolean
   decision_verdict_tr: string
   decision_factors: DecisionFactorDebug[]
+  semantic_slots: SemanticSlotDebug[]
+  cascade_notes: CascadeStageNoteDebug[]
   leaf_morph_assignments: LeafMorphAssignmentDebug[]
   grammatical_subtrees: ExtractedSubtreePatternDebug[]
   composed_concept_ids: string[]
@@ -781,6 +846,9 @@ export interface SemanticsDebugResponse {
   total_cyk_trees_evaluated: number
   operator_counts_winner: Record<string, number>
   upstream_summary: UpstreamLayerHandoff
+  cascade_summary: CascadeFunnelSummaryDebug
+  semantic_reading_groups: SemanticReadingGroupDebug[]
+  eliminated_candidates: EliminatedSemanticCandidateDebug[]
   timings_ms: SemanticsDebugTimings
   token_provenance_and_wsd: TokenProvenanceAndWSD[]
   candidates: SemanticCandidateDebug[]
