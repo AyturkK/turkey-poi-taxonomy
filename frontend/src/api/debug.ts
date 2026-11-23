@@ -831,6 +831,92 @@ export interface SemanticCandidateDebug {
   semantic_tree: SemanticTreeNodeDebug
 }
 
+export interface LogicalPredicateDebug {
+  predicate: string
+  args: string[]
+  negated: boolean
+  notation: string
+  explanation_tr: string
+}
+
+export interface PropagatedTraitDebug {
+  axis: string
+  axis_label_tr: string
+  value: number
+  source_span: string
+  source_role: string
+  transmission_alpha: number
+  explanation_tr: string
+}
+
+export interface VenueHypothesisDebug {
+  concept_id: string
+  label_tr: string
+  probability: number
+  prior_prob: number
+  compatibility_delta: number
+  is_dynamic_specialization: boolean
+  rationale_tr: string
+}
+
+export interface WorldFactorDebug {
+  factor_code: string
+  delta: number
+  explanation_tr: string
+}
+
+export interface EliminatedSemanticWorldDebug {
+  world_label_tr: string
+  source_brackets: string
+  branch_kind: string
+  rule_code: string
+  reason_tr: string
+}
+
+export interface SemanticWorldDebug {
+  world_rank: number
+  world_id: string
+  source_candidate_rank: number
+  source_brackets: string
+  source_root_rule: string
+  branch_kind: string
+  branch_label_tr: string
+  has_proper_name: boolean
+  proper_name_text: string | null
+  owner_entity_text: string | null
+  specializing_subject: string | null
+  head_label_tr: string
+  construction_prior_id: string | null
+  construction_sample_n: number
+  predicates: LogicalPredicateDebug[]
+  propagated_traits: PropagatedTraitDebug[]
+  venue_distribution: VenueHypothesisDebug[]
+  factors: WorldFactorDebug[]
+  world_log_score: number
+  world_posterior: number
+  gloss_tr: string
+  plausibility_tier: 'high' | 'medium' | 'low_rare'
+}
+
+export interface MarginalizedSemanticInferenceDebug {
+  total_worlds_generated: number
+  eliminated_worlds_count: number
+  surviving_worlds_count: number
+  named_venue_probability: number
+  unnamed_venue_probability: number
+  dominant_proper_name: string | null
+  marginalized_venues: VenueHypothesisDebug[]
+  worlds: SemanticWorldDebug[]
+  eliminated_worlds: EliminatedSemanticWorldDebug[]
+  consensus_kind:
+    | 'reinforcing_consensus'
+    | 'competing_worlds'
+    | 'single_dominant'
+    | 'location_only'
+  consensus_summary_tr: string
+  executive_interpretation_tr: string
+}
+
 export interface SemanticsDebugResponse {
   raw_text: string
   grammar_mode_requested: CYKGrammarMode
@@ -849,6 +935,7 @@ export interface SemanticsDebugResponse {
   cascade_summary: CascadeFunnelSummaryDebug
   semantic_reading_groups: SemanticReadingGroupDebug[]
   eliminated_candidates: EliminatedSemanticCandidateDebug[]
+  world_inference?: MarginalizedSemanticInferenceDebug | null
   timings_ms: SemanticsDebugTimings
   token_provenance_and_wsd: TokenProvenanceAndWSD[]
   candidates: SemanticCandidateDebug[]

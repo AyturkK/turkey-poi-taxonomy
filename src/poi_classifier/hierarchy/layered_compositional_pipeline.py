@@ -31,6 +31,10 @@ from poi_classifier.domain.pattern_induction import (
     extract_subtree_patterns_from_candidate,
     induce_batch_grammatical_and_semantic_patterns,
 )
+from poi_classifier.domain.semantic_world_reasoner import (
+    MarginalizedSemanticInference,
+    ProbabilisticSemanticWorldReasoner,
+)
 from poi_classifier.domain.turkish_compositional_semantics import (
     EvaluatedSemanticCandidate,
 )
@@ -79,6 +83,7 @@ class LayeredPOIAnalysis:
     location_only_mass: float
     decisions: tuple[POIClassificationDecision, ...]
     extracted_patterns: tuple[str, ...]
+    world_inference: MarginalizedSemanticInference | None = None
 
 
 class LayeredCompositionalPipeline:
@@ -139,6 +144,7 @@ class LayeredCompositionalPipeline:
             if resolver is not None
             else build_default_morphosyntax_resolver(self.specs)
         )
+        self.world_reasoner = ProbabilisticSemanticWorldReasoner(self.specs)
         # Optional helper strictly for leak-free external attribute observations (menu/brand/reviews)
         self._external_helper: KnowledgeGuidedHybridInducer | None = (
             KnowledgeGuidedHybridInducer(
@@ -165,16 +171,17 @@ class LayeredCompositionalPipeline:
         int,
         bool,
         list[EvaluatedSemanticCandidate],
+        MarginalizedSemanticInference | None,
     ]:
         clean = (text or "").strip()
         if not clean:
-            return [], [], 0, 0, False, []
+            return [], [], 0, 0, False, [], None
 
         analysis = self.resolver.analyze_phrase(clean)
         raw_tokens = [t.raw_token for t in analysis.tokens]
         norm_tokens = [t.normalized_token for t in analysis.tokens]
         if not raw_tokens:
-            return [], [], 0, 0, False, []
+            return [], [], 0, 0, False, [], None
 
         raw_hyps_per_token = [
             self.resolver.wrapper.process_word_with_fallback(tok) for tok in raw_tokens
@@ -269,6 +276,16 @@ class LayeredCompositionalPipeline:
                 for c in evaluated
             ]
 
+        world_inf = self.world_reasoner.reason(
+            evaluated_all,
+            raw_tokens=raw_tokens,
+            norm_tokens=norm_tokens,
+            raw_hyps_per_token=raw_hyps_per_token,
+            candidate_title_indices=title_indices,
+            unconditional_title_indices=unconditional_title_indices,
+            candidate_toponym_indices=toponym_indices,
+        )
+
         return (
             raw_tokens,
             raw_hyps_per_token,  # type: ignore[return-value]
@@ -276,6 +293,7 @@ class LayeredCompositionalPipeline:
             c_end,
             used_relaxed,
             evaluated,
+            world_inf,
         )
 
     def analyze_and_classify_poi(
@@ -290,6 +308,7 @@ class LayeredCompositionalPipeline:
             c_end,
             used_relaxed,
             candidates,
+            world_inf,
         ) = self._run_layered_parse(poi.name or "")
 
         # 1. Marginalize concept probabilities across ALL competing Layer-3B candidate branches!
@@ -464,6 +483,7 @@ class LayeredCompositionalPipeline:
             location_only_mass=round(location_only_mass, 4),
             decisions=tuple(decisions),
             extracted_patterns=tuple(extracted_pats),
+            world_inference=world_inf,
         )
         batch_in = (
             BatchPOIInput(

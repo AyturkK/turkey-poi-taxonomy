@@ -1620,3 +1620,244 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Stage 3: Probabilistic Logical Reasoning & Semantic Worlds */
+.dbg-worlds-section {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding-bottom: 14px;
+  border-bottom: 1.5px dashed #cfe0d6;
+}
+
+.dbg-world-summary {
+  padding: 13px 15px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #edf8f2 0%, #f7fbf9 100%);
+  border: 1.5px solid #a8d4bc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dbg-world-exec {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #10372b;
+  line-height: 1.45;
+}
+
+.dbg-world-consensus {
+  font-size: 12px;
+  color: #2f5748;
+  line-height: 1.4;
+}
+
+.dbg-world-meta-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.5fr);
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.dbg-world-meta-box {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #d1e3d8;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dbg-world-meta-title {
+  font-size: 10px;
+  font-weight: 700;
+  color: #4a6d5e;
+  letter-spacing: 0.35px;
+}
+
+.dbg-world-id-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: #163b31;
+}
+
+.dbg-id-split-bar {
+  height: 7px;
+  border-radius: 999px;
+  background: #f0dfbc;
+  overflow: hidden;
+}
+
+.dbg-id-split-named {
+  height: 100%;
+  background: #1f7b59;
+  transition: width 0.2s ease;
+}
+
+.dbg-venue-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dbg-venue-bar-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.2fr) minmax(80px, 1fr) 46px;
+  gap: 8px;
+  align-items: center;
+  font-size: 11px;
+}
+
+.dbg-venue-lbl {
+  color: #153a30;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dbg-venue-track {
+  height: 7px;
+  border-radius: 999px;
+  background: #e5efe9;
+  overflow: hidden;
+}
+
+.dbg-venue-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #1d7554;
+}
+
+.dbg-venue-fill--suppressed {
+  background: #c75d44;
+}
+
+.dbg-venue-pct {
+  text-align: right;
+  font-weight: 700;
+  color: #113a2e;
+}
+
+.dbg-world-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dbg-world-card {
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1.5px solid #d4e3d9;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dbg-world-card--top {
+  border-color: #1f7655;
+  background: #f6fcf8;
+}
+
+.dbg-world-gloss {
+  font-size: 12.8px;
+  font-weight: 600;
+  color: #12382e;
+  line-height: 1.4;
+}
+
+.dbg-pred-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dbg-pred-chip {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #eef5f1;
+  border: 1px solid #c9ded1;
+  font-size: 10.8px;
+  color: #194538;
+}
+
+.dbg-pred-chip--neg {
+  background: #fff6e8;
+  border-color: #e9c98d;
+  color: #7c4908;
+}
+
+.dbg-trait-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.8px;
+}
+
+.dbg-trait-kicker {
+  font-weight: 700;
+  color: #46695a;
+}
+
+.dbg-trait-chip {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f2f4fb;
+  border: 1px solid #cdd5ec;
+  color: #253864;
+}
+
+.dbg-world-venues {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid #e4efe8;
+}
+
+.dbg-world-venue-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dbg-wvenue-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f4f8f5;
+  border: 1px solid #d2e2d8;
+  font-size: 10.8px;
+  color: #173c32;
+}
+
+.dbg-wvenue-pill--up {
+  background: #e9f8ef;
+  border-color: #97d1b0;
+  color: #124b33;
+}
+
+.dbg-wvenue-pill--down {
+  background: #fdf2ef;
+  border-color: #ebbdb2;
+  color: #842b1a;
+}
+
+.dbg-wvenue-delta {
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+@media (max-width: 820px) {
+  .dbg-world-meta-grid {
+    grid-template-columns: 1fr;
+  }
+}

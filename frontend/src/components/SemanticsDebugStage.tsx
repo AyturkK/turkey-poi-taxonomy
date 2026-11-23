@@ -16,18 +16,19 @@ type SingleInspectorTab = 'decisions' | 'tree' | 'upstream' | 'all' | 'json'
 type BatchInspectorTab = 'patterns' | 'proposals' | 'concepts' | 'pois' | 'json'
 
 const SEM_DEBUG_PRESETS: Array<{ label: string; text: string }> = [
+  { label: 'Oyuncak Marketi (ürün satışı vs marka)', text: 'Oyuncak Marketi' },
+  { label: 'Oyuncak Market (eksiz: ürün vs marka)', text: 'Oyuncak Market' },
+  { label: "Hacı Hüseyin'in Yeri (ünvan vs özel ad + ton)", text: "Hacı Hüseyin'in Yeri" },
+  { label: "Usta Mehmet'in Yeri (usta ünvanı + zanaat/mutfak)", text: "Usta Mehmet'in Yeri" },
+  { label: 'Haşlamacı Hasan (açık sınıf özel ad)', text: 'Haşlamacı Hasan' },
+  { label: 'Dr Behçet Uz Çocuk Hastanesi (çoklu aday + bütünlük)', text: 'Dr Behçet Uz Çocuk Hastanesi' },
   { label: 'Midyeci Ahmet (çoklu morfoloji dalı)', text: 'Midyeci Ahmet' },
-  { label: 'Hamsici Osman (-CI + kişi)', text: 'Hamsici Osman' },
-  { label: 'Lastikçi Fatih (-CI + kişi)', text: 'Lastikçi Fatih' },
   { label: "Hurdacı Hüseyin'in Mekanı (iç içe -CI + taşıyıcı)", text: "Hurdacı Hüseyin'in Mekanı" },
   { label: 'Geleceğe Adım Anaokulu (NP_DAT tamlama)', text: 'Geleceğe Adım Anaokulu' },
-  { label: 'Dr Behçet Uz Çocuk Hastanesi (çoklu aday + bütünlük)', text: 'Dr Behçet Uz Çocuk Hastanesi' },
   {
     label: 'Hastane karşısında medikal market (WHERE + özelleşme)',
     text: 'Yatağan devlet hastanesi karşısında medikal market',
   },
-  { label: 'Şahinler Çorbacısı (çoklu -CI okuma)', text: 'Şahinler Çorbacısı' },
-  { label: 'Kemal İn Yeri (belirsiz öbek adayları)', text: 'Kemal İn Yeri' },
   { label: 'Adalet Sarayı Karşısı (yalnız konum → çekinme)', text: 'Adalet Sarayı Karşısı' },
 ]
 
@@ -707,10 +708,272 @@ export function SemanticsDebugStage({
             ))}
           </div>
 
-          {/* 3.1 4-STAGE COARSE-TO-FINE CASCADE, READING GROUPS & N-BEST DISTRIBUTION */}
+          {/* 3.1 PROBABILISTIC LOGICAL REASONING (SEMANTIC WORLDS), 4-STAGE CASCADE & N-BEST */}
           {(singleTab === 'decisions' || singleTab === 'all') && (
             <div className="dbg-layer-card">
-              <div className="dbg-section-head">
+              {/* 3.1A: Probabilistic Logical Reasoning & Semantic Worlds */}
+              {data.world_inference && data.world_inference.surviving_worlds_count > 0 && (
+                <div className="dbg-worlds-section">
+                  <div className="dbg-section-head">
+                    <h3 className="dbg-section-title">
+                      <span className="dbg-step-tag dbg-mono">MANTIKSAL MOTOR</span>
+                      Anlamsal Yorum Dünyaları &amp; Birleşik Olasılıksal Çıkarım
+                    </h3>
+                    <div className="dbg-flag-row dbg-mono">
+                      <span
+                        className={`dbg-badge ${
+                          data.world_inference.consensus_kind === 'reinforcing_consensus'
+                            ? 'dbg-badge--ok'
+                            : data.world_inference.consensus_kind === 'competing_worlds'
+                              ? 'dbg-badge--warn'
+                              : 'dbg-badge--info'
+                        }`}
+                      >
+                        {data.world_inference.consensus_kind === 'reinforcing_consensus'
+                          ? 'Uzlaşan Dünyalar (Birbirine Zıt Değil)'
+                          : data.world_inference.consensus_kind === 'competing_worlds'
+                            ? 'Yarışan Yorum Dünyaları'
+                            : data.world_inference.consensus_kind === 'location_only'
+                              ? 'Yalnızca Konum Referansı'
+                              : 'Baskın Yorum Dünyası'}
+                      </span>
+                      <span className="dbg-badge dbg-badge--muted">
+                        {data.world_inference.surviving_worlds_count} geçerli dünya
+                        {data.world_inference.eliminated_worlds_count > 0
+                          ? ` · ${data.world_inference.eliminated_worlds_count} çelişkili elendi`
+                          : ''}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Aggregated / Marginalized Cross-World Inference Banner */}
+                  <div className="dbg-world-summary">
+                    <div className="dbg-world-exec">{data.world_inference.executive_interpretation_tr}</div>
+                    <div className="dbg-world-consensus">{data.world_inference.consensus_summary_tr}</div>
+
+                    <div className="dbg-world-meta-grid">
+                      {/* Identity Belief (Named vs Unnamed) */}
+                      <div className="dbg-world-meta-box">
+                        <div className="dbg-world-meta-title dbg-mono">
+                          KİMLİK ÇIKARIMI (P(özel_isim | ifade))
+                        </div>
+                        <div className="dbg-world-id-row dbg-mono">
+                          <span>
+                            Özel İsim Belli:{' '}
+                            <strong>
+                              %{(data.world_inference.named_venue_probability * 100).toFixed(1)}
+                            </strong>
+                            {data.world_inference.dominant_proper_name
+                              ? ` ("${data.world_inference.dominant_proper_name}")`
+                              : ''}
+                          </span>
+                          <span>
+                            Özel İsim Belirsiz:{' '}
+                            <strong>
+                              %{(data.world_inference.unnamed_venue_probability * 100).toFixed(1)}
+                            </strong>
+                          </span>
+                        </div>
+                        <div className="dbg-id-split-bar">
+                          <div
+                            className="dbg-id-split-named"
+                            style={{
+                              width: `${Math.round(data.world_inference.named_venue_probability * 100)}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Marginalized Venue Distribution */}
+                      {data.world_inference.marginalized_venues.length > 0 && (
+                        <div className="dbg-world-meta-box">
+                          <div className="dbg-world-meta-title dbg-mono">
+                            BİRLEŞİK MEKÂN DAĞILIMI (Σ_W P(W) · P(V | W))
+                          </div>
+                          <div className="dbg-venue-bars">
+                            {data.world_inference.marginalized_venues.slice(0, 6).map((v) => (
+                              <div
+                                key={`marg-${v.concept_id}`}
+                                className="dbg-venue-bar-row dbg-mono"
+                                title={v.rationale_tr}
+                              >
+                                <span className="dbg-venue-lbl">
+                                  {v.label_tr}
+                                  {v.is_dynamic_specialization ? ' *' : ''}
+                                </span>
+                                <div className="dbg-venue-track">
+                                  <div
+                                    className={`dbg-venue-fill ${
+                                      v.compatibility_delta <= -0.35
+                                        ? 'dbg-venue-fill--suppressed'
+                                        : ''
+                                    }`}
+                                    style={{
+                                      width: `${Math.max(2, Math.round(v.probability * 100))}%`,
+                                    }}
+                                  />
+                                </div>
+                                <span className="dbg-venue-pct">
+                                  %{(v.probability * 100).toFixed(1)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Individual Semantic Worlds Cards */}
+                  <div className="dbg-world-cards">
+                    {data.world_inference.worlds.map((w) => (
+                      <div
+                        key={w.world_id}
+                        className={`dbg-world-card ${
+                          w.world_rank === 1 ? 'dbg-world-card--top' : ''
+                        }`}
+                      >
+                        <div className="dbg-section-head">
+                          <div className="dbg-flag-row dbg-mono">
+                            <span className="dbg-step-tag">DÜNYA #{w.world_rank}</span>
+                            <span className="dbg-badge dbg-badge--info">{w.branch_label_tr}</span>
+                            <span className="dbg-badge dbg-badge--muted">{w.source_brackets}</span>
+                            <span
+                              className={`dbg-badge ${
+                                w.has_proper_name ? 'dbg-badge--ok' : 'dbg-badge--warn'
+                              }`}
+                            >
+                              {w.has_proper_name
+                                ? `Özel İsim: "${w.proper_name_text ?? ''}"`
+                                : 'Özel İsim Belirsiz'}
+                            </span>
+                          </div>
+                          <strong className="dbg-mono" style={{ fontSize: 14, color: '#113a2e' }}>
+                            %{(w.world_posterior * 100).toFixed(1)}
+                          </strong>
+                        </div>
+
+                        <div className="dbg-world-gloss">{w.gloss_tr}</div>
+
+                        {/* Logical Predicates */}
+                        {w.predicates.length > 0 && (
+                          <div className="dbg-pred-row dbg-mono">
+                            {w.predicates.map((pr, pIdx) => (
+                              <span
+                                key={pIdx}
+                                className={`dbg-pred-chip ${pr.negated ? 'dbg-pred-chip--neg' : ''}`}
+                                title={pr.explanation_tr || pr.notation}
+                              >
+                                {pr.notation}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Propagated Trait Vector (α(role) attenuation) */}
+                        {w.propagated_traits.length > 0 && (
+                          <div className="dbg-trait-row dbg-mono">
+                            <span className="dbg-trait-kicker">Yayılan Nitelikler:</span>
+                            {w.propagated_traits.map((tr, tIdx) => (
+                              <span
+                                key={tIdx}
+                                className="dbg-trait-chip"
+                                title={tr.explanation_tr}
+                              >
+                                {tr.source_span} (α={tr.transmission_alpha.toFixed(2)}) →{' '}
+                                <strong>
+                                  {tr.axis}: {tr.value >= 0 ? '+' : ''}
+                                  {tr.value.toFixed(2)}
+                                </strong>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Per-World Venue Distribution P(V | W) */}
+                        {w.venue_distribution.length > 0 && (
+                          <div className="dbg-world-venues">
+                            <div className="dbg-world-meta-title dbg-mono">
+                              BU DÜNYADA MEKÂN DAĞILIMI P(V | W)
+                              {w.construction_prior_id
+                                ? ` · Öncül: ${w.construction_prior_id} (N=${w.construction_sample_n.toLocaleString('tr-TR')})`
+                                : ''}
+                            </div>
+                            <div className="dbg-world-venue-pills dbg-mono">
+                              {w.venue_distribution.slice(0, 7).map((v) => (
+                                <span
+                                  key={`${w.world_id}-${v.concept_id}`}
+                                  className={`dbg-wvenue-pill ${
+                                    v.compatibility_delta <= -0.45
+                                      ? 'dbg-wvenue-pill--down'
+                                      : v.compatibility_delta >= 0.25
+                                        ? 'dbg-wvenue-pill--up'
+                                        : ''
+                                  }`}
+                                  title={`Derlem öncülü: %${(v.prior_prob * 100).toFixed(1)} · Uyum Δ=${v.compatibility_delta.toFixed(2)} · ${v.rationale_tr}`}
+                                >
+                                  <span>{v.label_tr}:</span>{' '}
+                                  <strong>%{(v.probability * 100).toFixed(1)}</strong>
+                                  {Math.abs(v.compatibility_delta) >= 0.05 && (
+                                    <span className="dbg-wvenue-delta">
+                                      ({v.compatibility_delta >= 0 ? '+' : ''}
+                                      {v.compatibility_delta.toFixed(2)})
+                                    </span>
+                                  )}
+                                </span>
+                              ))}
+                              {/* Always surface sharply suppressed venues (e.g. Bar/Nightlife) even if ranked >7! */}
+                              {w.venue_distribution
+                                .slice(7)
+                                .filter((v) => v.compatibility_delta <= -0.45)
+                                .map((v) => (
+                                  <span
+                                    key={`${w.world_id}-supp-${v.concept_id}`}
+                                    className="dbg-wvenue-pill dbg-wvenue-pill--down"
+                                    title={`Derlem öncülü: %${(v.prior_prob * 100).toFixed(1)} → Sonsal: %${(v.probability * 100).toFixed(2)} · ${v.rationale_tr}`}
+                                  >
+                                    <span>{v.label_tr}:</span>{' '}
+                                    <strong>
+                                      %{(v.prior_prob * 100).toFixed(1)} → %
+                                      {(v.probability * 100).toFixed(1)}
+                                    </strong>
+                                    <span className="dbg-wvenue-delta">
+                                      ({v.compatibility_delta.toFixed(2)})
+                                    </span>
+                                  </span>
+                                ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* World-Level Logical Contradiction Eliminations */}
+                  {data.world_inference.eliminated_worlds.length > 0 && (
+                    <div className="dbg-elim-box">
+                      <div className="dbg-flag-row dbg-mono">
+                        <span className="dbg-badge dbg-badge--err">
+                          DÜNYA DÜZEYİNDE MANTIKSAL ÇELİŞKİ (
+                          {data.world_inference.eliminated_worlds.length})
+                        </span>
+                        <span style={{ fontSize: 11.5, color: '#6b291d' }}>
+                          Yalnızca çelişen rol dünyası elendi; aynı ağacın geçerli kardeş dünyası
+                          korundu.
+                        </span>
+                      </div>
+                      {data.world_inference.eliminated_worlds.map((ew, eIdx) => (
+                        <div key={eIdx} style={{ fontSize: 11.5, color: '#5b261c' }}>
+                          <strong className="dbg-mono">[{ew.rule_code}]</strong> {ew.world_label_tr}{' '}
+                          — {ew.reason_tr}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="dbg-section-head" style={{ marginTop: 14 }}>
                 <h3 className="dbg-section-title">
                   <span className="dbg-step-tag dbg-mono">ADIM 3.1</span>
                   Genelden Özele 4 Kademeli Anlambilim Süzgeci &amp; Olasılıksal Sıralama

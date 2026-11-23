@@ -1614,8 +1614,19 @@ class TurkishCompositionalSemanticsEngine:
                 tuple[str, str, str, str] | None,
                 tuple[SemanticSlotItem, ...],
                 str,
+                set[int],
             ]
         ] = []
+
+        _NON_TITLE_MORPH_ROLES = {
+            "AGENTIVE",
+            "LOCATIVE",
+            "ABLATIVE",
+            "DATIVE",
+            "INSTRUMENTAL",
+            "POSSESSIVE_1SG",
+            "POSSESSIVE_2SG",
+        }
 
         for tree in trees:
             morph_assignments = self._enumerate_morph_assignments_for_tree(
@@ -1631,12 +1642,33 @@ class TurkishCompositionalSemanticsEngine:
                 leaf_assignments,
                 chosen_pairs,
             ) in morph_assignments:
+                # Morph-semantic self-consistency: a token only acts as an honorific title
+                # in THIS candidate when its chosen morphology preserves the bare title stem
+                # (not a derived/oblique split like "ha + -cı[AGENTIVE]" or "us + -ta[LOCATIVE]").
+                eff_title_indices = {
+                    i
+                    for i in title_indices
+                    if not (
+                        i < len(assigned_sel)
+                        and assigned_sel[i] is not None
+                        and assigned_sel[i].applied_suffixes
+                        and any(
+                            s.function in _NON_TITLE_MORPH_ROLES
+                            for s in assigned_sel[i].applied_suffixes
+                        )
+                    )
+                }
+                eff_uncond_title_indices = (
+                    (unconditional_title_indices & eff_title_indices)
+                    if unconditional_title_indices is not None
+                    else None
+                )
                 state = self._eval_node(
                     tree,
                     raw_tokens=raw_tokens,
                     norm_tokens=norm_tokens,
                     selected_per_token=assigned_sel,
-                    title_indices=title_indices,
+                    title_indices=eff_title_indices,
                     titled_person_indices=titled_person_indices,
                     toponym_indices=toponym_indices,
                     build_trace=True,
@@ -1646,15 +1678,15 @@ class TurkishCompositionalSemanticsEngine:
                     state.node_trace,
                     raw_tokens=raw_tokens,
                     assigned_sel=assigned_sel,
-                    title_indices=title_indices,
-                    unconditional_title_indices=unconditional_title_indices,
+                    title_indices=eff_title_indices,
+                    unconditional_title_indices=eff_uncond_title_indices,
                 )
                 slots, slot_summary = self._extract_semantic_slots(
                     state.node_trace,
                     raw_tokens=raw_tokens,
                     norm_tokens=norm_tokens,
                     assigned_sel=assigned_sel,
-                    title_indices=title_indices,
+                    title_indices=eff_title_indices,
                 )
                 evaluated_pool.append(
                     (
@@ -1668,6 +1700,7 @@ class TurkishCompositionalSemanticsEngine:
                         stage1_violation,
                         slots,
                         slot_summary,
+                        eff_title_indices,
                     )
                 )
 
@@ -1683,7 +1716,7 @@ class TurkishCompositionalSemanticsEngine:
         eliminated_dtos: list[EliminatedSemanticCandidate] = []
         seen_elim_brackets: set[str] = set()
         for row in eliminated_rows:
-            tree_e, _sel, _ma, _lg, _la, _cp, _st, viol, slots_e, _ss = row
+            tree_e, _sel, _ma, _lg, _la, _cp, _st, viol, slots_e, _ss, _eti = row
             assert viol is not None
             br = tree_e.format_brackets()
             if br in seen_elim_brackets:
@@ -1739,6 +1772,7 @@ class TurkishCompositionalSemanticsEngine:
             _viol,
             slots,
             slot_summary,
+            eff_title_indices,
         ) in surviving_pool:
             assert state.node_trace is not None
 
@@ -1790,18 +1824,18 @@ class TurkishCompositionalSemanticsEngine:
             # Stage 3A: Titled-person entity cohesion scoring
             entity_cohesion_bonus = 0.0
             cohesion_notes: list[str] = []
-            if title_indices and titled_person_indices:
+            if eff_title_indices and titled_person_indices:
                 all_nodes = tree.collect_all_nodes()
                 node_span_set = {(n.start_token, n.end_token) for n in all_nodes}
                 sorted_titles = sorted(
-                    i for i in title_indices if clause_start <= i < clause_end
+                    i for i in eff_title_indices if clause_start <= i < clause_end
                 )
                 visited_p: set[int] = set()
                 for t_idx in sorted_titles:
                     if t_idx in visited_p:
                         continue
                     t_end = t_idx + 1
-                    while t_end in title_indices:
+                    while t_end in eff_title_indices:
                         visited_p.add(t_end)
                         t_end += 1
                     p_end = t_end
@@ -1854,7 +1888,7 @@ class TurkishCompositionalSemanticsEngine:
                 raw_tokens=raw_tokens,
                 norm_tokens=norm_tokens,
                 assigned_sel=assigned_sel,
-                title_indices=title_indices,
+                title_indices=eff_title_indices,
             )
             cascade_notes.extend(stage3_notes)
 

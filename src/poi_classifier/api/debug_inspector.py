@@ -28,6 +28,10 @@ from poi_classifier.api.component_workbench import (
 )
 from poi_classifier.api.phrase_analyzer import _get_inducer
 from poi_classifier.concept_extraction.phrase import TOKEN_PATTERN
+from poi_classifier.domain.semantic_world_reasoner import (
+    MarginalizedSemanticInference,
+    ProbabilisticSemanticWorldReasoner,
+)
 from poi_classifier.domain.turkish_morphosyntax import (
     LOANWORD_NORMALIZATION_MAP,
     SURFACE_CANONICAL_TO_FUNCTIONS,
@@ -3305,6 +3309,90 @@ class SemanticCandidateDebugDTO(BaseModel):
     semantic_tree: SemanticTreeNodeDebugDTO
 
 
+class LogicalPredicateDebugDTO(BaseModel):
+    predicate: str
+    args: list[str] = Field(default_factory=list)
+    negated: bool = False
+    notation: str
+    explanation_tr: str = ""
+
+
+class PropagatedTraitDebugDTO(BaseModel):
+    axis: str
+    axis_label_tr: str
+    value: float
+    source_span: str
+    source_role: str
+    transmission_alpha: float
+    explanation_tr: str
+
+
+class VenueHypothesisDebugDTO(BaseModel):
+    concept_id: str
+    label_tr: str
+    probability: float
+    prior_prob: float
+    compatibility_delta: float
+    is_dynamic_specialization: bool = False
+    rationale_tr: str = ""
+
+
+class WorldFactorDebugDTO(BaseModel):
+    factor_code: str
+    delta: float
+    explanation_tr: str
+
+
+class EliminatedSemanticWorldDebugDTO(BaseModel):
+    world_label_tr: str
+    source_brackets: str
+    branch_kind: str
+    rule_code: str
+    reason_tr: str
+
+
+class SemanticWorldDebugDTO(BaseModel):
+    world_rank: int
+    world_id: str
+    source_candidate_rank: int
+    source_brackets: str
+    source_root_rule: str
+    branch_kind: str
+    branch_label_tr: str
+    has_proper_name: bool
+    proper_name_text: str | None = None
+    owner_entity_text: str | None = None
+    specializing_subject: str | None = None
+    head_label_tr: str
+    construction_prior_id: str | None = None
+    construction_sample_n: int = 0
+    predicates: list[LogicalPredicateDebugDTO] = Field(default_factory=list)
+    propagated_traits: list[PropagatedTraitDebugDTO] = Field(default_factory=list)
+    venue_distribution: list[VenueHypothesisDebugDTO] = Field(default_factory=list)
+    factors: list[WorldFactorDebugDTO] = Field(default_factory=list)
+    world_log_score: float
+    world_posterior: float
+    gloss_tr: str
+    plausibility_tier: Literal["high", "medium", "low_rare"]
+
+
+class MarginalizedSemanticInferenceDebugDTO(BaseModel):
+    total_worlds_generated: int = 0
+    eliminated_worlds_count: int = 0
+    surviving_worlds_count: int = 0
+    named_venue_probability: float = 0.0
+    unnamed_venue_probability: float = 0.0
+    dominant_proper_name: str | None = None
+    marginalized_venues: list[VenueHypothesisDebugDTO] = Field(default_factory=list)
+    worlds: list[SemanticWorldDebugDTO] = Field(default_factory=list)
+    eliminated_worlds: list[EliminatedSemanticWorldDebugDTO] = Field(default_factory=list)
+    consensus_kind: Literal[
+        "reinforcing_consensus", "competing_worlds", "single_dominant", "location_only"
+    ] = "single_dominant"
+    consensus_summary_tr: str = ""
+    executive_interpretation_tr: str = ""
+
+
 class SemanticsDebugResponse(BaseModel):
     raw_text: str
     grammar_mode_requested: Literal["auto", "strict", "relaxed"]
@@ -3325,6 +3413,7 @@ class SemanticsDebugResponse(BaseModel):
     )
     semantic_reading_groups: list[SemanticReadingGroupDebugDTO] = Field(default_factory=list)
     eliminated_candidates: list[EliminatedSemanticCandidateDebugDTO] = Field(default_factory=list)
+    world_inference: MarginalizedSemanticInferenceDebugDTO | None = None
     timings_ms: SemanticsDebugTimingsDTO
     token_provenance_and_wsd: list[TokenProvenanceAndWSDDTO] = Field(default_factory=list)
     candidates: list[SemanticCandidateDebugDTO] = Field(default_factory=list)
@@ -4107,6 +4196,116 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         handoff_note_tr=handoff_note,
     )
 
+    # Stage 3B-Logic: 4-Stage Probabilistic Logical Reasoning & Semantic Worlds
+    world_reasoner = ProbabilisticSemanticWorldReasoner()
+    world_inf: MarginalizedSemanticInference = world_reasoner.reason(
+        evaluated_all,
+        raw_tokens=raw_tokens,
+        norm_tokens=norm_tokens,
+        raw_hyps_per_token=raw_hyps_per_token,
+        candidate_title_indices=title_indices,
+        unconditional_title_indices=unconditional_title_indices,
+        candidate_toponym_indices=toponym_indices,
+    )
+    world_inf_dto = MarginalizedSemanticInferenceDebugDTO(
+        total_worlds_generated=world_inf.total_worlds_generated,
+        eliminated_worlds_count=world_inf.eliminated_worlds_count,
+        surviving_worlds_count=world_inf.surviving_worlds_count,
+        named_venue_probability=world_inf.named_venue_probability,
+        unnamed_venue_probability=world_inf.unnamed_venue_probability,
+        dominant_proper_name=world_inf.dominant_proper_name,
+        marginalized_venues=[
+            VenueHypothesisDebugDTO(
+                concept_id=v.concept_id,
+                label_tr=v.label_tr,
+                probability=v.probability,
+                prior_prob=v.prior_prob,
+                compatibility_delta=v.compatibility_delta,
+                is_dynamic_specialization=v.is_dynamic_specialization,
+                rationale_tr=v.rationale_tr,
+            )
+            for v in world_inf.marginalized_venues
+        ],
+        worlds=[
+            SemanticWorldDebugDTO(
+                world_rank=w.world_rank,
+                world_id=w.world_id,
+                source_candidate_rank=w.source_candidate_rank,
+                source_brackets=w.source_brackets,
+                source_root_rule=w.source_root_rule,
+                branch_kind=w.branch_kind,
+                branch_label_tr=w.branch_label_tr,
+                has_proper_name=w.has_proper_name,
+                proper_name_text=w.proper_name_text,
+                owner_entity_text=w.owner_entity_text,
+                specializing_subject=w.specializing_subject,
+                head_label_tr=w.head_label_tr,
+                construction_prior_id=w.construction_prior_id,
+                construction_sample_n=w.construction_sample_n,
+                predicates=[
+                    LogicalPredicateDebugDTO(
+                        predicate=pr.predicate,
+                        args=list(pr.args),
+                        negated=pr.negated,
+                        notation=pr.notation,
+                        explanation_tr=pr.explanation_tr,
+                    )
+                    for pr in w.predicates
+                ],
+                propagated_traits=[
+                    PropagatedTraitDebugDTO(
+                        axis=tr.axis,
+                        axis_label_tr=tr.axis_label_tr,
+                        value=tr.value,
+                        source_span=tr.source_span,
+                        source_role=tr.source_role,
+                        transmission_alpha=tr.transmission_alpha,
+                        explanation_tr=tr.explanation_tr,
+                    )
+                    for tr in w.propagated_traits
+                ],
+                venue_distribution=[
+                    VenueHypothesisDebugDTO(
+                        concept_id=v.concept_id,
+                        label_tr=v.label_tr,
+                        probability=v.probability,
+                        prior_prob=v.prior_prob,
+                        compatibility_delta=v.compatibility_delta,
+                        is_dynamic_specialization=v.is_dynamic_specialization,
+                        rationale_tr=v.rationale_tr,
+                    )
+                    for v in w.venue_distribution
+                ],
+                factors=[
+                    WorldFactorDebugDTO(
+                        factor_code=f.factor_code,
+                        delta=f.delta,
+                        explanation_tr=f.explanation_tr,
+                    )
+                    for f in w.factors
+                ],
+                world_log_score=w.world_log_score,
+                world_posterior=w.world_posterior,
+                gloss_tr=w.gloss_tr,
+                plausibility_tier=w.plausibility_tier,
+            )
+            for w in world_inf.worlds
+        ],
+        eliminated_worlds=[
+            EliminatedSemanticWorldDebugDTO(
+                world_label_tr=ew.world_label_tr,
+                source_brackets=ew.source_brackets,
+                branch_kind=ew.branch_kind,
+                rule_code=ew.rule_code,
+                reason_tr=ew.reason_tr,
+            )
+            for ew in world_inf.eliminated_worlds
+        ],
+        consensus_kind=world_inf.consensus_kind,
+        consensus_summary_tr=world_inf.consensus_summary_tr,
+        executive_interpretation_tr=world_inf.executive_interpretation_tr,
+    )
+
     total_ms = (perf_counter() - t_start) * 1000.0
     return SemanticsDebugResponse(
         raw_text=text,
@@ -4126,6 +4325,7 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
         cascade_summary=cascade_summary,
         semantic_reading_groups=reading_group_dtos,
         eliminated_candidates=elim_dtos,
+        world_inference=world_inf_dto,
         timings_ms=SemanticsDebugTimingsDTO(
             morphology_ms=round(morph_ms, 3),
             cyk_ms=round(cyk_ms, 3),
