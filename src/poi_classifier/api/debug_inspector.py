@@ -81,6 +81,7 @@ from poi_classifier.domain.turkish_np_grammar import (
     _COORDINATOR_SURFACES,
     _ILE_SURFACES,
     _NON_GEN_CASE_FUNCTIONS,
+    _PERSONAL_POSS_FUNCTIONS,
     _RELAXED_BINARY_RULES_MULTI,
     _SHORT_ASCII_SPATIAL_SURFACES,
     _STRICT_BINARY_RULES_MULTI,
@@ -1584,6 +1585,7 @@ def inspect_morphology_debug(payload: MorphologyDebugRequest) -> MorphologyDebug
 
 CYK_CATEGORY_LABELS_TR: dict[str, str] = {
     "NP_BARE": "Yalın Ad / Niteleyici Öbeği",
+    "NP_POSS_PERS": "1./2. Kişi İyelikli Ad (-m/-n/-mIz/-nIz)",
     "N_POSS3": "3T İyelikli Tamlanan (-(s)I)",
     "NP_GEN": "İlgi Ekli Tamlayan (-(n)In)",
     "NP_POSS": "İyelikli İsim Tamlaması",
@@ -2014,11 +2016,21 @@ def _audit_leaf_categories(
             _license("N_POSS3", w, chain_str)
             assigned = "N_POSS3"
             reason = "3. tekil iyelik (-(s)I), dış durum eki yok → zorunlu sol tamlayanlı tamlanan (N_POSS3)."
+        elif (funcs & _PERSONAL_POSS_FUNCTIONS) and not h.has_possessive_3sg and not (
+            funcs & _CASE_SUFFIX_FUNCTIONS
+        ):
+            _license("NP_POSS_PERS", w, chain_str)
+            assigned = "NP_POSS_PERS"
+            reason = "1./2. kişi iyelik eki (-m/-n/-mIz/-nIz), dış durum eki yok → kişi iyelikli ad (NP_POSS_PERS)."
         elif h.effective_pos == "VERB" and not (funcs & _CASE_SUFFIX_FUNCTIONS):
             _license("VERB_HEAD", w, chain_str)
             assigned = "VERB_HEAD"
             reason = "Fiil kökü/gövdesi (etkin POS=VERB) → eylem başı (VERB_HEAD)."
-        elif not h.has_possessive_3sg and not (funcs & _CASE_SUFFIX_FUNCTIONS):
+        elif (
+            not h.has_possessive_3sg
+            and not (funcs & _PERSONAL_POSS_FUNCTIONS)
+            and not (funcs & _CASE_SUFFIX_FUNCTIONS)
+        ):
             _license("NP_BARE", w, chain_str)
             bare_pos_set.add(h.effective_pos)
             assigned = "NP_BARE"
@@ -2059,7 +2071,7 @@ def _audit_leaf_categories(
     ):
         valid_hyps = [
             h
-            for h in source_hyps
+            for h in raw_hyps
             if h.morphotactic_prob >= 0.25 and h.combined_word_prob >= 0.05
         ]
         has_exact_root = any(not h.applied_suffixes for h in valid_hyps)
@@ -2074,7 +2086,12 @@ def _audit_leaf_categories(
             for h in valid_hyps
         )
         if valid_hyps and not has_exact_root and not has_core_head_or_concept:
-            open_w = 0.15 if (raw_token[:1].isupper()) else 0.10
+            if cats == {"NP_POSS_PERS"} and raw_token[:1].isupper():
+                open_w = 0.45
+            elif raw_token[:1].isupper():
+                open_w = 0.15
+            else:
+                open_w = 0.10
             _license("NP_BARE", open_w, f"{raw_token}[PROPER_OR_OOV]")
             evidence.append(
                 LeafCategoryEvidenceDTO(
@@ -2083,8 +2100,9 @@ def _audit_leaf_categories(
                     assigned_category="NP_BARE",
                     status="licensed",
                     reason_tr=(
-                        "Açık sınıf özel ad yumuşatması: tam eksiz sözlük kökü olmayan ve yalnızca "
-                        "durum ekli ayrışan sözcük için (ör. 'Emre') özel ad NP_BARE adayı açıldı."
+                        "Açık sınıf özel ad yumuşatması: tam eksiz sözlük kökü olmayan, yalnızca "
+                        "kişi iyeliği veya durum ekiyle ayrışan sözcük için (ör. 'Hasan', 'Emre') "
+                        "bölünmemiş özel ad NP_BARE adayı açıldı."
                     ),
                 )
             )
@@ -2110,27 +2128,28 @@ def _audit_leaf_categories(
     is_adj_only = bool(bare_pos_set) and bare_pos_set == {"ADJ"} and "N_POSS3" not in cats
     order: dict[NPCategory, int] = {
         "NP_BARE": 0,
-        "N_POSS3": 1,
-        "NP_GEN": 2,
-        "NP_POSS": 3,
-        "N_SPATIAL_REL": 4,
-        "ADJP_REL": 5,
-        "NP_LOC": 6,
-        "NP_ACC": 7,
-        "NP_DAT": 8,
-        "NP_ABL": 9,
-        "PP_DIR_RANGE": 10,
-        "PP_SPATIAL": 11,
-        "CONJ": 12,
-        "POSTP_INST": 13,
-        "PP_INST": 14,
-        "COORD_TAIL_BARE": 15,
-        "COORD_TAIL_POSS": 16,
-        "NP_COORD_BARE": 17,
-        "NP_COORD_MULTI": 18,
-        "POI_PHRASE": 19,
-        "VERB_HEAD": 20,
-        "VP": 21,
+        "NP_POSS_PERS": 1,
+        "N_POSS3": 2,
+        "NP_GEN": 3,
+        "NP_POSS": 4,
+        "N_SPATIAL_REL": 5,
+        "ADJP_REL": 6,
+        "NP_LOC": 7,
+        "NP_ACC": 8,
+        "NP_DAT": 9,
+        "NP_ABL": 10,
+        "PP_DIR_RANGE": 11,
+        "PP_SPATIAL": 12,
+        "CONJ": 13,
+        "POSTP_INST": 14,
+        "PP_INST": 15,
+        "COORD_TAIL_BARE": 16,
+        "COORD_TAIL_POSS": 17,
+        "NP_COORD_BARE": 18,
+        "NP_COORD_MULTI": 19,
+        "POI_PHRASE": 20,
+        "VERB_HEAD": 21,
+        "VP": 22,
     }
     sorted_cats = tuple(sorted(cats, key=lambda c: order[c]))
     max_mass = max((cat_mass.get(c, 0.0) for c in sorted_cats), default=1.0) or 1.0
@@ -2519,8 +2538,8 @@ def _run_cyk_with_chart_trace(
     tiers: list[tuple[int, list[NPCategory], str, bool]] = [
         (
             1,
-            ["POI_PHRASE", "NP_POSS", "NP_COORD_MULTI", "NP_BARE", "VP"],
-            "Tüm geçerli tam öbek kökleri birlikte korunur (konum eklentili, tamlama, eşgüdüm, yalın ad, durum-ekli eylem)",
+            ["POI_PHRASE", "NP_POSS", "NP_COORD_MULTI", "NP_BARE", "NP_POSS_PERS", "VP"],
+            "Tüm geçerli tam öbek kökleri birlikte korunur (konum eklentili, tamlama, eşgüdüm, yalın ad, kişi iyelikli ad, durum-ekli eylem)",
             True,
         ),
         (

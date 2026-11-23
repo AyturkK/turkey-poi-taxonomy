@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 NPCategory = Literal[
     "N_POSS3",
     "NP_BARE",
+    "NP_POSS_PERS",
     "NP_GEN",
     "NP_POSS",
     "N_SPATIAL_REL",
@@ -80,6 +81,7 @@ NPCategory = Literal[
 
 GrammarRuleName = Literal[
     "LEX_BARE",
+    "LEX_POSS_PERS",
     "LEX_POSS3",
     "LEX_GEN",
     "LEX_SPATIAL_REL",
@@ -93,6 +95,8 @@ GrammarRuleName = Literal[
     "LEX_NP_INST",
     "LEX_VERB",
     "BARE_MODIFICATION",
+    "PERS_POSS_MODIFICATION",
+    "PERS_POSS_HEAD_MOD",
     "GEN_MODIFICATION",
     "INDEFINITE_COMPOUND",
     "DEFINITE_COMPOUND",
@@ -131,6 +135,7 @@ GrammarRuleName = Literal[
 
 GRAMMAR_RULE_LABELS_TR: dict[GrammarRuleName, str] = {
     "LEX_BARE": "Yalın Ad / Sözcük",
+    "LEX_POSS_PERS": "1./2. Kişi İyelikli Ad (-m/-n/-mIz/-nIz)",
     "LEX_POSS3": "İyelikli Tamlanan (-(s)I)",
     "LEX_GEN": "İlgi Ekli Tamlayan (-(n)In)",
     "LEX_SPATIAL_REL": "Konum İlişki Başı (karşısında/yanındaki/arkası)",
@@ -144,6 +149,8 @@ GRAMMAR_RULE_LABELS_TR: dict[GrammarRuleName, str] = {
     "LEX_NP_INST": "Vasıta Ekli Ad (-(y)lA)",
     "LEX_VERB": "Eylem Başı (Fiil)",
     "BARE_MODIFICATION": "Takısız / Sıfat / Özel Ad Öbeği",
+    "PERS_POSS_MODIFICATION": "Kişi İyelikli Tamlayan + Ad Öbeği",
+    "PERS_POSS_HEAD_MOD": "Ad + 1./2. Kişi İyelikli Baş",
     "GEN_MODIFICATION": "İlgi Ekli Tamlayan Öbeği",
     "INDEFINITE_COMPOUND": "Belirtisiz İsim Tamlaması",
     "DEFINITE_COMPOUND": "Belirtili İsim Tamlaması",
@@ -185,6 +192,9 @@ _CASE_SUFFIX_FUNCTIONS: frozenset[str] = frozenset(
 )
 _NON_GEN_CASE_FUNCTIONS: frozenset[str] = frozenset(
     {"ACCUSATIVE", "DATIVE", "LOCATIVE", "ABLATIVE", "INSTRUMENTAL"}
+)
+_PERSONAL_POSS_FUNCTIONS: frozenset[str] = frozenset(
+    {"POSSESSIVE_1SG", "POSSESSIVE_2SG", "POSSESSIVE_1PL", "POSSESSIVE_2PL"}
 )
 _APOSTROPHE_GENITIVE_SURFACES: frozenset[str] = frozenset(
     {"ın", "in", "un", "ün", "nın", "nin", "nun", "nün"}
@@ -407,6 +417,20 @@ _STRICT_BINARY_RULES_MULTI: dict[
     ("NP_GEN", "NP_POSS"): (("NP_POSS", "CHAINED_DEFINITE_COMPOUND", 0.97),),
     ("NP_POSS", "NP_POSS"): (("NP_POSS", "CHAINED_DOUBLE_COMPOUND", 0.96),),
 
+    # --- 1B. 1st/2nd-Person Possessive Nominals (NP_POSS_PERS: "Evim Emlak", "Köyümüz Lokantası", "Güzel Evim") ---
+    ("NP_POSS_PERS", "NP_BARE"): (("NP_BARE", "PERS_POSS_MODIFICATION", 0.82),),
+    ("NP_POSS_PERS", "N_POSS3"): (("NP_POSS", "INDEFINITE_COMPOUND", 0.88),),
+    ("NP_POSS_PERS", "NP_POSS"): (("NP_POSS", "CHAINED_RIGHT_COMPOUND", 0.84),),
+    ("NP_POSS_PERS", "N_SPATIAL_REL"): (("PP_SPATIAL", "SPATIAL_PP", 0.92),),
+    ("NP_POSS_PERS", "ADJP_REL"): (("PP_SPATIAL", "SPATIAL_REL_MOD", 0.92),),
+    ("NP_POSS_PERS", "POSTP_INST"): (("PP_INST", "INST_PP", 0.92),),
+    ("NP_POSS_PERS", "VERB_HEAD"): (("VP", "BARE_COMP_VERB", 0.84),),
+    ("NP_GEN", "NP_POSS_PERS"): (("NP_POSS", "DEFINITE_COMPOUND", 0.96),),
+    ("NP_BARE", "NP_POSS_PERS"): (("NP_POSS_PERS", "PERS_POSS_HEAD_MOD", 0.74),),
+    ("PP_SPATIAL", "NP_POSS_PERS"): (("POI_PHRASE", "POI_SPATIAL_LEFT", 0.90),),
+    ("ADJP_REL", "NP_POSS_PERS"): (("POI_PHRASE", "POI_SPATIAL_LEFT", 0.88),),
+    ("NP_POSS_PERS", "PP_SPATIAL"): (("POI_PHRASE", "POI_SPATIAL_RIGHT", 0.90),),
+
     # --- 2. Turkish Spatial / Postpositional Adjuncts (PP_SPATIAL & ADJP_REL) ---
     # Landmark NP + Spatial Relator ("Yatağan devlet hastanesi karşısında", "Adliye karşısı",
     # "Migros yanındaki", "Havalimanı içindeki", "Eski hastane arkası")
@@ -626,9 +650,17 @@ def _infer_leaf_categories(
             _license("NP_ACC", w, chain)
         elif h.has_possessive_3sg and not (funcs & _NON_GEN_CASE_FUNCTIONS):
             _license("N_POSS3", w, chain)
+        elif (funcs & _PERSONAL_POSS_FUNCTIONS) and not h.has_possessive_3sg and not (
+            funcs & _CASE_SUFFIX_FUNCTIONS
+        ):
+            _license("NP_POSS_PERS", w, chain)
         elif h.effective_pos == "VERB" and not (funcs & _CASE_SUFFIX_FUNCTIONS):
             _license("VERB_HEAD", w, chain)
-        elif not h.has_possessive_3sg and not (funcs & _CASE_SUFFIX_FUNCTIONS):
+        elif (
+            not h.has_possessive_3sg
+            and not (funcs & _PERSONAL_POSS_FUNCTIONS)
+            and not (funcs & _CASE_SUFFIX_FUNCTIONS)
+        ):
             _license("NP_BARE", w, chain)
             bare_pos_set.add(h.effective_pos)
 
@@ -636,11 +668,12 @@ def _infer_leaf_categories(
         _license("NP_BARE", 1.0, f"{raw_token}[OOV]")
 
     # Open-class proper-noun / OOV smoothing law:
-    # Proper names are an open class in Turkish (e.g. "Emre" accidentally matching
-    # "emir + -e[DATIVE]"). When a non-exact word has ONLY oblique case splits on
-    # ungrounded non-head stems (and is NOT an N_POSS3 compound head like "Hastanesi"),
-    # also license an unsegmented NP_BARE open-class stem so Layer 3A never blocks valid
-    # proper-name parses (e.g. "Haşlamacı Emre", "Emre Market").
+    # Proper names are an open class in Turkish (e.g. "Hasan" accidentally matching
+    # "hasa + -n[2SG]", "Emre" accidentally matching "emir + -e[DATIVE]"). When a non-exact
+    # word has ONLY personal-possessive or oblique-case splits on ungrounded non-head stems
+    # (and is NOT an N_POSS3 compound head like "Hastanesi"), also license an unsegmented
+    # NP_BARE open-class stem so Layer 3A cleanly distinguishes proper-name NP_BARE from
+    # inflected NP_POSS_PERS / NP_DAT!
     if (
         cats
         and "NP_BARE" not in cats
@@ -664,7 +697,12 @@ def _infer_leaf_categories(
             for h in valid_hyps
         )
         if valid_hyps and not has_exact_root and not has_core_head_or_concept:
-            open_w = 0.15 if (raw_token[:1].isupper()) else 0.10
+            if cats == {"NP_POSS_PERS"} and raw_token[:1].isupper():
+                open_w = 0.45
+            elif raw_token[:1].isupper():
+                open_w = 0.15
+            else:
+                open_w = 0.10
             _license("NP_BARE", open_w, f"{raw_token}[PROPER_OR_OOV]")
 
     # Universal Turkish positional law: a clause-initial word has no left tamlayan,
@@ -680,27 +718,28 @@ def _infer_leaf_categories(
     is_adj_only = bool(bare_pos_set) and bare_pos_set == {"ADJ"} and "N_POSS3" not in cats
     order: dict[NPCategory, int] = {
         "NP_BARE": 0,
-        "N_POSS3": 1,
-        "NP_GEN": 2,
-        "NP_POSS": 3,
-        "N_SPATIAL_REL": 4,
-        "ADJP_REL": 5,
-        "NP_LOC": 6,
-        "NP_ACC": 7,
-        "NP_DAT": 8,
-        "NP_ABL": 9,
-        "PP_DIR_RANGE": 10,
-        "PP_SPATIAL": 11,
-        "CONJ": 12,
-        "POSTP_INST": 13,
-        "PP_INST": 14,
-        "COORD_TAIL_BARE": 15,
-        "COORD_TAIL_POSS": 16,
-        "NP_COORD_BARE": 17,
-        "NP_COORD_MULTI": 18,
-        "POI_PHRASE": 19,
-        "VERB_HEAD": 20,
-        "VP": 21,
+        "NP_POSS_PERS": 1,
+        "N_POSS3": 2,
+        "NP_GEN": 3,
+        "NP_POSS": 4,
+        "N_SPATIAL_REL": 5,
+        "ADJP_REL": 6,
+        "NP_LOC": 7,
+        "NP_ACC": 8,
+        "NP_DAT": 9,
+        "NP_ABL": 10,
+        "PP_DIR_RANGE": 11,
+        "PP_SPATIAL": 12,
+        "CONJ": 13,
+        "POSTP_INST": 14,
+        "PP_INST": 15,
+        "COORD_TAIL_BARE": 16,
+        "COORD_TAIL_POSS": 17,
+        "NP_COORD_BARE": 18,
+        "NP_COORD_MULTI": 19,
+        "POI_PHRASE": 20,
+        "VERB_HEAD": 21,
+        "VP": 22,
     }
     sorted_cats = tuple(sorted(cats, key=lambda c: order[c]))
 
@@ -883,6 +922,8 @@ class TurkishNPChartParser:
             return "LEX_GEN"
         if cat == "N_POSS3":
             return "LEX_POSS3"
+        if cat == "NP_POSS_PERS":
+            return "LEX_POSS_PERS"
         if cat == "N_SPATIAL_REL":
             return "LEX_SPATIAL_REL"
         if cat == "ADJP_REL":
@@ -1056,7 +1097,7 @@ class TurkishNPChartParser:
         # an ambiguous token (e.g. "Usta" = usta[NOUN] vs us+-ta[LOC], "Hasta" = hasta vs
         # has+-ta[LOC], "Sucu Ali" = NP_BARE vs al+-ı[POSS3]) also licenses a POI_PHRASE
         # or NP_POSS reading! Layer 3B resolves them semantically.
-        for primary_cat in ("POI_PHRASE", "NP_POSS", "NP_COORD_MULTI", "NP_BARE"):
+        for primary_cat in ("POI_PHRASE", "NP_POSS", "NP_COORD_MULTI", "NP_BARE", "NP_POSS_PERS"):
             if primary_cat in top_cell:
                 root_pairs.extend(top_cell[primary_cat])
         if "VP" in top_cell:

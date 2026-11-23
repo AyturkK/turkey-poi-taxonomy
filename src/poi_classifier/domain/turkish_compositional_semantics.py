@@ -668,16 +668,20 @@ class TurkishCompositionalSemanticsEngine:
             return "RELATIONAL_KI" in funcs
         if category == "VERB_HEAD":
             return hyp.effective_pos == "VERB"
+        pers_poss = {"POSSESSIVE_1SG", "POSSESSIVE_2SG", "POSSESSIVE_1PL", "POSSESSIVE_2PL"}
+        non_bare = {
+            "GENITIVE",
+            "ACCUSATIVE",
+            "DATIVE",
+            "LOCATIVE",
+            "ABLATIVE",
+            "INSTRUMENTAL",
+            "POSSESSIVE_3SG",
+            *pers_poss,
+        }
+        if category == "NP_POSS_PERS":
+            return bool(funcs & pers_poss) and not (funcs & (non_bare - pers_poss))
         if category == "NP_BARE":
-            non_bare = {
-                "GENITIVE",
-                "ACCUSATIVE",
-                "DATIVE",
-                "LOCATIVE",
-                "ABLATIVE",
-                "INSTRUMENTAL",
-                "POSSESSIVE_3SG",
-            }
             return not (funcs & non_bare)
         return True
 

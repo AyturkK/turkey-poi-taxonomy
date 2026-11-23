@@ -1263,15 +1263,38 @@ def test_step1_clean_upstream_handoff_no_root_pruning_or_prelocking() -> None:
     #    - "Haşlamacı Emre" parses cleanly via open-class Emre[PROPER_OR_OOV] (not 0 parses!)
     #    - "Berber Sinan" rejects morphotactically invalid sına[VERB]+-n (morph_prob=0.001)
     haslamaci = inspect_semantics_debug(SemanticsDebugRequest(text="Haşlamacı Hasan"))
+    assert haslamaci.token_provenance_and_wsd[1].cyk_assigned_categories == [
+        "NP_BARE",
+        "NP_POSS_PERS",
+    ]
     assert len(haslamaci.candidates) == 3
     top_h = haslamaci.candidates[0]
+    assert top_h.root_category == "NP_BARE"
     assert top_h.semantic_slots[1].slot_kind == "PERSON_NAME"
     assert any(
         m.annotated_chain == "Hasan[PROPER_OR_OOV]" for m in top_h.leaf_morph_assignments
     )
     for alt_h in haslamaci.candidates[1:]:
+        assert alt_h.root_category == "NP_POSS_PERS"
         assert alt_h.semantic_slots[1].slot_kind != "PERSON_NAME"
         assert alt_h.semantic_slots[1].slot_label_tr == "İyelikli Ad (1./2. Kişi)"
+
+    # Genuine 1st/2nd-person possessive POIs parse cleanly via NP_POSS_PERS rules
+    evim = inspect_semantics_debug(SemanticsDebugRequest(text="Evim Emlak"))
+    assert evim.token_provenance_and_wsd[0].cyk_assigned_categories == ["NP_POSS_PERS"]
+    assert evim.candidates[0].root_rule == "PERS_POSS_MODIFICATION"
+    koyumuz = inspect_semantics_debug(SemanticsDebugRequest(text="Köyümüz Lokantası"))
+    assert koyumuz.token_provenance_and_wsd[0].cyk_assigned_categories == ["NP_POSS_PERS"]
+    assert koyumuz.candidates[0].root_rule == "INDEFINITE_COMPOUND"
+
+    # Stage-2 CYK debug endpoint mirrors NP_POSS_PERS + open-class NP_BARE identically
+    from poi_classifier.api.debug_inspector import CYKDebugRequest, inspect_cyk_debug
+
+    cyk_hasan = inspect_cyk_debug(CYKDebugRequest(text="Haşlamacı Hasan"))
+    assert cyk_hasan.atomic_units[1].categories == ["NP_BARE", "NP_POSS_PERS"]
+    assert {t.root_category for t in cyk_hasan.complete_trees} == {"NP_BARE", "NP_POSS_PERS"}
+    cyk_evim = inspect_cyk_debug(CYKDebugRequest(text="Evim Emlak"))
+    assert cyk_evim.atomic_units[0].categories == ["NP_POSS_PERS"]
 
     emre = inspect_semantics_debug(SemanticsDebugRequest(text="Haşlamacı Emre"))
     assert emre.candidates
