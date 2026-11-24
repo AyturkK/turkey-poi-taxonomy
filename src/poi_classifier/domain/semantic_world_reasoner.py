@@ -35,8 +35,9 @@ Strict architectural separation (zero per-word patches):
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
+import re
 from typing import TYPE_CHECKING, Literal
 
 from poi_classifier.domain.turkiye_ontology import (
@@ -497,6 +498,31 @@ EMPIRICAL_CONSTRUCTION_PRIORS: dict[str, EmpiricalConstructionPrior] = {
             ("public.services", 0.100),
         ),
     ),
+    "MOD_ATOLYESI": EmpiricalConstructionPrior(
+        construction_id="MOD_ATOLYESI",
+        label_tr="[Üretim / Zanaat] Atölyesi",
+        corpus_sample_n=6420,
+        corpus_source="AnythingPOI Türkiye v0.1 (2.2M POI)",
+        venue_priors=(
+            ("services.crafts_repair", 0.580),
+            ("culture.arts", 0.220),
+            ("education.courses", 0.120),
+            ("retail.stores", 0.080),
+        ),
+    ),
+    "MOD_SERVISI": EmpiricalConstructionPrior(
+        construction_id="MOD_SERVISI",
+        label_tr="[Bakım / Onarım] Servisi",
+        corpus_sample_n=14890,
+        corpus_source="AnythingPOI Türkiye v0.1 (2.2M POI)",
+        venue_priors=(
+            ("services.crafts_repair", 0.440),
+            ("services.automotive.repair", 0.280),
+            ("services.business.logistics", 0.140),
+            ("health.clinics", 0.080),
+            ("retail.stores", 0.060),
+        ),
+    ),
     "GENERIC_CONTAINER": EmpiricalConstructionPrior(
         construction_id="GENERIC_CONTAINER",
         label_tr="[Ad / Kişi] + Taşıyıcı Baş",
@@ -631,6 +657,7 @@ class SemanticWorld:
     named_instance_text: str | None = None
     has_toponym_anchor: bool = False
     toponym_anchor_text: str | None = None
+    supporting_brackets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -729,6 +756,140 @@ _SCHEDULE_RANK_QUALIFIER_WORDS: frozenset[str] = frozenset(
 _STATUS_ADJECTIVAL_AGENTIVE_SURFACES: frozenset[str] = frozenset(
     {"nöbetçi", "nobetci", "gezici", "geçici", "gecici", "kalıcı", "kalici"}
 )
+
+_PERSON_ROLE_PREFIX_LEMMAS: frozenset[str] = frozenset(
+    {
+        "şehit",
+        "sehit",
+        "gazi",
+        "polis",
+        "asker",
+        "subay",
+        "astsubay",
+        "uzman",
+        "çavuş",
+        "cavus",
+        "teğmen",
+        "tegmen",
+        "yüzbaşı",
+        "yuzbasi",
+        "binbaşı",
+        "binbasi",
+        "albay",
+        "general",
+        "doktor",
+        "dr",
+        "prof",
+        "profesör",
+        "profesor",
+        "doç",
+        "doc",
+        "avukat",
+        "av",
+        "mühendis",
+        "muhendis",
+        "mimar",
+        "öğretmen",
+        "ogretmen",
+        "imam",
+        "hacı",
+        "haci",
+        "hoca",
+        "usta",
+        "şef",
+        "sef",
+        "kalfa",
+        "reis",
+        "kaptan",
+    }
+)
+
+_DEMOGRAPHIC_AUDIENCE_LEMMAS: frozenset[str] = frozenset(
+    {
+        "çocuk",
+        "cocuk",
+        "bebek",
+        "kadın",
+        "kadin",
+        "erkek",
+        "bayan",
+        "bay",
+        "genç",
+        "genc",
+        "öğrenci",
+        "ogrenci",
+        "kız",
+        "kiz",
+        "yaşlı",
+        "yasli",
+        "emekli",
+        "engelli",
+        "aile",
+        "anne",
+    }
+)
+
+_SERVICE_ACTION_NOUN_LEMMAS: frozenset[str] = frozenset(
+    {
+        "tamir",
+        "bakım",
+        "bakim",
+        "onarım",
+        "onarim",
+        "montaj",
+        "nakliyat",
+        "nakliye",
+        "tadilat",
+        "tesisat",
+        "kurtarma",
+        "yıkama",
+        "yikama",
+        "doğrama",
+        "dograma",
+        "boyama",
+        "kaplama",
+        "temizleme",
+        "kiralama",
+    }
+)
+
+FrameKind = Literal[
+    "VENUE",
+    "PERSON_OR_PROPER",
+    "TITLE_PREFIX",
+    "QUALIFIER",
+    "TOPONYM",
+    "SERVICE_ACTION",
+    "DOMAIN_CONCEPT",
+    "SPATIAL_ADJUNCT",
+    "DIR_RANGE",
+]
+
+
+@dataclass(frozen=True)
+class CompositionalLogicalFrame:
+    """Bottom-up compositional logical state carried by a syntax subtree."""
+
+    start_token: int
+    end_token: int
+    raw_text: str
+    frame_kind: FrameKind
+    proper_name: str | None = None
+    owner_name: str | None = None
+    person_core_name: str | None = None
+    is_genitive_owner: bool = False
+    is_appositive_owner: bool = False
+    person_titles: tuple[str, ...] = ()
+    title_token_indices: frozenset[int] = frozenset()
+    qualifiers: tuple[tuple[str, str], ...] = ()  # (raw_text, norm_lemma)
+    has_non_manner_adj_homograph: bool = False
+    toponym_anchors: tuple[str, ...] = ()
+    origin_toponyms: tuple[str, ...] = ()
+    dir_ranges: tuple[str, ...] = ()
+    service_actions: tuple[tuple[str, str | None], ...] = ()
+    modified_prof_compound: str | None = None
+    inner_appositive_span: str | None = None
+    extra_right_stack_layers: int = 0
 
 
 class ProbabilisticSemanticWorldReasoner:
@@ -901,6 +1062,10 @@ class ProbabilisticSemanticWorldReasoner:
             return "MOD_BASKANLIGI"
         if hl == "merkez":
             return "MOD_MERKEZI"
+        if hl in {"atölye", "atolye"}:
+            return "MOD_ATOLYESI"
+        if hl == "servis":
+            return "MOD_SERVISI"
         return "GENERIC_CONTAINER"
 
     @staticmethod
@@ -1013,7 +1178,14 @@ class ProbabilisticSemanticWorldReasoner:
             la = morph_by_tok.get(k)
             if la is not None:
                 ch = getattr(la, "annotated_chain", "")
-                if "[PROPER_STEM]" in ch or "[PROPER_OR_OOV]" in ch:
+                is_oblique_adv = any(
+                    tag in ch for tag in ("[ABLATIVE]", "[DATIVE]", "[LOCATIVE]", "[INSTRUMENTAL]")
+                )
+                if (
+                    "[PROPER_STEM]" in ch
+                    or "[PROPER_OR_OOV]" in ch
+                    or ("[PROPER]" in ch and not (is_oblique_adv and "'" not in raw_tok))
+                ):
                     return False, ""
                 lem = normalize_label(getattr(la, "lemma", raw_n))
                 if (
@@ -1062,7 +1234,12 @@ class ProbabilisticSemanticWorldReasoner:
             la = morph_by_tok.get(k)
             if la is not None:
                 ch = getattr(la, "annotated_chain", "")
-                if "[PROPER_STEM]" in ch or "[PROPER_OR_OOV]" in ch or "[GENITIVE]" in ch:
+                if (
+                    "[PROPER]" in ch
+                    or "[PROPER_STEM]" in ch
+                    or "[PROPER_OR_OOV]" in ch
+                    or "[GENITIVE]" in ch
+                ):
                     return True
         return False
 
@@ -1142,29 +1319,44 @@ class ProbabilisticSemanticWorldReasoner:
 
         left_n = sem_tree.left
         right_n = sem_tree.right
-        head_lemma = right_n.head_lemma or normalize_label(right_n.raw_text)
-        head_surface = right_n.raw_text
-        mod_text = left_n.raw_text
-        mod_start = left_n.start_token
-        mod_end = left_n.end_token
-        mod_len = mod_end - mod_start
 
-        # Check if an outer proper/toponym prefix sits left of a 2-word inner pair
-        # (e.g. "[Marmara] [Oyuncak Marketi]" vs "[Oyuncak Marketi]")
+        # Strictly preserve constituent boundaries when unwrapping right-branching compounds:
+        # outer_brand is ALWAYS strictly the outer left constituent (never concatenated with
+        # deeper intermediate modifiers!). Any deeper right-spine modifiers between outer_brand
+        # and the innermost [inner_mod + head] pair are preserved as separate middle_mods.
         outer_brand: str | None = None
-        inner_mod_text = mod_text
-        inner_mod_idx = max(mod_start, mod_end - 1)
+        middle_mods: list[str] = []
         if (
-            mod_len == 1
-            and right_n.left is not None
+            right_n.left is not None
             and right_n.right is not None
-            and right_n.head_behavior == "POLYMORPHIC_COMMERCIAL"
+            and right_n.head_behavior in {"POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
         ):
-            outer_brand = mod_text
-            inner_mod_text = right_n.left.raw_text
-            inner_mod_idx = max(right_n.left.start_token, right_n.left.end_token - 1)
-            head_surface = right_n.right.raw_text
-            head_lemma = right_n.right.head_lemma or normalize_label(head_surface)
+            outer_brand = left_n.raw_text
+            cur_left = right_n.left
+            cur_right = right_n.right
+            while (
+                cur_right.left is not None
+                and cur_right.right is not None
+                and cur_right.head_behavior in {"POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
+            ):
+                middle_mods.append(cur_left.raw_text)
+                cur_left = cur_right.left
+                cur_right = cur_right.right
+        else:
+            cur_left = left_n
+            cur_right = right_n
+
+        outer_has_toponym = bool(
+            outer_brand
+            and any(
+                i in candidate_toponym_indices
+                for i in range(left_n.start_token, left_n.end_token)
+            )
+        )
+        inner_mod_text = cur_left.raw_text
+        inner_mod_idx = max(cur_left.start_token, cur_left.end_token - 1)
+        head_surface = cur_right.raw_text
+        head_lemma = cur_right.head_lemma or normalize_label(head_surface)
 
         morph_by_tok_rel = {la.token_index: la for la in cand.leaf_morph_assignments}
         inner_la = morph_by_tok_rel.get(inner_mod_idx)
@@ -1178,6 +1370,23 @@ class ProbabilisticSemanticWorldReasoner:
             if (inner_la is not None and getattr(inner_la, "lemma", ""))
             else mod_norm_fallback
         )
+        if (cur_left.end_token - cur_left.start_token) > 1:
+            kept_mod_tokens = [
+                raw_tokens[i]
+                for i in range(cur_left.start_token, cur_left.end_token)
+                if 0 <= i < len(raw_tokens)
+                and not any(
+                    tag in getattr(morph_by_tok_rel.get(i), "annotated_chain", "")
+                    for tag in ("[ABLATIVE]", "[DATIVE]", "[LOCATIVE]")
+                )
+            ]
+            mod_norm_display = (
+                normalize_label(" ".join(kept_mod_tokens))
+                if kept_mod_tokens
+                else mod_norm
+            )
+        else:
+            mod_norm_display = mod_norm
         mod_hyps = (
             raw_hyps_per_token[inner_mod_idx]
             if 0 <= inner_mod_idx < len(raw_hyps_per_token)
@@ -1245,7 +1454,7 @@ class ProbabilisticSemanticWorldReasoner:
             p_named = round(1.0 - p_spec, 4)
 
         default_head_label = self._label_for_concept(default_head_cid)
-        spec_cid = already_specialized_cid or f"retail.stores.specialty:{mod_norm}"
+        spec_cid = already_specialized_cid or f"retail.stores.specialty:{mod_norm_display.replace(' ', '_')}"
         spec_label = (
             self._label_for_concept(already_specialized_cid)
             if already_specialized_cid is not None
@@ -1261,13 +1470,24 @@ class ProbabilisticSemanticWorldReasoner:
             ),
             self._make_predicate(
                 "SATAR_SUNAR",
-                ("m", mod_norm),
+                ("m", mod_norm_display),
                 explanation_tr=(
                     f"'{inner_mod_text}' niteleyicisi, mekânın sattığı/sunduğu ürün veya alanı "
                     "özelleştiriyor (varsayılan süpermarket anlamı baskılandı)."
                 ),
             ),
         ]
+        for mm in middle_mods:
+            preds_a.append(
+                self._make_predicate(
+                    "NİTELER",
+                    ("m", normalize_label(mm)),
+                    explanation_tr=(
+                        f"'{mm}' iç içe sağ dalda '{inner_mod_text} {head_surface}' "
+                        "öbeğini ayrı bir sözdizimsel katmanda niteliyor."
+                    ),
+                )
+            )
         if outer_brand:
             preds_a.append(
                 self._make_predicate(
@@ -1276,9 +1496,16 @@ class ProbabilisticSemanticWorldReasoner:
                     explanation_tr=f"Dış tamlayan '{outer_brand}' işletmenin özel/marka adıdır.",
                 )
             )
-            gloss_a = (
-                f"Özel ismi '{outer_brand}' olan, {inner_mod_text.lower()} satan/sunan {head_lemma}."
-            )
+            if middle_mods:
+                mm_joined = ", ".join(f"'{m}'" for m in middle_mods)
+                gloss_a = (
+                    f"Özel ismi '{outer_brand}' olan, {mm_joined} niteleyicili "
+                    f"{inner_mod_text.lower()} satan/sunan {head_lemma}."
+                )
+            else:
+                gloss_a = (
+                    f"Özel ismi '{outer_brand}' olan, {inner_mod_text.lower()} satan/sunan {head_lemma}."
+                )
         else:
             preds_a.append(
                 self._make_predicate(
@@ -1324,7 +1551,8 @@ class ProbabilisticSemanticWorldReasoner:
         )
 
         # --- World B: NAMED_AS (Proper Brand Name + Default Commercial Sense) ---
-        brand_name = f"{outer_brand} {inner_mod_text}".strip() if outer_brand else inner_mod_text
+        brand_parts = [p for p in (outer_brand, *middle_mods, inner_mod_text) if p]
+        brand_name = " ".join(brand_parts).strip()
         preds_b = [
             self._make_predicate(
                 "TÜR",
@@ -1375,7 +1603,10 @@ class ProbabilisticSemanticWorldReasoner:
         constr_id = "MOD_MARKETI" if is_indefinite_poss else "MOD_MARKET"
         head_tag = "TİCARİ_BAŞ(+I)" if is_indefinite_poss else "TİCARİ_BAŞ"
         head_surf_norm = normalize_label(head_surface)
-        if outer_brand:
+        if outer_brand and middle_mods:
+            schema_a = f"[ÖZEL_AD + [ARA_NİTELEYİCİ + [ÜRÜN/ALAN + {head_tag}]]] → SATAR_SUNAR"
+            schema_b = f"[ÖZEL_AD + {head_tag}] → ÖZEL_MARKA"
+        elif outer_brand:
             schema_a = f"[ÖZEL_AD + [ÜRÜN/ALAN + {head_tag}]] → SATAR_SUNAR"
             schema_b = f"[ÖZEL_AD + {head_tag}] → ÖZEL_MARKA"
         else:
@@ -1400,10 +1631,10 @@ class ProbabilisticSemanticWorldReasoner:
         )
         concepts_a: list[tuple[str, str, str, str]] = [
             (
-                mod_norm,
+                mod_norm_display,
                 "PRODUCT_OR_DOMAIN",
                 "POLYMORPHIC_SPEC",
-                f"SATAR_SUNAR(m, {mod_norm})",
+                f"SATAR_SUNAR(m, {mod_norm_display})",
             ),
             (
                 normalize_label(f"{inner_mod_text} {head_surface}"),
@@ -1412,6 +1643,53 @@ class ProbabilisticSemanticWorldReasoner:
                 f'BİRLEŞİK_KAVRAM(m, "{normalize_label(f"{inner_mod_text} {head_surface}")}")',
             ),
         ]
+
+        nested_stack_mult = (0.55 ** len(middle_mods)) if (outer_brand and middle_mods) else 1.0
+        inner_mod_tok_len = cur_left.end_token - cur_left.start_token
+        bare_multi_mod_mult = (
+            (0.72 ** (inner_mod_tok_len - 1))
+            if (
+                inner_mod_tok_len > 1
+                and already_specialized_cid is None
+                and cur_left.category != "NP_POSS"
+            )
+            else 1.0
+        )
+        factors_a: list[WorldFactorContribution] = [
+            WorldFactorContribution(
+                factor_code="UPSTREAM_SYNTAX_POSTERIOR",
+                delta=round(math.log(base_w), 4),
+                explanation_tr=f"Katman 3A/3B kaynak ağaç olasılığı: %{base_w * 100:.1f}",
+            ),
+            WorldFactorContribution(
+                factor_code="MORPH_RELATION_PRIOR",
+                delta=round(math.log(max(p_spec, 1e-4)), 4),
+                explanation_tr=f"Uzmanlaşma ilişki öncülü (%{p_spec * 100:.0f}): {gram_note}",
+            ),
+        ]
+        if nested_stack_mult < 1.0:
+            factors_a.append(
+                WorldFactorContribution(
+                    factor_code="NESTED_RIGHT_STACK_PENALTY",
+                    delta=round(math.log(nested_stack_mult), 4),
+                    explanation_tr=(
+                        f"Sağ omurgada {len(middle_mods)} ara katmanlı iç içe niteleme "
+                        "bulunduğu için daha basit öbeklenmelere göre yapısal ceza uygulandı."
+                    ),
+                )
+            )
+        if bare_multi_mod_mult < 1.0:
+            factors_a.append(
+                WorldFactorContribution(
+                    factor_code="UNGROUNDED_MULTIWORD_MOD_PENALTY",
+                    delta=round(math.log(bare_multi_mod_mult), 4),
+                    explanation_tr=(
+                        f"Sözlükte kayıtlı olmayan {inner_mod_tok_len} sözcüklü yalın "
+                        f"ürün/alan niteleyicisi ('{inner_mod_text}') için yapısal ceza uygulandı."
+                    ),
+                )
+            )
+        weight_a = base_w * p_spec * nested_stack_mult * bare_multi_mod_mult
 
         world_a = SemanticWorld(
             world_rank=0,
@@ -1431,19 +1709,8 @@ class ProbabilisticSemanticWorldReasoner:
             predicates=tuple(preds_a),
             propagated_traits=(),
             venue_distribution=venues_a,
-            factors=(
-                WorldFactorContribution(
-                    factor_code="UPSTREAM_SYNTAX_POSTERIOR",
-                    delta=round(math.log(base_w), 4),
-                    explanation_tr=f"Katman 3A/3B kaynak ağaç olasılığı: %{base_w * 100:.1f}",
-                ),
-                WorldFactorContribution(
-                    factor_code="MORPH_RELATION_PRIOR",
-                    delta=round(math.log(max(p_spec, 1e-4)), 4),
-                    explanation_tr=f"Uzmanlaşma ilişki öncülü (%{p_spec * 100:.0f}): {gram_note}",
-                ),
-            ),
-            world_log_score=round(math.log(base_w * max(p_spec, 1e-4)), 4),
+            factors=tuple(factors_a),
+            world_log_score=round(math.log(max(weight_a, 1e-6)), 4),
             world_posterior=0.0,
             gloss_tr=gloss_a,
             plausibility_tier="high",
@@ -1451,10 +1718,8 @@ class ProbabilisticSemanticWorldReasoner:
             anchored_motifs=motifs_a,
             extracted_concepts=tuple(concepts_a),
             named_instance_text=normalize_label(sem_tree.raw_text) if outer_brand else None,
-            has_toponym_anchor=bool(outer_brand and mod_start in candidate_toponym_indices),
-            toponym_anchor_text=(
-                outer_brand if (outer_brand and mod_start in candidate_toponym_indices) else None
-            ),
+            has_toponym_anchor=outer_has_toponym,
+            toponym_anchor_text=(outer_brand if outer_has_toponym else None),
         )
         world_b = SemanticWorld(
             world_rank=0,
@@ -1494,14 +1759,16 @@ class ProbabilisticSemanticWorldReasoner:
             anchored_motifs=motifs_b,
             extracted_concepts=(),
             named_instance_text=normalize_label(sem_tree.raw_text),
-            has_toponym_anchor=bool(mod_is_toponym or (outer_brand and mod_start in candidate_toponym_indices)),
+            has_toponym_anchor=bool(mod_is_toponym or outer_has_toponym),
             toponym_anchor_text=(
                 outer_brand
-                if (outer_brand and mod_start in candidate_toponym_indices)
+                if outer_has_toponym
                 else (inner_mod_text if mod_is_toponym else None)
             ),
         )
-        return [(base_w * p_spec, world_a), (base_w * p_named, world_b)]
+        if outer_brand is not None:
+            return [(weight_a, world_a)]
+        return [(weight_a, world_a), (base_w * p_named, world_b)]
 
     def _build_role_branched_or_container_worlds(
         self,
@@ -1512,6 +1779,7 @@ class ProbabilisticSemanticWorldReasoner:
         candidate_title_indices: set[int],
         unconditional_title_indices: set[int],
         candidate_toponym_indices: set[int] | None = None,
+        raw_hyps_per_token: Sequence[Sequence[ScoredWordHypothesis]] | None = None,
     ) -> tuple[list[tuple[float, SemanticWorld]], list[EliminatedSemanticWorld]]:
         """Operator 2 (TOKEN_ROLE) + Underspecified Container Resolution + General Grounded Worlds."""
         interp = cand.interpretation
@@ -1652,16 +1920,23 @@ class ProbabilisticSemanticWorldReasoner:
                 left_is_common_noun_genitive = True
                 has_genitive_left = False
 
-        # Determine owner / proper name / manner-adjective modifier / toponym anchor cleanly
-        owner_span: str | None = None
-        proper_span: str | None = None
-        manner_mod_raw: str | None = None
-        manner_mod_lemma: str | None = None
-        modified_prof_compound: str | None = None
-        inner_appositive_span: str | None = None
-        has_appositive_owner = False
-        leading_toponym_raw: str | None = None
-        dir_range_span: str | None = None
+        # Collect universal agentive (-CI) facts and domain root early so bottom-up
+        # frame composition can distinguish culinary origin toponyms vs institutional names.
+        agentive_facts: list[tuple[str, str, str]] = []  # (product_stem, profession_term, raw_tok)
+        for tok_i in sorted(morph_chain_by_tok):
+            if tok_i in spatial_tok_indices:
+                continue
+            la = morph_chain_by_tok[tok_i]
+            prod_stem = self._extract_agentive_product_stem(la)
+            if prod_stem is not None:
+                prof_term = self._canonical_agentive_lemma(la)
+                agentive_facts.append((prod_stem, prof_term, la.raw_token))
+
+        institutional_roots = {"health", "public", "education", "religion", "transport", "nature"}
+        primary_domain_root = primary_cids[0].split(".")[0] if primary_cids else "unseen"
+        is_culinary_or_artisan = primary_domain_root == "food" or bool(agentive_facts)
+        main_head_idx = subj.head_token_index if subj is not None else (sem_tree.end_token - 1)
+        hyps_by_tok = raw_hyps_per_token or ()
 
         def _is_generic_domain_or_concept_span(span_node: SemanticTreeNodeTrace) -> bool:
             if self._node_has_proper_or_toponym(
@@ -1681,193 +1956,748 @@ class ProbabilisticSemanticWorldReasoner:
                 return True
             return False
 
-        # Detect any leading toponym anchor on the left edge (e.g. "Aydın" in "Aydın Açık Ceza İnfaz Kurumu",
-        # "İzmir" in "İzmir Devlet Hastanesi", "Kadıköy" in "Kadıköy Kültür Merkezi")
-        if (
+        @staticmethod
+        def _clean_apos(text: str) -> str:
+            return text.rsplit("'", 1)[0].strip() if "'" in text else text
+
+        def _token_has_proper_or_person(tok_i: int) -> bool:
+            if tok_i in spatial_tok_indices:
+                return False
+            if left_is_common_noun_genitive and sem_tree.left is not None and tok_i == sem_tree.left.start_token:
+                return False
+            if tok_i in toponym_set:
+                return True
+            la_t = morph_chain_by_tok.get(tok_i)
+            if la_t is not None:
+                ch_t = getattr(la_t, "annotated_chain", "")
+                if any(tag in ch_t for tag in ("[ABLATIVE]", "[DATIVE]", "[LOCATIVE]", "[INSTRUMENTAL]")):
+                    return False
+                return (
+                    "[PROPER]" in ch_t
+                    or "[PROPER_STEM]" in ch_t
+                    or "[PROPER_OR_OOV]" in ch_t
+                    or "[GENITIVE]" in ch_t
+                )
+            return 0 <= tok_i < len(raw_tokens) and any(ch.isalpha() for ch in raw_tokens[tok_i])
+
+        def _has_person_after(start_i: int, end_i: int) -> bool:
+            return any(_token_has_proper_or_person(j) for j in range(start_i, end_i))
+
+        non_manner_adj_indices: set[int] = set()
+        service_action_token_indices: set[int] = set()
+        multiword_qual_phrases = frozenset({"ikinci el", "birinci sınıf", "birinci sinif", "1. sınıf", "1. sinif"})
+
+        def _compose(node: SemanticTreeNodeTrace) -> CompositionalLogicalFrame:
+            """Bottom-up post-order compositional logical frame builder."""
+            if node.left is None or node.right is None:
+                k = node.start_token
+                raw_tok = raw_tokens[k] if 0 <= k < len(raw_tokens) else node.raw_text
+                raw_n = normalize_label(raw_tok)
+                la_k = morph_chain_by_tok.get(k)
+                norm_lem = normalize_label(getattr(la_k, "lemma", raw_n)) if la_k is not None else raw_n
+
+                if k in spatial_tok_indices or node.category == "N_SPATIAL_REL":
+                    return CompositionalLogicalFrame(
+                        node.start_token, node.end_token, node.raw_text, "SPATIAL_ADJUNCT"
+                    )
+                if node.category == "PP_DIR_RANGE":
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "DIR_RANGE",
+                        dir_ranges=(node.raw_text,),
+                    )
+                if node.start_token <= main_head_idx < node.end_token:
+                    return CompositionalLogicalFrame(
+                        node.start_token, node.end_token, node.raw_text, "VENUE"
+                    )
+                if k < main_head_idx and (
+                    k in candidate_title_indices
+                    or (
+                        norm_lem in _PERSON_ROLE_PREFIX_LEMMAS
+                        and _has_person_after(k + 1, main_head_idx)
+                    )
+                ):
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "TITLE_PREFIX",
+                        person_titles=(raw_tok,),
+                        title_token_indices=frozenset({k}),
+                    )
+
+                if norm_lem in _DEMOGRAPHIC_AUDIENCE_LEMMAS:
+                    return CompositionalLogicalFrame(
+                        node.start_token, node.end_token, node.raw_text, "DOMAIN_CONCEPT"
+                    )
+
+                if k in toponym_set and k < main_head_idx:
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "TOPONYM",
+                        toponym_anchors=(raw_tok,),
+                    )
+
+                is_adj_l, adj_raw, adj_lem = self._is_lexical_adj_leaf(node, morph_chain_by_tok)
+                is_qual_l, qual_lem = self._is_non_proper_qualifier_span(
+                    node, raw_tokens, morph_chain_by_tok, toponym_set, candidate_title_indices
+                )
+                has_proper_hom = (
+                    0 <= k < len(hyps_by_tok)
+                    and any(h.root_entry.pos == "PROPER" for h in hyps_by_tok[k])
+                )
+                if is_adj_l or is_qual_l:
+                    q_lem = adj_lem if is_adj_l else qual_lem
+                    if (
+                        has_proper_hom
+                        and q_lem not in _QUALITATIVE_MANNER_LEMMAS
+                        and q_lem not in _SCHEDULE_RANK_QUALIFIER_WORDS
+                    ):
+                        non_manner_adj_indices.add(k)
+                        return CompositionalLogicalFrame(
+                            node.start_token,
+                            node.end_token,
+                            node.raw_text,
+                            "QUALIFIER",
+                            qualifiers=((raw_tok, q_lem),),
+                            has_non_manner_adj_homograph=True,
+                        )
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "QUALIFIER",
+                        qualifiers=((raw_tok, q_lem),),
+                    )
+
+                if (
+                    k < main_head_idx
+                    and la_k is not None
+                    and not _token_has_proper_or_person(k)
+                    and (
+                        "[VERBAL_NOUN]" in la_k.annotated_chain
+                        or norm_lem in _SERVICE_ACTION_NOUN_LEMMAS
+                        or raw_n in _SERVICE_ACTION_NOUN_LEMMAS
+                    )
+                ):
+                    service_action_token_indices.add(k)
+                    canon_act = raw_n if raw_n in _SERVICE_ACTION_NOUN_LEMMAS else norm_lem
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "SERVICE_ACTION",
+                        service_actions=((canon_act, None),),
+                    )
+
+                if k < main_head_idx and _token_has_proper_or_person(k):
+                    cleaned = _clean_apos(raw_tok)
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "PERSON_OR_PROPER",
+                        proper_name=cleaned,
+                        person_core_name=cleaned,
+                        is_genitive_owner=(
+                            node.category == "NP_GEN" and not left_is_common_noun_genitive
+                        ),
+                    )
+
+                return CompositionalLogicalFrame(
+                    node.start_token, node.end_token, node.raw_text, "DOMAIN_CONCEPT"
+                )
+
+            lf = _compose(node.left)
+            rf = _compose(node.right)
+
+            # Explicit multi-word lexicalized qualifiers (e.g. "İkinci El")
+            if normalize_label(node.raw_text) in multiword_qual_phrases and rf.frame_kind != "VENUE":
+                mw_lem = normalize_label(node.raw_text)
+                return CompositionalLogicalFrame(
+                    node.start_token,
+                    node.end_token,
+                    node.raw_text,
+                    "QUALIFIER",
+                    qualifiers=((node.raw_text, mw_lem),),
+                )
+
+            if node.operator == "ATTACH_SPATIAL":
+                return replace(
+                    rf,
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                )
+
+            if (
+                node.rule == "DIR_RANGE_MOD"
+                or node.left.category == "PP_DIR_RANGE"
+                or node.category == "PP_DIR_RANGE"
+            ):
+                merged_ranges = tuple(dict.fromkeys((*lf.dir_ranges, *rf.dir_ranges)))
+                if node.category == "PP_DIR_RANGE":
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "DIR_RANGE",
+                        dir_ranges=(node.raw_text,),
+                    )
+                return replace(
+                    rf,
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                    dir_ranges=merged_ranges or (node.left.raw_text,),
+                    proper_name=rf.proper_name,
+                    owner_name=rf.owner_name,
+                )
+
+            if node.operator == "COMPOUND_TEMPLATE" or (
+                node.operator in {"SHARED_HEAD_COORDINATION", "MULTI_VENUE_COORDINATION"}
+                and node.right.operator != node.operator
+            ):
+                return CompositionalLogicalFrame(
+                    node.start_token,
+                    node.end_token,
+                    node.raw_text,
+                    "VENUE",
+                    qualifiers=tuple(dict.fromkeys((*lf.qualifiers, *rf.qualifiers))),
+                    dir_ranges=tuple(dict.fromkeys((*lf.dir_ranges, *rf.dir_ranges))),
+                    service_actions=tuple(dict.fromkeys((*lf.service_actions, *rf.service_actions))),
+                )
+
+            if node.operator == "APPOSITIVE_PROFESSION_NAME":
+                owner_txt = _clean_apos(node.right.raw_text)
+                orig_tops = tuple(
+                    dict.fromkeys((*lf.origin_toponyms, *lf.toponym_anchors, *rf.origin_toponyms))
+                )
+                mod_prof_comp = (
+                    normalize_label(node.left.raw_text)
+                    if (
+                        (node.left.end_token - node.left.start_token) >= 2
+                        and not orig_tops
+                        and lf.qualifiers
+                    )
+                    else None
+                )
+                return CompositionalLogicalFrame(
+                    node.start_token,
+                    node.end_token,
+                    node.raw_text,
+                    "VENUE",
+                    proper_name=owner_txt,
+                    owner_name=owner_txt,
+                    person_core_name=rf.person_core_name or owner_txt,
+                    is_appositive_owner=True,
+                    person_titles=tuple(dict.fromkeys((*lf.person_titles, *rf.person_titles))),
+                    title_token_indices=lf.title_token_indices | rf.title_token_indices,
+                    qualifiers=lf.qualifiers,
+                    origin_toponyms=orig_tops,
+                    dir_ranges=tuple(dict.fromkeys((*lf.dir_ranges, *rf.dir_ranges))),
+                    service_actions=tuple(dict.fromkeys((*lf.service_actions, *rf.service_actions))),
+                    modified_prof_compound=mod_prof_comp,
+                )
+
+            if node.right.operator == "APPOSITIVE_PROFESSION_NAME":
+                inner_app = node.right.raw_text
+                if lf.frame_kind == "QUALIFIER":
+                    return replace(
+                        rf,
+                        start_token=node.start_token,
+                        end_token=node.end_token,
+                        raw_text=node.raw_text,
+                        qualifiers=tuple(dict.fromkeys((*lf.qualifiers, *rf.qualifiers))),
+                        has_non_manner_adj_homograph=(
+                            lf.has_non_manner_adj_homograph or rf.has_non_manner_adj_homograph
+                        ),
+                        inner_appositive_span=inner_app,
+                    )
+                if lf.frame_kind == "TOPONYM":
+                    return replace(
+                        rf,
+                        start_token=node.start_token,
+                        end_token=node.end_token,
+                        raw_text=node.raw_text,
+                        origin_toponyms=tuple(
+                            dict.fromkeys((*lf.toponym_anchors, *rf.origin_toponyms))
+                        ),
+                        inner_appositive_span=inner_app,
+                    )
+                comb_prop = f"{_clean_apos(lf.raw_text)} {rf.proper_name}".strip()
+                return replace(
+                    rf,
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                    proper_name=comb_prop,
+                    inner_appositive_span=inner_app,
+                )
+
+            # Non-venue internal subtree compositions
+            if rf.frame_kind != "VENUE":
+                if lf.frame_kind == "TITLE_PREFIX" and rf.frame_kind == "TITLE_PREFIX":
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "TITLE_PREFIX",
+                        person_titles=(node.raw_text,),
+                        title_token_indices=lf.title_token_indices | rf.title_token_indices,
+                    )
+                if lf.frame_kind == "TITLE_PREFIX" and rf.frame_kind in {
+                    "PERSON_OR_PROPER",
+                    "TOPONYM",
+                    "DOMAIN_CONCEPT",
+                }:
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "PERSON_OR_PROPER",
+                        proper_name=_clean_apos(node.raw_text),
+                        person_core_name=rf.person_core_name or _clean_apos(node.right.raw_text),
+                        is_genitive_owner=(node.category == "NP_GEN"),
+                        person_titles=tuple(dict.fromkeys((*lf.person_titles, *rf.person_titles))),
+                        title_token_indices=lf.title_token_indices | rf.title_token_indices,
+                    )
+                if lf.frame_kind in {"PERSON_OR_PROPER", "TOPONYM"} and rf.frame_kind == "TITLE_PREFIX":
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "PERSON_OR_PROPER",
+                        proper_name=_clean_apos(node.raw_text),
+                        person_core_name=lf.person_core_name or _clean_apos(node.left.raw_text),
+                        is_genitive_owner=(node.category == "NP_GEN"),
+                        person_titles=tuple(dict.fromkeys((*lf.person_titles, *rf.person_titles))),
+                        title_token_indices=lf.title_token_indices | rf.title_token_indices,
+                    )
+                if (
+                    lf.frame_kind == "PERSON_OR_PROPER"
+                    and rf.frame_kind in {"PERSON_OR_PROPER", "TOPONYM"}
+                ) or (lf.frame_kind == "TOPONYM" and rf.frame_kind == "PERSON_OR_PROPER"):
+                    core_parts = [
+                        p
+                        for p in (
+                            lf.person_core_name or _clean_apos(node.left.raw_text),
+                            rf.person_core_name or _clean_apos(node.right.raw_text),
+                        )
+                        if p
+                    ]
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "PERSON_OR_PROPER",
+                        proper_name=_clean_apos(node.raw_text),
+                        person_core_name=" ".join(core_parts),
+                        is_genitive_owner=(node.category == "NP_GEN"),
+                        person_titles=tuple(dict.fromkeys((*lf.person_titles, *rf.person_titles))),
+                        title_token_indices=lf.title_token_indices | rf.title_token_indices,
+                    )
+                if lf.frame_kind == "PERSON_OR_PROPER" and rf.frame_kind == "DOMAIN_CONCEPT":
+                    if node.category == "NP_GEN":
+                        return CompositionalLogicalFrame(
+                            node.start_token,
+                            node.end_token,
+                            node.raw_text,
+                            "PERSON_OR_PROPER",
+                            proper_name=_clean_apos(node.raw_text),
+                            person_core_name=_clean_apos(node.raw_text),
+                            is_genitive_owner=True,
+                            person_titles=tuple(dict.fromkeys((*lf.person_titles, *rf.person_titles))),
+                            title_token_indices=lf.title_token_indices | rf.title_token_indices,
+                        )
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "DOMAIN_CONCEPT",
+                        proper_name=lf.proper_name,
+                        person_core_name=lf.person_core_name,
+                        person_titles=lf.person_titles,
+                        title_token_indices=lf.title_token_indices,
+                        qualifiers=tuple(dict.fromkeys((*lf.qualifiers, *rf.qualifiers))),
+                        service_actions=tuple(dict.fromkeys((*lf.service_actions, *rf.service_actions))),
+                    )
+                if lf.frame_kind in {"DOMAIN_CONCEPT", "QUALIFIER"} and rf.frame_kind == "SERVICE_ACTION":
+                    new_acts = list(rf.service_actions)
+                    if lf.frame_kind == "DOMAIN_CONCEPT" and new_acts and new_acts[0][1] is None:
+                        new_acts[0] = (new_acts[0][0], normalize_label(lf.raw_text))
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "SERVICE_ACTION",
+                        qualifiers=tuple(
+                            dict.fromkeys(
+                                (*((lf.qualifiers) if lf.frame_kind == "QUALIFIER" else ()), *rf.qualifiers)
+                            )
+                        ),
+                        service_actions=tuple(new_acts),
+                    )
+                if lf.frame_kind == "PERSON_OR_PROPER" and rf.frame_kind == "QUALIFIER":
+                    right_has_oblique = any(
+                        self._has_inflected_non_bare_suffix(morph_chain_by_tok[j])
+                        for j in range(node.right.start_token, node.right.end_token)
+                        if j in morph_chain_by_tok
+                    )
+                    if not right_has_oblique:
+                        core_parts = [
+                            p
+                            for p in (
+                                lf.person_core_name or _clean_apos(node.left.raw_text),
+                                _clean_apos(node.right.raw_text),
+                            )
+                            if p
+                        ]
+                        return CompositionalLogicalFrame(
+                            node.start_token,
+                            node.end_token,
+                            node.raw_text,
+                            "PERSON_OR_PROPER",
+                            proper_name=_clean_apos(node.raw_text),
+                            person_core_name=" ".join(core_parts),
+                            is_genitive_owner=(node.category == "NP_GEN"),
+                            person_titles=lf.person_titles,
+                            title_token_indices=lf.title_token_indices,
+                            qualifiers=lf.qualifiers,
+                        )
+                    return replace(
+                        lf,
+                        start_token=node.start_token,
+                        end_token=node.end_token,
+                        raw_text=node.raw_text,
+                        qualifiers=tuple(dict.fromkeys((*lf.qualifiers, *rf.qualifiers))),
+                    )
+                if lf.frame_kind == "QUALIFIER" and rf.frame_kind == "QUALIFIER":
+                    if self._is_non_proper_qualifier_span(
+                        node, raw_tokens, morph_chain_by_tok, toponym_set, candidate_title_indices
+                    )[0]:
+                        return CompositionalLogicalFrame(
+                            node.start_token,
+                            node.end_token,
+                            node.raw_text,
+                            "QUALIFIER",
+                            qualifiers=((node.raw_text, normalize_label(node.raw_text)),),
+                        )
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "QUALIFIER",
+                        qualifiers=tuple(dict.fromkeys((*lf.qualifiers, *rf.qualifiers))),
+                    )
+                if lf.frame_kind == "TOPONYM" and rf.frame_kind in {"DOMAIN_CONCEPT", "QUALIFIER"}:
+                    misscoped = 0 if is_culinary_or_artisan else 1
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "DOMAIN_CONCEPT",
+                        toponym_anchors=tuple(dict.fromkeys((*lf.toponym_anchors, *rf.toponym_anchors))),
+                        origin_toponyms=tuple(dict.fromkeys((*lf.origin_toponyms, *rf.origin_toponyms))),
+                        qualifiers=tuple(dict.fromkeys((*lf.qualifiers, *rf.qualifiers))),
+                        has_non_manner_adj_homograph=(
+                            lf.has_non_manner_adj_homograph or rf.has_non_manner_adj_homograph
+                        ),
+                        service_actions=tuple(dict.fromkeys((*lf.service_actions, *rf.service_actions))),
+                        extra_right_stack_layers=lf.extra_right_stack_layers + rf.extra_right_stack_layers + misscoped,
+                    )
+                if lf.frame_kind == "QUALIFIER" and rf.frame_kind == "DOMAIN_CONCEPT":
+                    # Preserve non-manner food/material ADJ compounding inside -CI agentive (e.g. "Çiğ Köftecisi")
+                    is_inner_agentive_compound = bool(
+                        (node.left.end_token - node.left.start_token) == 1
+                        and (node.right.end_token - node.right.start_token) == 1
+                        and morph_chain_by_tok.get(node.right.start_token) is not None
+                        and getattr(morph_chain_by_tok.get(node.right.start_token), "has_agentive", False)
+                        and not lf.has_non_manner_adj_homograph
+                        and lf.qualifiers
+                        and lf.qualifiers[0][1] not in _QUALITATIVE_MANNER_LEMMAS
+                        and lf.qualifiers[0][1] not in _SCHEDULE_RANK_QUALIFIER_WORDS
+                    )
+                    kept_quals = () if is_inner_agentive_compound else tuple(
+                        dict.fromkeys((*lf.qualifiers, *rf.qualifiers))
+                    )
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "DOMAIN_CONCEPT",
+                        toponym_anchors=rf.toponym_anchors,
+                        origin_toponyms=rf.origin_toponyms,
+                        qualifiers=kept_quals,
+                        has_non_manner_adj_homograph=(
+                            lf.has_non_manner_adj_homograph or rf.has_non_manner_adj_homograph
+                        ),
+                        service_actions=tuple(dict.fromkeys((*lf.service_actions, *rf.service_actions))),
+                        extra_right_stack_layers=lf.extra_right_stack_layers + rf.extra_right_stack_layers,
+                    )
+                if lf.frame_kind == "DOMAIN_CONCEPT" and rf.frame_kind == "PERSON_OR_PROPER":
+                    return CompositionalLogicalFrame(
+                        node.start_token,
+                        node.end_token,
+                        node.raw_text,
+                        "PERSON_OR_PROPER",
+                        proper_name=_clean_apos(node.raw_text),
+                        person_core_name=_clean_apos(node.raw_text),
+                        is_genitive_owner=(node.category == "NP_GEN"),
+                        title_token_indices=lf.title_token_indices | rf.title_token_indices,
+                    )
+                return CompositionalLogicalFrame(
+                    node.start_token,
+                    node.end_token,
+                    node.raw_text,
+                    rf.frame_kind if rf.frame_kind == "SERVICE_ACTION" else "DOMAIN_CONCEPT",
+                    toponym_anchors=tuple(dict.fromkeys((*lf.toponym_anchors, *rf.toponym_anchors))),
+                    origin_toponyms=tuple(dict.fromkeys((*lf.origin_toponyms, *rf.origin_toponyms))),
+                    qualifiers=tuple(dict.fromkeys((*lf.qualifiers, *rf.qualifiers))),
+                    has_non_manner_adj_homograph=(
+                        lf.has_non_manner_adj_homograph or rf.has_non_manner_adj_homograph
+                    ),
+                    service_actions=tuple(dict.fromkeys((*lf.service_actions, *rf.service_actions))),
+                    extra_right_stack_layers=(
+                        lf.extra_right_stack_layers
+                        + rf.extra_right_stack_layers
+                        + (1 if (lf.toponym_anchors and not is_culinary_or_artisan) else 0)
+                    ),
+                )
+
+            # Venue merges (rf.frame_kind == "VENUE")
+            merged_titles = tuple(dict.fromkeys((*lf.person_titles, *rf.person_titles)))
+            merged_title_idxs = lf.title_token_indices | rf.title_token_indices
+            merged_quals = tuple(dict.fromkeys((*lf.qualifiers, *rf.qualifiers)))
+            merged_actions = tuple(dict.fromkeys((*lf.service_actions, *rf.service_actions)))
+            merged_ranges = tuple(dict.fromkeys((*lf.dir_ranges, *rf.dir_ranges)))
+            merged_top_anchors = tuple(dict.fromkeys((*lf.toponym_anchors, *rf.toponym_anchors)))
+            merged_orig_tops = tuple(dict.fromkeys((*lf.origin_toponyms, *rf.origin_toponyms)))
+            merged_extra_layers = lf.extra_right_stack_layers + rf.extra_right_stack_layers
+
+            if lf.frame_kind == "QUALIFIER":
+                is_inner_agentive_adj = bool(
+                    (node.left.end_token - node.left.start_token) == 1
+                    and (node.right.end_token - node.right.start_token) == 1
+                    and morph_chain_by_tok.get(node.right.start_token) is not None
+                    and getattr(morph_chain_by_tok.get(node.right.start_token), "has_agentive", False)
+                    and not lf.has_non_manner_adj_homograph
+                    and lf.qualifiers
+                    and lf.qualifiers[0][1] not in _QUALITATIVE_MANNER_LEMMAS
+                    and lf.qualifiers[0][1] not in _SCHEDULE_RANK_QUALIFIER_WORDS
+                )
+                eff_quals = rf.qualifiers if is_inner_agentive_adj else merged_quals
+                return replace(
+                    rf,
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                    qualifiers=eff_quals,
+                    has_non_manner_adj_homograph=(
+                        lf.has_non_manner_adj_homograph or rf.has_non_manner_adj_homograph
+                    ),
+                    person_titles=merged_titles,
+                    title_token_indices=merged_title_idxs,
+                    dir_ranges=merged_ranges,
+                    extra_right_stack_layers=merged_extra_layers,
+                )
+
+            if lf.frame_kind == "TITLE_PREFIX":
+                return replace(
+                    rf,
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                    person_titles=merged_titles,
+                    title_token_indices=merged_title_idxs,
+                )
+
+            if lf.frame_kind == "SERVICE_ACTION":
+                return replace(
+                    rf,
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                    qualifiers=merged_quals,
+                    service_actions=merged_actions,
+                    person_titles=merged_titles,
+                    title_token_indices=merged_title_idxs,
+                )
+
+            if lf.frame_kind == "TOPONYM":
+                if is_culinary_or_artisan:
+                    return replace(
+                        rf,
+                        start_token=node.start_token,
+                        end_token=node.end_token,
+                        raw_text=node.raw_text,
+                        origin_toponyms=tuple(dict.fromkeys((*lf.toponym_anchors, *rf.origin_toponyms))),
+                        extra_right_stack_layers=merged_extra_layers,
+                    )
+                return replace(
+                    rf,
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                    proper_name=rf.proper_name or lf.raw_text,
+                    toponym_anchors=merged_top_anchors,
+                    extra_right_stack_layers=merged_extra_layers,
+                )
+
+            if lf.frame_kind == "PERSON_OR_PROPER":
+                if head_beh == "PERSONAL_POSS_MODIFIER":
+                    return replace(
+                        rf,
+                        start_token=node.start_token,
+                        end_token=node.end_token,
+                        raw_text=node.raw_text,
+                        proper_name=None,
+                        owner_name=None,
+                    )
+                extra_layers = merged_extra_layers + (1 if rf.proper_name is not None else 0)
+                return CompositionalLogicalFrame(
+                    node.start_token,
+                    node.end_token,
+                    node.raw_text,
+                    "VENUE",
+                    proper_name=lf.proper_name,
+                    owner_name=lf.proper_name,
+                    person_core_name=lf.person_core_name,
+                    is_genitive_owner=lf.is_genitive_owner or rf.is_genitive_owner,
+                    is_appositive_owner=rf.is_appositive_owner,
+                    person_titles=merged_titles,
+                    title_token_indices=merged_title_idxs,
+                    qualifiers=merged_quals,
+                    has_non_manner_adj_homograph=(
+                        lf.has_non_manner_adj_homograph or rf.has_non_manner_adj_homograph
+                    ),
+                    toponym_anchors=merged_top_anchors,
+                    origin_toponyms=merged_orig_tops,
+                    dir_ranges=merged_ranges,
+                    service_actions=merged_actions,
+                    extra_right_stack_layers=extra_layers,
+                )
+
+            # lf.frame_kind == "DOMAIN_CONCEPT"
+            if left_is_common_noun_genitive or _is_generic_domain_or_concept_span(node.left):
+                return replace(
+                    rf,
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                    qualifiers=merged_quals,
+                    has_non_manner_adj_homograph=(
+                        lf.has_non_manner_adj_homograph or rf.has_non_manner_adj_homograph
+                    ),
+                    toponym_anchors=merged_top_anchors,
+                    origin_toponyms=merged_orig_tops,
+                    service_actions=merged_actions,
+                    dir_ranges=merged_ranges,
+                    extra_right_stack_layers=merged_extra_layers,
+                )
+            # An already-preserved outer proper brand inside a multi-word DOMAIN_CONCEPT (e.g. "[Özkanlar Midye]")
+            if lf.proper_name is not None and rf.proper_name is None:
+                return replace(
+                    rf,
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                    proper_name=lf.proper_name,
+                    owner_name=lf.proper_name,
+                    person_core_name=lf.person_core_name,
+                    qualifiers=merged_quals,
+                    toponym_anchors=merged_top_anchors,
+                    origin_toponyms=merged_orig_tops,
+                    service_actions=merged_actions,
+                    extra_right_stack_layers=merged_extra_layers,
+                )
+            # Capitalized standalone initial common noun sitting outside a multi-word service/venue
+            # (e.g. "[Demir [Doğrama Atölyesi]]" vs unnamed "[[Demir Doğrama] Atölyesi]")
+            can_promote_outer_cap_brand = bool(
+                (node.right.end_token - node.right.start_token) >= 2
+                and (node.left.end_token - node.left.start_token) == 1
+                and lf.start_token == 0
+                and len(lf.raw_text) >= 3
+                and lf.raw_text[:1].isupper()
+                and rf.proper_name is None
+                and (
+                    rf.service_actions
+                    or node.right.concept_ids
+                    or node.right.operator in {"COMPOUND_TEMPLATE", "SHARED_HEAD_COORDINATION", "MULTI_VENUE_COORDINATION"}
+                    or "[PLURAL]"
+                    in getattr(morph_chain_by_tok.get(lf.start_token), "annotated_chain", "")
+                )
+                and primary_domain_root not in institutional_roots
+            )
+            if can_promote_outer_cap_brand:
+                return replace(
+                    rf,
+                    start_token=node.start_token,
+                    end_token=node.end_token,
+                    raw_text=node.raw_text,
+                    proper_name=_clean_apos(lf.raw_text),
+                    owner_name=_clean_apos(lf.raw_text),
+                    qualifiers=merged_quals,
+                    toponym_anchors=merged_top_anchors,
+                    origin_toponyms=merged_orig_tops,
+                    service_actions=merged_actions,
+                    extra_right_stack_layers=merged_extra_layers,
+                )
+            return replace(
+                rf,
+                start_token=node.start_token,
+                end_token=node.end_token,
+                raw_text=node.raw_text,
+                qualifiers=merged_quals,
+                has_non_manner_adj_homograph=(
+                    lf.has_non_manner_adj_homograph or rf.has_non_manner_adj_homograph
+                ),
+                toponym_anchors=merged_top_anchors,
+                origin_toponyms=merged_orig_tops,
+                service_actions=merged_actions,
+                dir_ranges=merged_ranges,
+                extra_right_stack_layers=merged_extra_layers,
+            )
+
+        root_frame = _compose(sem_tree)
+        owner_span = root_frame.owner_name
+        proper_span = root_frame.proper_name
+        has_genitive_left = has_genitive_left or root_frame.is_genitive_owner
+        has_appositive_owner = root_frame.is_appositive_owner
+        modified_prof_compound = root_frame.modified_prof_compound
+        inner_appositive_span = root_frame.inner_appositive_span
+        dir_range_span = root_frame.dir_ranges[0] if root_frame.dir_ranges else None
+        manner_mod_raw = root_frame.qualifiers[0][0] if root_frame.qualifiers else None
+        manner_mod_lemma = root_frame.qualifiers[0][1] if root_frame.qualifiers else None
+        leading_toponym_raw: str | None = None
+        if root_frame.toponym_anchors:
+            leading_toponym_raw = root_frame.toponym_anchors[0]
+        elif (
             sem_tree.start_token in toponym_set
             and sem_tree.start_token not in spatial_tok_indices
             and (sem_tree.end_token - sem_tree.start_token) >= 2
+            and not is_culinary_or_artisan
         ):
             leading_toponym_raw = raw_tokens[sem_tree.start_token]
-
-        if head_beh == "PERSONAL_POSS_MODIFIER":
-            # 1st/2nd-person possessive head (e.g. "Haşlamacı + hasa-n[2SG]", "Güzel Evim"):
-            # do not falsely rebrand the left modifier as a proper venue name!
-            owner_span = None
-            proper_span = None
-        elif left_is_common_noun_genitive:
-            # Common-noun domain genitive (e.g. "Bebeğin Dünyası" -> bebek+-in): domain subject, not owner!
-            owner_span = None
-            proper_span = None
-        elif (
-            sem_tree.rule == "DIR_RANGE_MOD"
-            or (sem_tree.left is not None and sem_tree.left.category == "PP_DIR_RANGE")
-        ):
-            # Directional/target range adjunct ("Çocuktan Yetişkine Spor Salonu", "Evden Eve Nakliyat"):
-            # NEVER treat the ablative->dative range phrase as a proper business name!
-            dir_range_span = sem_tree.left.raw_text if sem_tree.left is not None else None
-            owner_span = None
-            proper_span = None
-        elif sem_tree.operator == "APPOSITIVE_PROFESSION_NAME" and sem_tree.right is not None:
-            # Handles both "[Midyeci] [Ahmet]" and "[[Seyyar Midyeci] Hüseyin]"!
-            owner_span = sem_tree.right.raw_text
-            proper_span = sem_tree.right.raw_text
-            has_appositive_owner = True
-            if (
-                sem_tree.left is not None
-                and sem_tree.left.left is not None
-                and sem_tree.left.right is not None
-                and (sem_tree.left.end_token - sem_tree.left.start_token) == 2
-            ):
-                modified_prof_compound = normalize_label(sem_tree.left.raw_text)
-                is_adj_l, adj_raw, adj_lem = self._is_lexical_adj_leaf(
-                    sem_tree.left.left, morph_chain_by_tok
-                )
-                if is_adj_l:
-                    manner_mod_raw = adj_raw
-                    manner_mod_lemma = adj_lem
-        elif (
-            sem_tree.right is not None
-            and sem_tree.right.operator == "APPOSITIVE_PROFESSION_NAME"
-            and sem_tree.right.right is not None
-        ):
-            # Handles "[Seyyar [Midyeci Hüseyin]]" and "[Özkanlar [Midyeci Hüseyin]]"!
-            inner_owner = sem_tree.right.right.raw_text
-            inner_appositive_span = sem_tree.right.raw_text
-            has_appositive_owner = True
-            is_adj_l, adj_raw, adj_lem = self._is_lexical_adj_leaf(
-                sem_tree.left, morph_chain_by_tok
-            )
-            if is_adj_l:
-                manner_mod_raw = adj_raw
-                manner_mod_lemma = adj_lem
-                owner_span = inner_owner
-                proper_span = inner_owner
-            elif sem_tree.left is not None:
-                owner_span = inner_owner
-                proper_span = f"{sem_tree.left.raw_text} {inner_owner}"
-            else:
-                owner_span = inner_owner
-                proper_span = inner_owner
-        elif sem_tree.left is not None and sem_tree.operator not in {
-            "ATTACH_SPATIAL",
-            "ATTACH_INSTRUMENTAL",
-            "SHARED_HEAD_COORDINATION",
-            "MULTI_VENUE_COORDINATION",
-            "COMPOUND_TEMPLATE",
-        }:
-            is_adj_l, adj_raw, adj_lem = self._is_lexical_adj_leaf(
-                sem_tree.left, morph_chain_by_tok
-            )
-            is_qual_span, qual_lem = self._is_non_proper_qualifier_span(
-                sem_tree.left,
-                raw_tokens,
-                morph_chain_by_tok,
-                toponym_set,
-                candidate_title_indices,
-            )
-            left_is_single_toponym = (
-                (sem_tree.left.end_token - sem_tree.left.start_token) == 1
-                and sem_tree.left.start_token in toponym_set
-            )
-            if left_is_single_toponym:
-                # Toponym-anchored institution/venue (e.g. "[Aydın [Açık [Ceza [İnfaz Kurumu]]]]"):
-                # "Aydın" is a location/toponym anchor, NOT a personal owner!
-                leading_toponym_raw = sem_tree.left.raw_text
-                owner_span = None
-                proper_span = sem_tree.left.raw_text
-            elif is_adj_l:
-                # Qualitative adjective modifying a venue (e.g. "[Seyyar [Midye Lokantası]]",
-                # "[Nöbetçi [[Çilingir Hüseyin'in] Yeri]]"): treat outer adj as NİTELİK and
-                # preserve any inner genitive/appositive owner on the right!
-                manner_mod_raw = adj_raw
-                manner_mod_lemma = adj_lem
-                inner_gen_node: SemanticTreeNodeTrace | None = None
-                cur_r = sem_tree.right
-                while cur_r is not None:
-                    if cur_r.left is not None and (
-                        cur_r.left.category == "NP_GEN" or cur_r.rule == "DEFINITE_COMPOUND"
-                    ):
-                        inner_gen_node = cur_r.left
-                        break
-                    if cur_r.operator == "APPOSITIVE_PROFESSION_NAME" and cur_r.right is not None:
-                        inner_gen_node = cur_r.right
-                        break
-                    cur_r = cur_r.right
-                if inner_gen_node is not None:
-                    raw_in = inner_gen_node.raw_text
-                    owner_span = raw_in.rsplit("'", 1)[0].strip() if "'" in raw_in else raw_in
-                    proper_span = owner_span
-                    if inner_gen_node.category == "NP_GEN":
-                        has_genitive_left = True
-                else:
-                    owner_span = None
-                    proper_span = None
-            elif is_qual_span:
-                # Numerals, schedule/rank words, oblique/participial phrases ("24", "1. Sınıf",
-                # "Güneşten", "Güneşten Gelen", "Kaybolan") are qualifiers, NEVER proper names!
-                manner_mod_raw = sem_tree.left.raw_text
-                manner_mod_lemma = qual_lem
-                owner_span = None
-                proper_span = None
-            elif _is_generic_domain_or_concept_span(sem_tree.left):
-                # Pure generic/domain/coordinated modifiers ("Balık", "Ağız ve Çene Cerrahisi",
-                # "Lazer ile Epilasyon ve Cilt Bakım") are NOT brand/owner names!
-                owner_span = None
-                proper_span = None
-            else:
-                # Strip trailing Turkish genitive apostrophe clitic for clean owner name display
-                raw_left = sem_tree.left.raw_text
-                if "'" in raw_left:
-                    owner_span = raw_left.rsplit("'", 1)[0].strip()
-                else:
-                    owner_span = raw_left
-                proper_span = owner_span
-        elif sem_tree.operator == "ATTACH_SPATIAL" and sem_tree.right is not None:
-            # Look inside the venue subject right of the spatial adjunct — never treat
-            # coordinated venues/modifiers or domain concepts ("Taş Fırın", "Fotokopi ve Kırtasiye")
-            # as a proper name!
-            if sem_tree.right.left is not None and sem_tree.right.operator not in {
-                "COMPOUND_TEMPLATE",
-                "SPECIALIZE_POLYMORPHIC",
-                "SHARED_HEAD_COORDINATION",
-                "MULTI_VENUE_COORDINATION",
-            }:
-                is_r_adj, _, _ = self._is_lexical_adj_leaf(sem_tree.right.left, morph_chain_by_tok)
-                is_r_qual, _ = self._is_non_proper_qualifier_span(
-                    sem_tree.right.left,
-                    raw_tokens,
-                    morph_chain_by_tok,
-                    toponym_set,
-                    candidate_title_indices,
-                )
-                if (
-                    not is_r_adj
-                    and not is_r_qual
-                    and not _is_generic_domain_or_concept_span(sem_tree.right.left)
-                    and sem_tree.right.left.category != "PP_DIR_RANGE"
-                ):
-                    raw_inner_l = sem_tree.right.left.raw_text
-                    proper_span = raw_inner_l.rsplit("'", 1)[0].strip() if "'" in raw_inner_l else raw_inner_l
-
-        # Collect universal agentive (-CI) and specializing-noun concept facts from this tree
-        agentive_facts: list[tuple[str, str, str]] = []  # (product_stem, profession_term, raw_tok)
-        for tok_i in sorted(morph_chain_by_tok):
-            if tok_i in spatial_tok_indices:
-                continue
-            la = morph_chain_by_tok[tok_i]
-            prod_stem = self._extract_agentive_product_stem(la)
-            if prod_stem is not None:
-                prof_term = self._canonical_agentive_lemma(la)
-                agentive_facts.append((prod_stem, prof_term, la.raw_token))
+        inner_right_stack_penalty = (
+            0.70 ** root_frame.extra_right_stack_layers
+            if root_frame.extra_right_stack_layers > 0
+            else 1.0
+        )
+        non_manner_adj_penalty = (
+            0.25 if (root_frame.has_non_manner_adj_homograph and proper_span is None) else 1.0
+        )
 
         # Collect noun-compound specialization facts (e.g. "Midye Lokantası", "[[Özkanlar Midye] Lokantası]")
         spec_noun_facts: list[tuple[str, str, str, str]] = []  # (mod_lemma, head_surf_norm, compound_norm, constr)
-        # Collect pure-generic nested compound concepts (2..4 tokens, ZERO toponym/proper/title inside!),
-        # e.g. "açık ceza infaz kurumu", "ceza infaz kurumu", "infaz kurumu", "eğitim araştırma hastanesi"!
+        # Collect pure-generic nested compound concepts (2..4 tokens, ZERO toponym/proper/title/homograph inside!)
         pure_generic_compounds: list[tuple[str, str, str]] = []  # (compound_norm, head_surf_norm, constr)
-        institutional_roots = {"health", "public", "education", "religion", "transport", "nature"}
-        primary_domain_root = primary_cids[0].split(".")[0] if primary_cids else "unseen"
+        pure_generic_spans: list[tuple[int, int]] = []  # token spans parallel to pure_generic_compounds
+        excluded_generic_indices = root_frame.title_token_indices | non_manner_adj_indices
 
         def _is_pure_generic_span(start_t: int, end_t: int) -> bool:
             span_n = end_t - start_t
@@ -1878,6 +2708,7 @@ class ProbabilisticSemanticWorldReasoner:
                     k in spatial_tok_indices
                     or k in toponym_set
                     or k in candidate_title_indices
+                    or k in excluded_generic_indices
                 ):
                     return False
                 la_k = morph_chain_by_tok.get(k)
@@ -1921,6 +2752,7 @@ class ProbabilisticSemanticWorldReasoner:
                     else "NOUN_COMPOUND"
                 )
                 pure_generic_compounds.append((comp_norm, head_s_norm, constr_tag))
+                pure_generic_spans.append((node.start_token, node.end_token))
 
             # Direct 2-token compound "[Midye] + [Lokantası]" / "[Çocuk] + [Hastanesi]" / "[İnfaz] + [Kurumu]"
             if (
@@ -1930,11 +2762,16 @@ class ProbabilisticSemanticWorldReasoner:
                 and l_n.start_token not in spatial_tok_indices
                 and l_n.start_token not in candidate_title_indices
                 and l_n.start_token not in toponym_set
+                and l_n.start_token not in excluded_generic_indices
+                and l_n.start_token not in service_action_token_indices
             ):
                 l_la = morph_chain_by_tok.get(l_n.start_token)
                 if (
                     l_la is not None
-                    and l_la.effective_pos == "NOUN"
+                    and (
+                        l_la.effective_pos == "NOUN"
+                        or normalize_label(l_la.lemma) in _DEMOGRAPHIC_AUDIENCE_LEMMAS
+                    )
                     and not l_la.has_agentive
                     and not l_la.has_possessive_3sg
                     and not self._has_inflected_non_bare_suffix(l_la)
@@ -1967,11 +2804,16 @@ class ProbabilisticSemanticWorldReasoner:
                     inner_idx not in spatial_tok_indices
                     and inner_idx not in candidate_title_indices
                     and inner_idx not in toponym_set
+                    and inner_idx not in excluded_generic_indices
+                    and inner_idx not in service_action_token_indices
                 ):
                     l_la = morph_chain_by_tok.get(inner_idx)
                     if (
                         l_la is not None
-                        and l_la.effective_pos == "NOUN"
+                        and (
+                            l_la.effective_pos == "NOUN"
+                            or normalize_label(l_la.lemma) in _DEMOGRAPHIC_AUDIENCE_LEMMAS
+                        )
                         and not l_la.has_agentive
                         and not l_la.has_possessive_3sg
                         and not self._has_inflected_non_bare_suffix(l_la)
@@ -2198,6 +3040,55 @@ class ProbabilisticSemanticWorldReasoner:
                     seen_pred_notations.add(p_obj.notation)
                     preds.append(p_obj)
 
+            assigned_proper_role_norms = {
+                normalize_label(raw_tokens[idx])
+                for idx, _tr, _tn, role in role_list
+                if role == "PROPER_NAME" and 0 <= idx < len(raw_tokens)
+            }
+            for t_str in root_frame.person_titles:
+                if normalize_label(t_str) in assigned_proper_role_norms:
+                    continue
+                _add_unique_pred(
+                    self._make_predicate(
+                        "ÜNVAN",
+                        ("p", f'"{t_str}"'),
+                        explanation_tr=f"'{t_str}' kişi adı önündeki anma/meslek ünvanıdır.",
+                    )
+                )
+
+            if (
+                primary_domain_root in institutional_roots
+                and proper_span
+                and proper_span != leading_toponym_raw
+                and proper_span not in root_frame.toponym_anchors
+                and not has_genitive_left
+                and not has_appositive_owner
+            ):
+                commemorated = root_frame.person_core_name or proper_span
+                _compact_name = commemorated.replace(" ", "").replace(".", "")
+                if len(_compact_name) >= 2 and _compact_name.isalpha() and _compact_name.isupper():
+                    # All-caps acronym -> parent/affiliated institution, NOT a commemorated person.
+                    _add_unique_pred(
+                        self._make_predicate(
+                            "BAĞLI_KURUM",
+                            ("m", f'"{commemorated}"'),
+                            explanation_tr=(
+                                f"'{commemorated}' büyük harfli kısaltma; mekânın bağlı olduğu/üst "
+                                "kurumu gösterir (anılan kişi adı değil)."
+                            ),
+                        )
+                    )
+                else:
+                    _add_unique_pred(
+                        self._make_predicate(
+                            "ADINI_ALIR",
+                            ("m", f'"{commemorated}"'),
+                            explanation_tr=(
+                                f"Kamusal/eğitim/sağlık kurumu '{commemorated}' kişisinin adını/ithafını taşır."
+                            ),
+                        )
+                    )
+
             if dir_range_span:
                 _add_unique_pred(
                     self._make_predicate(
@@ -2210,7 +3101,7 @@ class ProbabilisticSemanticWorldReasoner:
                     )
                 )
 
-            if leading_toponym_raw:
+            if leading_toponym_raw and leading_toponym_raw not in root_frame.origin_toponyms:
                 _add_unique_pred(
                     self._make_predicate(
                         "TOPONİM",
@@ -2222,17 +3113,45 @@ class ProbabilisticSemanticWorldReasoner:
                     )
                 )
 
-            if manner_mod_lemma and manner_mod_raw:
+            for orig_top in root_frame.origin_toponyms:
+                _add_unique_pred(
+                    self._make_predicate(
+                        "KÖKEN_USUL",
+                        ("m", f'"{orig_top}"'),
+                        explanation_tr=(
+                            f"'{orig_top}' yer adı yemeğin/uzmanlığın yöresel usulünü veya kökenini belirtir."
+                        ),
+                    )
+                )
+
+            for q_raw, q_lem in root_frame.qualifiers:
                 _add_unique_pred(
                     self._make_predicate(
                         "NİTELİK",
-                        ("m", f'"{manner_mod_lemma}"'),
+                        ("m", f'"{q_lem}"'),
                         explanation_tr=(
-                            f"'{manner_mod_raw}' sıfatı işletmenin biçimini/niteliğini belirtiyor "
+                            f"'{q_raw}' sıfatı işletmenin biçimini/niteliğini belirtiyor "
                             "(özel ad olarak tüketilmedi)."
                         ),
                     )
                 )
+
+            for act_lem, obj_lem in root_frame.service_actions:
+                _add_unique_pred(
+                    self._make_predicate(
+                        "HİZMET_EYLEMİ",
+                        ("m", act_lem),
+                        explanation_tr=f"Mekân '{act_lem}' hizmeti/işlemi sunmaktadır.",
+                    )
+                )
+                if obj_lem:
+                    _add_unique_pred(
+                        self._make_predicate(
+                            "HİZMET_NESNESİ",
+                            ("m", obj_lem),
+                            explanation_tr=f"'{act_lem}' hizmetinin uygulandığı nesne/malzeme: '{obj_lem}'.",
+                        )
+                    )
 
             if modified_prof_compound:
                 _add_unique_pred(
@@ -2338,22 +3257,80 @@ class ProbabilisticSemanticWorldReasoner:
                         (comp_norm, "COMPOUND_CONCEPT", constr_tag, p_gc.notation)
                     )
 
+                # Compound-head type chain: longest pure-generic compound = most specific subtype,
+                # shorter nested compounds = supertypes; leading bare nouns of the longest compound
+                # that no direct 2-token fact covered become domain/product modifiers.
+                if pure_generic_spans:
+                    long_i = max(
+                        range(len(pure_generic_spans)),
+                        key=lambda i: pure_generic_spans[i][1] - pure_generic_spans[i][0],
+                    )
+                    ls, le = pure_generic_spans[long_i]
+                    if (le - ls) >= 3:
+                        for gi, (gcomp, _gh, _gc) in enumerate(pure_generic_compounds):
+                            _add_unique_pred(
+                                self._make_predicate(
+                                    "ALT_TÜR" if gi == long_i else "ÜST_TÜR",
+                                    ("m", f'"{gcomp}"'),
+                                    explanation_tr=(
+                                        f"'{gcomp}' en özel bileşik tür." if gi == long_i
+                                        else f"'{gcomp}' daha genel üst bileşik tür."
+                                    ),
+                                )
+                            )
+                        for mk in range(ls, le - 1):
+                            la_m = morph_chain_by_tok.get(mk)
+                            if la_m is None or la_m.effective_pos != "NOUN":
+                                continue
+                            if (
+                                la_m.has_agentive
+                                or la_m.has_possessive_3sg
+                                or self._has_inflected_non_bare_suffix(la_m)
+                                or ("[PLURAL]" in la_m.annotated_chain and la_m.concept_id is None)
+                            ):
+                                continue
+                            mod_n2 = normalize_label(la_m.lemma)
+                            if len(mod_n2) < 3 or self._is_non_specializing_evaluative(mod_n2):
+                                continue
+                            _add_unique_pred(
+                                self._make_predicate(
+                                    "ALAN" if primary_domain_root in institutional_roots else "SATAR_SUNAR",
+                                    ("m", mod_n2),
+                                    explanation_tr=(
+                                        f"'{mod_n2}' bileşik tür '{normalize_label(raw_tokens[le - 1])}' "
+                                        "başını alan/kuvvet bakımından özelleştiriyor."
+                                    ),
+                                )
+                            )
+
                 # Emit noun-compound specialization concepts ("Midye Lokantası", "Çocuk Hastanesi")
+                action_lemmas_in_world = {act for act, _ in root_frame.service_actions}
                 for mod_l, head_s, comp_s, constr_tag in spec_noun_facts:
-                    pred_name = (
-                        "ALAN" if primary_domain_root in institutional_roots else "SATAR_SUNAR"
-                    )
-                    p_spec = self._make_predicate(
-                        pred_name,
-                        ("m", mod_l),
-                        explanation_tr=(
-                            f"'{mod_l}' ortak adı '{head_s}' başını ürün/alan bakımından özelleştiriyor."
-                        ),
-                    )
-                    _add_unique_pred(p_spec)
-                    world_concepts.append(
-                        (mod_l, "PRODUCT_OR_DOMAIN", constr_tag, p_spec.notation)
-                    )
+                    if mod_l in action_lemmas_in_world:
+                        pass
+                    else:
+                        pred_name = (
+                            "ALAN" if primary_domain_root in institutional_roots else "SATAR_SUNAR"
+                        )
+                        p_spec = self._make_predicate(
+                            pred_name,
+                            ("m", mod_l),
+                            explanation_tr=(
+                                f"'{mod_l}' ortak adı '{head_s}' başını ürün/alan bakımından özelleştiriyor."
+                            ),
+                        )
+                        _add_unique_pred(p_spec)
+                        world_concepts.append(
+                            (mod_l, "PRODUCT_OR_DOMAIN", constr_tag, p_spec.notation)
+                        )
+                    if mod_l in _DEMOGRAPHIC_AUDIENCE_LEMMAS:
+                        _add_unique_pred(
+                            self._make_predicate(
+                                "HEDEF_KİTLE",
+                                ("m", mod_l),
+                                explanation_tr=f"'{mod_l}' mekânın hizmet verdiği hedef kitleyi belirtir.",
+                            )
+                        )
                     if comp_s:
                         p_comp = self._make_predicate(
                             "BİRLEŞİK_KAVRAM",
@@ -2616,6 +3593,15 @@ class ProbabilisticSemanticWorldReasoner:
                     gloss = f"Özel ismi '{proper_span}' olan {top_lbl}."
                 else:
                     gloss = f"Özel ismi belirtilmemiş {top_lbl}."
+                if pure_generic_spans:
+                    _gl_i = max(
+                        range(len(pure_generic_spans)),
+                        key=lambda i: pure_generic_spans[i][1] - pure_generic_spans[i][0],
+                    )
+                    _gs, _ge = pure_generic_spans[_gl_i]
+                    if (_ge - _gs) >= 3 and top_lbl in gloss:
+                        _sub_raw = " ".join(raw_tokens[_gs:_ge])
+                        gloss = gloss.replace(top_lbl, f"{_sub_raw} ({top_lbl})", 1)
 
             # Build structured multi-part semantic schema signature for cross-POI world mining!
             if head_beh == "PERSONAL_POSS_MODIFIER" and not primary_cids:
@@ -2688,6 +3674,75 @@ class ProbabilisticSemanticWorldReasoner:
             )
 
             world_w = base_w * role_prior
+            if inner_right_stack_penalty < 1.0 and branch_kind == "CONCRETE_GROUNDED":
+                world_w *= inner_right_stack_penalty
+                factors.append(
+                    WorldFactorContribution(
+                        factor_code="NESTED_RIGHT_STACK_PENALTY",
+                        delta=round(math.log(inner_right_stack_penalty), 4),
+                        explanation_tr=(
+                            "Özel ad öbeği sağ omurgada ek bir katmanla bölündüğü "
+                            "için yapısal ceza uygulandı."
+                        ),
+                    )
+                )
+            if primary_cids and not is_underspecified_container:
+                _blob_words = set(
+                    re.findall(
+                        r"\w+",
+                        normalize_label(
+                            " ".join(p.notation for p in preds)
+                            + " "
+                            + (proper_span or "")
+                            + " "
+                            + (owner_span or "")
+                        ),
+                    )
+                )
+                _uncovered = 0
+                for _k in range(sem_tree.start_token, min(sem_tree.end_token, main_head_idx)):
+                    if (
+                        _k in spatial_tok_indices
+                        or _k in candidate_title_indices
+                        or _k in toponym_set
+                        or _k in root_frame.title_token_indices
+                        or _k in service_action_token_indices
+                    ):
+                        continue
+                    _la = morph_chain_by_tok.get(_k)
+                    if _la is None or _la.effective_pos not in {"NOUN", "ADJ"}:
+                        continue
+                    if (
+                        normalize_label(raw_tokens[_k]) in _blob_words
+                        or normalize_label(_la.lemma) in _blob_words
+                    ):
+                        continue
+                    _uncovered += 1
+                if _uncovered:
+                    unc_pen = 0.7 ** min(_uncovered, 2)
+                    world_w *= unc_pen
+                    factors.append(
+                        WorldFactorContribution(
+                            factor_code="UNCOVERED_CONTENT_TOKEN_PENALTY",
+                            delta=round(math.log(unc_pen), 4),
+                            explanation_tr=(
+                                f"{_uncovered} içerik sözcüğü hiçbir mantıksal yükleme bağlanmadı; "
+                                "bilgi kaybeden dünya cezalandırıldı."
+                            ),
+                        )
+                    )
+            if non_manner_adj_penalty < 1.0:
+                world_w *= non_manner_adj_penalty
+                factors.append(
+                    WorldFactorContribution(
+                        factor_code="NON_MANNER_ADJ_HOMOGRAPH_PENALTY",
+                        delta=round(math.log(non_manner_adj_penalty), 4),
+                        explanation_tr=(
+                            "Özel kişi adı karşılığı bulunan biçim-dışı sıfat okumasına "
+                            "karşı öncül olasılık düşürüldü."
+                        ),
+                    )
+                )
             out_worlds.append(
                 (
                     world_w,
@@ -2809,8 +3864,18 @@ class ProbabilisticSemanticWorldReasoner:
         raw_worlds: list[tuple[float, SemanticWorld]] = []
         eliminated_all: list[EliminatedSemanticWorld] = []
 
-        # Expand top candidates covering >=98% of syntactic posterior mass (bounded cleanly)
-        for cand in candidates[:6]:
+        # Dynamically expand candidates covering >=95% of syntactic posterior mass (min 6, cap 10)
+        selected_cands: list[EvaluatedSemanticCandidate] = []
+        cum_mass = 0.0
+        for cand in candidates:
+            if len(selected_cands) >= 10:
+                break
+            if len(selected_cands) >= 6 and cum_mass >= 0.95:
+                break
+            selected_cands.append(cand)
+            cum_mass += cand.posterior_prob
+
+        for cand in selected_cands:
             if self._should_branch_polymorphic_relation(cand, candidate_title_indices):
                 rel_worlds = self._build_polymorphic_relation_worlds(
                     cand=cand,
@@ -2828,6 +3893,7 @@ class ProbabilisticSemanticWorldReasoner:
                     candidate_title_indices=candidate_title_indices,
                     unconditional_title_indices=unconditional_title_indices,
                     candidate_toponym_indices=candidate_toponym_indices,
+                    raw_hyps_per_token=raw_hyps_per_token,
                 )
                 raw_worlds.extend(role_worlds)
                 eliminated_all.extend(elim)
@@ -2850,7 +3916,8 @@ class ProbabilisticSemanticWorldReasoner:
             )
 
         # Deduplicate equivalent SemanticWorlds (identical logical predicates, branch kind,
-        # and semantic schema arising from equivalent binary bracketings or POS ties) by summing mass!
+        # and semantic schema arising from equivalent binary bracketings or POS ties) by summing mass
+        # while tracking ALL supporting_brackets and selecting the best-balanced bracket representative!
         merged_map: dict[tuple[object, ...], list[object]] = {}
         for weight, world in raw_worlds:
             sig = (
@@ -2861,14 +3928,32 @@ class ProbabilisticSemanticWorldReasoner:
                 world.semantic_schema_signature,
                 tuple(pr.notation for pr in world.predicates),
             )
+            best_key = (
+                round(weight, 6),
+                world.source_brackets.count("] ["),
+                -world.source_candidate_rank,
+            )
             if sig in merged_map:
-                merged_map[sig][0] = float(merged_map[sig][0]) + weight
+                entry = merged_map[sig]
+                entry[0] = float(entry[0]) + weight
+                brackets_list: list[str] = entry[3]  # type: ignore[assignment]
+                if world.source_brackets not in brackets_list:
+                    brackets_list.append(world.source_brackets)
+                if best_key > entry[1]:  # type: ignore[operator]
+                    entry[1] = best_key
+                    entry[2] = world
             else:
-                merged_map[sig] = [weight, world]
+                merged_map[sig] = [weight, best_key, world, [world.source_brackets]]
 
         deduped_worlds: list[tuple[float, SemanticWorld]] = [
-            (float(pair[0]), pair[1])  # type: ignore[arg-type]
-            for pair in merged_map.values()
+            (
+                float(entry[0]),
+                replace(
+                    entry[2],  # type: ignore[arg-type]
+                    supporting_brackets=tuple(entry[3]),  # type: ignore[arg-type]
+                ),
+            )
+            for entry in merged_map.values()
         ]
         # Deduplicate eliminated worlds cleanly
         seen_elim: set[tuple[str, str, str]] = set()
@@ -2896,35 +3981,11 @@ class ProbabilisticSemanticWorldReasoner:
             else:
                 tier = "low_rare"
             final_worlds.append(
-                SemanticWorld(
+                replace(
+                    world,
                     world_rank=idx,
-                    world_id=world.world_id,
-                    source_candidate_rank=world.source_candidate_rank,
-                    source_brackets=world.source_brackets,
-                    source_root_rule=world.source_root_rule,
-                    branch_kind=world.branch_kind,
-                    branch_label_tr=world.branch_label_tr,
-                    has_proper_name=world.has_proper_name,
-                    proper_name_text=world.proper_name_text,
-                    owner_entity_text=world.owner_entity_text,
-                    specializing_subject=world.specializing_subject,
-                    head_label_tr=world.head_label_tr,
-                    construction_prior_id=world.construction_prior_id,
-                    construction_sample_n=world.construction_sample_n,
-                    predicates=world.predicates,
-                    propagated_traits=world.propagated_traits,
-                    venue_distribution=world.venue_distribution,
-                    factors=world.factors,
-                    world_log_score=world.world_log_score,
                     world_posterior=post,
-                    gloss_tr=world.gloss_tr,
                     plausibility_tier=tier,
-                    semantic_schema_signature=world.semantic_schema_signature,
-                    anchored_motifs=world.anchored_motifs,
-                    extracted_concepts=world.extracted_concepts,
-                    named_instance_text=world.named_instance_text,
-                    has_toponym_anchor=world.has_toponym_anchor,
-                    toponym_anchor_text=world.toponym_anchor_text,
                 )
             )
 

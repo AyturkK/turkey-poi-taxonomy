@@ -6583,14 +6583,34 @@ DEFAULT_ZEMBEREK_DICT_PATH: Path = (
     / "lexicon"
     / "zemberek-master-dictionary.dict"
 )
+DEFAULT_ZEMBEREK_PERSON_NAMES_PATH: Path = (
+    Path(__file__).resolve().parents[3]
+    / "resources"
+    / "lexicon"
+    / "zemberek-person-names.dict"
+)
+
+_PROTECTED_NON_PROPER_HEAD_ROLES: frozenset[str] = frozenset(
+    {
+        "CONCRETE_HEAD",
+        "POLYMORPHIC_COMMERCIAL",
+        "CONTAINER_HEAD",
+        "SPATIAL_REL_HEAD",
+        "LEGAL_SHELL",
+        "ADDRESS_HEAD",
+    }
+)
 
 _ZEMBEREK_LINE_RE = re.compile(r"^([^\[]+?)(?:\s*\[(.*)\])?$")
 _ZEMBEREK_SKIP_POS = frozenset({"Punc", "Dup"})
 
 
-@lru_cache(maxsize=4)
-def _parse_zemberek_dictionary_cached(path_str: str) -> tuple[RootEntry, ...]:
-    """Parse Zemberek master-dictionary.dict once into pre-normalized RootEntry records."""
+def _parse_zemberek_file_entries(
+    path_str: str,
+    *,
+    force_proper: bool = False,
+) -> tuple[RootEntry, ...]:
+    """Parse a Zemberek `.dict` file into normalized ``RootEntry`` records."""
 
     path = Path(path_str)
     if not path.is_file():
@@ -6633,22 +6653,29 @@ def _parse_zemberek_dictionary_cached(path_str: str) -> tuple[RootEntry, ...]:
             if not norm or not norm.isalpha():
                 continue
 
-            # Zemberek convention: unannotated -mak/-mek entries are VERB infinitives;
-            # nouns/adjectives ending in -mak/-mek (ekmek, parmak, sumak) carry explicit P:Noun/P:Adj.
-            if not pos_tags and norm.endswith(("mak", "mek")) and len(norm) >= 5:
-                stem = norm[:-3]
-                pos: POS = "VERB"
-            elif "Verb" in pos_tags:
+            if force_proper:
                 stem = norm
-                pos = "VERB"
-            elif "Adj" in pos_tags and "Noun" not in pos_tags:
-                stem = norm
-                pos = "ADJ"
+                pos: POS = "PROPER"
+                head_role: HeadRole = "PROPER_OR_AMBIGUOUS"
             else:
-                stem = norm
-                pos = "NOUN"
+                # Zemberek convention: unannotated -mak/-mek entries are VERB infinitives;
+                # nouns/adjectives ending in -mak/-mek (ekmek, parmak, sumak) carry explicit P:Noun/P:Adj.
+                if not pos_tags and norm.endswith(("mak", "mek")) and len(norm) >= 5:
+                    stem = norm[:-3]
+                    pos = "VERB"
+                elif "Verb" in pos_tags:
+                    stem = norm
+                    pos = "VERB"
+                elif "Adj" in pos_tags and "Noun" not in pos_tags:
+                    stem = norm
+                    pos = "ADJ"
+                else:
+                    stem = norm
+                    pos = "NOUN"
+                head_role = "DOMAIN_MODIFIER"
 
-            if len(stem) < 2:
+            min_len = 3 if force_proper else 2
+            if len(stem) < min_len:
                 continue
 
             allow_voicing: bool | None = (
@@ -6677,7 +6704,7 @@ def _parse_zemberek_dictionary_cached(path_str: str) -> tuple[RootEntry, ...]:
                     surface=stem,
                     lemma=stem,
                     pos=pos,
-                    head_role="DOMAIN_MODIFIER",
+                    head_role=head_role,
                     allow_voicing=allow_voicing,
                     allow_vowel_drop=allow_vowel_drop,
                     allow_doubling=allow_doubling,
@@ -6686,6 +6713,43 @@ def _parse_zemberek_dictionary_cached(path_str: str) -> tuple[RootEntry, ...]:
             )
 
     return tuple(entries)
+
+
+@lru_cache(maxsize=4)
+def _parse_zemberek_dictionary_cached(path_str: str) -> tuple[RootEntry, ...]:
+    """Parse Zemberek master-dictionary.dict once into pre-normalized RootEntry records."""
+    return _parse_zemberek_file_entries(path_str, force_proper=False)
+
+
+@lru_cache(maxsize=8)
+def _parse_zemberek_proper_dictionary_cached(path_str: str) -> tuple[RootEntry, ...]:
+    """Parse a Zemberek proper-noun / person-name dictionary once into PROPER RootEntry records."""
+    return _parse_zemberek_file_entries(path_str, force_proper=True)
+
+
+def load_turkish_proper_dictionaries(
+    lexicon: RootLexicon,
+    *,
+    person_names_path: Path | str = DEFAULT_ZEMBEREK_PERSON_NAMES_PATH,
+) -> int:
+    """Load Zemberek person-names dictionary into ``lexicon`` as ``PROPER`` entries."""
+
+    added = 0
+    parsed = _parse_zemberek_proper_dictionary_cached(
+        str(Path(person_names_path).resolve())
+    )
+    for entry in parsed:
+        existing = lexicon._entries_by_surface.get(entry.surface)
+        if existing and any(
+            e.head_role in _PROTECTED_NON_PROPER_HEAD_ROLES
+            or e.pos in {"CONJ", "POSTP"}
+            for e in existing
+        ):
+            continue
+        lexicon.register_dictionary_entry(entry)
+        added += 1
+
+    return added
 
 
 def load_turkish_root_dictionary(
@@ -6839,6 +6903,7 @@ def bootstrap_lexicon_from_ontology(
 
     if include_turkish_dictionary and dictionary_path is not None:
         load_turkish_root_dictionary(lexicon, dictionary_path)
+        load_turkish_proper_dictionaries(lexicon)
 
     return lexicon
 

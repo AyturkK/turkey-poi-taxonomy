@@ -3373,6 +3373,7 @@ class SemanticWorldDebugDTO(BaseModel):
     world_id: str
     source_candidate_rank: int
     source_brackets: str
+    supporting_brackets: list[str] = Field(default_factory=list)
     source_root_rule: str
     branch_kind: str
     branch_label_tr: str
@@ -4344,6 +4345,7 @@ def inspect_semantics_debug(payload: SemanticsDebugRequest) -> SemanticsDebugRes
                 world_id=w.world_id,
                 source_candidate_rank=w.source_candidate_rank,
                 source_brackets=w.source_brackets,
+                supporting_brackets=list(w.supporting_brackets),
                 source_root_rule=w.source_root_rule,
                 branch_kind=w.branch_kind,
                 branch_label_tr=w.branch_label_tr,

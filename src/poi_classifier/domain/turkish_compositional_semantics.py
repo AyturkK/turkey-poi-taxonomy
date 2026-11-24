@@ -2984,6 +2984,7 @@ class TurkishCompositionalSemanticsEngine:
                 and not mod_is_proper
                 and mod_cid is not None
                 and mod_lem != head_lem
+                and (right.end_token - right.start_token == 1)
                 and (right.specializing_mod_idx is None)
             ):
                 spec_cid, spec_reason = self._specialize_polymorphic_target(
@@ -3380,7 +3381,11 @@ class TurkishCompositionalSemanticsEngine:
             head_token_index=head_idx,
             head_lemma=head_lem,
             head_behavior=head_beh,
-            concept_ids=right.concept_ids or left.concept_ids,
+            concept_ids=(
+                right.concept_ids
+                if node.rule == "BARE_MODIFICATION"
+                else (right.concept_ids or left.concept_ids)
+            ),
             is_complete_venue=right.is_complete_venue or left.is_complete_venue,
             coordinated_pairs=(*left.coordinated_pairs, *right.coordinated_pairs),
             coord_mod_indices=right.coord_mod_indices or left.coord_mod_indices,

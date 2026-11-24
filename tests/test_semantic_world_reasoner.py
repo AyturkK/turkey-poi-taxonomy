@@ -460,3 +460,103 @@ def test_layer3b_deep_semantic_and_world_reasoning_audit() -> None:
     w0_krd_preds = [p["notation"] for p in wi_krd["worlds"][0]["predicates"]]
     assert "SATAR_SUNAR(m, elektrik)" in w0_krd_preds and "SATAR_SUNAR(m, klima)" in w0_krd_preds
     assert wi_krd["dominant_proper_name"] == "Kardeşler"
+
+
+def test_compositional_frame_and_rich_turkish_relations() -> None:
+    """Bottom-up frame composition, Turkish semantic relations (ADINI_ALIR, HEDEF_KİTLE, KÖKEN_USUL, HİZMET_*),
+    service/workshop container priors, and balanced supporting_brackets."""
+    # 1. Workshop prior & service action/object decomposition: "Demir Doğrama Atölyesi"
+    r_dem = client.post("/api/debug/semantics", json={"text": "Demir Doğrama Atölyesi"})
+    assert r_dem.status_code == 200
+    wi_dem = r_dem.json()["world_inference"]
+    assert wi_dem["marginalized_venues"][0]["concept_id"] == "services.crafts_repair"
+    assert wi_dem["marginalized_venues"][0]["concept_id"] != "food.restaurants.lokanta"
+    w_dem_named = next(
+        w for w in wi_dem["worlds"] if w["source_brackets"] == "[Demir [Doğrama Atölyesi]]"
+    )
+    assert w_dem_named["proper_name_text"] == "Demir"
+    assert any(p["notation"] == "HİZMET_EYLEMİ(m, doğrama)" for p in w_dem_named["predicates"])
+    w_dem_craft = next(
+        w for w in wi_dem["worlds"] if w["source_brackets"] == "[[Demir Doğrama] Atölyesi]"
+    )
+    assert w_dem_craft["has_proper_name"] is False
+    craft_preds = [p["notation"] for p in w_dem_craft["predicates"]]
+    assert "HİZMET_EYLEMİ(m, doğrama)" in craft_preds
+    assert "HİZMET_NESNESİ(m, demir)" in craft_preds
+
+    # 2. Multi-layer person-title + institution dedication + supporting_brackets:
+    #    "şehit polis ilyas karaman harp okulu"
+    r_ily = client.post("/api/debug/semantics", json={"text": "şehit polis ilyas karaman harp okulu"})
+    assert r_ily.status_code == 200
+    wi_ily = r_ily.json()["world_inference"]
+    w1_ily = wi_ily["worlds"][0]
+    assert len(w1_ily["supporting_brackets"]) >= 2
+    w1_ily_preds = [p["notation"] for p in w1_ily["predicates"]]
+    assert 'ÜNVAN(p, "şehit polis")' in w1_ily_preds
+    assert 'ADINI_ALIR(m, "ilyas karaman")' in w1_ily_preds
+    assert any(
+        w["source_brackets"] == "[[şehit polis] [[ilyas karaman] [harp okulu]]]"
+        and w["proper_name_text"] == "ilyas karaman"
+        for w in wi_ily["worlds"]
+    )
+    assert not any(
+        p["notation"] == "ALAN(m, şehit)"
+        for w in wi_ily["worlds"]
+        for p in w["predicates"]
+    )
+
+    # 3. Dedication + demographic audience relation: "Dr Behçet Uz Çocuk Hastanesi"
+    r_dr = client.post("/api/debug/semantics", json={"text": "Dr Behçet Uz Çocuk Hastanesi"})
+    assert r_dr.status_code == 200
+    w1_dr = r_dr.json()["world_inference"]["worlds"][0]
+    assert w1_dr["world_posterior"] >= 0.70
+    w1_dr_preds = [p["notation"] for p in w1_dr["predicates"]]
+    assert 'ADINI_ALIR(m, "Behçet Uz")' in w1_dr_preds
+    assert "HEDEF_KİTLE(m, çocuk)" in w1_dr_preds
+
+    # 4. Regional culinary origin vs owner: "Meşhur Adıyaman Çiğ Köftecisi Kemal Usta"
+    r_ady = client.post("/api/debug/semantics", json={"text": "Meşhur Adıyaman Çiğ Köftecisi Kemal Usta"})
+    assert r_ady.status_code == 200
+    w1_ady = r_ady.json()["world_inference"]["worlds"][0]
+    w1_ady_preds = [p["notation"] for p in w1_ady["predicates"]]
+    assert 'NİTELİK(m, "meşhur")' in w1_ady_preds
+    assert 'KÖKEN_USUL(m, "Adıyaman")' in w1_ady_preds
+    assert 'SAHİBİ(m, "Kemal Usta")' in w1_ady_preds
+
+    # 5. Zemberek person-name lexicon vs archaic ADJ homograph: "Kamil Lokantası"
+    r_kam = client.post("/api/debug/semantics", json={"text": "Kamil Lokantası"})
+    assert r_kam.status_code == 200
+    wi_kam = r_kam.json()["world_inference"]
+    assert wi_kam["worlds"][0]["proper_name_text"] == "Kamil"
+    assert any(p["notation"] == 'ÖZEL_ADI(m, "Kamil")' for p in wi_kam["worlds"][0]["predicates"])
+    assert not any(
+        p["predicate"] == "BİRLEŞİK_KAVRAM" and "kamil lokantası" in p["notation"]
+        for w in wi_kam["worlds"]
+        for p in w["predicates"]
+    )
+
+
+def test_compound_head_type_chain_acronym_affiliation_and_coverage_penalty() -> None:
+    """Compound-head subtype chain, acronym -> BAĞLI_KURUM, and uncovered-token penalty."""
+    r = client.post("/api/debug/semantics", json={"text": "MSÜ Hava Harp Okulu"})
+    assert r.status_code == 200
+    wi = r.json()["world_inference"]
+    w1 = wi["worlds"][0]
+    p1 = [p["notation"] for p in w1["predicates"]]
+    assert w1["source_brackets"] == "[MSÜ [Hava [Harp Okulu]]]"
+    assert w1["proper_name_text"] == "MSÜ"
+    assert 'BAĞLI_KURUM(m, "MSÜ")' in p1
+    assert not any(p.startswith("ADINI_ALIR") for p in p1)
+    assert 'ALT_TÜR(m, "hava harp okulu")' in p1
+    assert 'ÜST_TÜR(m, "harp okulu")' in p1
+    assert "ALAN(m, hava)" in p1
+    assert "Hava Harp Okulu" in w1["gloss_tr"]
+    # World that drops "Hava" is penalised and must rank below the full-coverage world.
+    w2 = next(w for w in wi["worlds"] if w["source_brackets"] == "[[MSÜ Hava] [Harp Okulu]]")
+    assert w2["world_posterior"] < w1["world_posterior"]
+    assert any(f["factor_code"] == "UNCOVERED_CONTENT_TOKEN_PENALTY" for f in w2["factors"])
+
+    # Person-name dedication still yields ADINI_ALIR (not BAĞLI_KURUM).
+    r_dr = client.post("/api/debug/semantics", json={"text": "Dr Behçet Uz Çocuk Hastanesi"})
+    p_dr = [p["notation"] for p in r_dr.json()["world_inference"]["worlds"][0]["predicates"]]
+    assert 'ADINI_ALIR(m, "Behçet Uz")' in p_dr
