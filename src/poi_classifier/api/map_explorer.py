@@ -24,6 +24,7 @@ from poi_classifier.taxonomy_io import load_taxonomy
 
 DEFAULT_INTERIM_DIR = DATA_DIR / "interim"
 DEFAULT_GEO_CACHE_PATH = DEFAULT_INTERIM_DIR / ".map_poi_geo_cache.json"
+DEFAULT_OFFLINE_MAP_DIR = DATA_DIR / "raw" / "offline_map"
 
 _MISSING_STRINGS = frozenset({"", "nan", "none", "null", "<na>"})
 
@@ -189,6 +190,19 @@ class MapTaxonomyDetailResponse(BaseModel):
     root_ids: list[str] = Field(default_factory=list)
     nodes: list[MapTaxonomyNodeDTO] = Field(default_factory=list)
     pois: list[MapPOIDTO] = Field(default_factory=list)
+
+
+class OfflineMapStatusResponse(BaseModel):
+    """Availability metadata for the local offline Turkey PMTiles map archive."""
+
+    available: bool
+    file_size_mb: float | None = None
+    fonts_available: bool = False
+    sprites_available: bool = False
+    pmtiles_url: str = "/api/map/offline/turkey.pmtiles"
+    glyphs_url: str = "/api/map/offline/fonts/{fontstack}/{range}.pbf"
+    sprites_base_url: str = "/api/map/offline/sprites/v4"
+    setup_command: str = "python scripts/download_offline_map.py"
 
 
 # ---------------------------------------------------------------------------
@@ -712,3 +726,79 @@ def get_map_taxonomy_detail(
         cache_path=cache_path,
     )
     return _build_taxonomy_map_response(catalog_item, taxonomy, geo_records)
+
+
+def _safe_subpath(root: Path, *parts: str) -> Path:
+    root_resolved = root.resolve()
+    candidate = root_resolved.joinpath(*parts).resolve()
+    try:
+        candidate.relative_to(root_resolved)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Geçersiz dosya yolu.") from error
+    return candidate
+
+
+def get_offline_map_status(
+    *,
+    offline_dir: Path = DEFAULT_OFFLINE_MAP_DIR,
+) -> OfflineMapStatusResponse:
+    """Report whether the local offline Turkey PMTiles archive and assets are installed."""
+
+    pmtiles_path = offline_dir / "turkey.pmtiles"
+    available = pmtiles_path.is_file() and pmtiles_path.stat().st_size > 0
+    file_size_mb = (
+        round(pmtiles_path.stat().st_size / (1024 * 1024), 1) if available else None
+    )
+    fonts_available = (offline_dir / "fonts" / "Noto Sans Regular" / "0-255.pbf").is_file()
+    sprites_available = (offline_dir / "sprites" / "v4" / "white.json").is_file()
+
+    return OfflineMapStatusResponse(
+        available=available,
+        file_size_mb=file_size_mb,
+        fonts_available=fonts_available,
+        sprites_available=sprites_available,
+    )
+
+
+def resolve_offline_pmtiles_path(
+    *,
+    offline_dir: Path = DEFAULT_OFFLINE_MAP_DIR,
+) -> Path:
+    """Return the local turkey.pmtiles path or raise 404 if not installed."""
+
+    pmtiles_path = offline_dir / "turkey.pmtiles"
+    if not pmtiles_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Lokal Türkiye harita arşivi (turkey.pmtiles) bulunamadı.",
+        )
+    return pmtiles_path
+
+
+def resolve_offline_font_path(
+    fontstack: str,
+    range_file: str,
+    *,
+    offline_dir: Path = DEFAULT_OFFLINE_MAP_DIR,
+) -> Path | None:
+    """Return local glyph .pbf file if present, or None for uncached Unicode ranges."""
+
+    if not range_file.endswith(".pbf"):
+        raise HTTPException(status_code=400, detail="Geçersiz font dosyası.")
+    fonts_root = offline_dir / "fonts"
+    candidate = _safe_subpath(fonts_root, fontstack, range_file)
+    return candidate if candidate.is_file() else None
+
+
+def resolve_offline_sprite_path(
+    asset_path: str,
+    *,
+    offline_dir: Path = DEFAULT_OFFLINE_MAP_DIR,
+) -> Path:
+    """Return local Protomaps sprite file or raise 404."""
+
+    sprites_root = offline_dir / "sprites"
+    candidate = _safe_subpath(sprites_root, asset_path)
+    if not candidate.is_file():
+        raise HTTPException(status_code=404, detail="Sprite dosyası bulunamadı.")
+    return candidate

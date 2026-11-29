@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  addProtocol,
   AttributionControl,
   LngLatBounds,
   Map as MapLibreMap,
   setWorkerUrl,
   type GeoJSONSource,
   type MapLayerMouseEvent,
+  type StyleSpecification,
 } from 'maplibre-gl'
+import { layers as protomapsLayers, namedFlavor } from '@protomaps/basemaps'
+import { Protocol as PMTilesProtocol } from 'pmtiles'
 import maplibreWorkerCode from 'maplibre-gl/dist/maplibre-gl-worker.mjs?raw'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import {
@@ -21,6 +25,7 @@ import {
   ExternalLink,
   FolderTree,
   Globe,
+  HardDrive,
   Layers,
   MapPin,
   Maximize2,
@@ -34,6 +39,7 @@ import {
   Sparkles,
   Tag,
   Utensils,
+  Wifi,
   X,
 } from 'lucide-react'
 import {
@@ -41,12 +47,15 @@ import {
   type MapTaxonomyCatalogItem,
   type MapTaxonomyDetailResponse,
   type MapTaxonomyNode,
+  type OfflineMapStatus,
   fetchMapTaxonomyCatalog,
   fetchMapTaxonomyDetail,
+  fetchOfflineMapStatus,
 } from '../api/map'
 import './TaxonomyMapExplorer.css'
 
 type BasemapTheme = 'light' | 'voyager' | 'dark'
+type MapSourceMode = 'online' | 'local'
 
 interface TaxonomyMapExplorerProps {
   onBackToApp: () => void
@@ -108,6 +117,49 @@ const BASEMAP_STYLE_URLS: Record<BasemapTheme, string> = {
   dark: 'https://tiles.openfreemap.org/styles/dark',
 }
 
+const OFFLINE_FLAVOR_MAP: Record<BasemapTheme, 'white' | 'light' | 'dark'> = {
+  light: 'white',
+  voyager: 'light',
+  dark: 'dark',
+}
+
+const DEFAULT_OFFLINE_STATUS: OfflineMapStatus = {
+  available: true,
+  file_size_mb: null,
+  fonts_available: true,
+  sprites_available: true,
+  pmtiles_url: '/api/map/offline/turkey.pmtiles',
+  glyphs_url: '/api/map/offline/fonts/{fontstack}/{range}.pbf',
+  sprites_base_url: '/api/map/offline/sprites/v4',
+  setup_command: 'python scripts/download_offline_map.py',
+}
+
+function buildOfflineMapStyle(
+  theme: BasemapTheme,
+  status: OfflineMapStatus,
+): StyleSpecification {
+  const origin = window.location.origin
+  const flavorName = OFFLINE_FLAVOR_MAP[theme]
+  const style: StyleSpecification = {
+    version: 8,
+    glyphs: `${origin}${status.glyphs_url}`,
+    sources: {
+      protomaps: {
+        type: 'vector',
+        url: `pmtiles://${origin}${status.pmtiles_url}`,
+        attribution: '© OpenStreetMap · Protomaps (Lokal)',
+      },
+    },
+    layers: protomapsLayers('protomaps', namedFlavor(flavorName), {
+      lang: 'tr',
+    }) as StyleSpecification['layers'],
+  }
+  if (status.sprites_available) {
+    style.sprite = `${origin}${status.sprites_base_url}/${flavorName}`
+  }
+  return style
+}
+
 function buildSafeHref(rawUrl: string): string {
   const trimmed = rawUrl.trim()
   if (/^https?:\/\//i.test(trimmed)) return trimmed
@@ -119,6 +171,9 @@ if (typeof window !== 'undefined') {
     type: 'text/javascript',
   })
   setWorkerUrl(URL.createObjectURL(workerBlob))
+
+  const pmtilesProtocol = new PMTilesProtocol()
+  addProtocol('pmtiles', pmtilesProtocol.tile)
 }
 
 export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
@@ -138,6 +193,15 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
   const [inspectorOpen, setInspectorOpen] = useState(true)
   const [selectorOpen, setSelectorOpen] = useState(false)
   const [basemapTheme, setBasemapTheme] = useState<BasemapTheme>('light')
+  const [mapSourceMode, setMapSourceMode] = useState<MapSourceMode>(() => {
+    if (typeof window !== 'undefined') {
+      if (window.location.hash.includes('source=local')) return 'local'
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return 'local'
+    }
+    return 'online'
+  })
+  const [offlineStatus, setOfflineStatus] = useState<OfflineMapStatus | null>(null)
+  const [offlineNoticeOpen, setOfflineNoticeOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null)
   const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(() => new Set())
@@ -459,6 +523,36 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
     }
   }, [reloadNonce])
 
+  // Check local offline PMTiles availability on mount & auto-switch if browser is offline
+  useEffect(() => {
+    let cancelled = false
+    fetchOfflineMapStatus()
+      .then((status) => {
+        if (cancelled) return
+        setOfflineStatus(status)
+        if (status.available && typeof navigator !== 'undefined' && !navigator.onLine) {
+          setMapSourceMode('local')
+        }
+      })
+      .catch(() => {
+        // Non-fatal: keep online mode
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Auto-switch to local map if network drops while exploring and local archive is ready
+  useEffect(() => {
+    const handleOffline = () => {
+      if (offlineStatus?.available) {
+        setMapSourceMode('local')
+      }
+    }
+    window.addEventListener('offline', handleOffline)
+    return () => window.removeEventListener('offline', handleOffline)
+  }, [offlineStatus])
+
   // Load selected taxonomy details & geolocated POIs
   useEffect(() => {
     if (!selectedTaxonomyId) return
@@ -508,6 +602,7 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
   const geoJsonDataRef = useRef(geoJsonData)
   const selectedPoiIdRef = useRef(selectedPoiId)
   const basemapThemeRef = useRef(basemapTheme)
+  const mapSourceModeRef = useRef(mapSourceMode)
 
   useEffect(() => {
     geoJsonDataRef.current = geoJsonData
@@ -520,6 +615,10 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
   useEffect(() => {
     basemapThemeRef.current = basemapTheme
   }, [basemapTheme])
+
+  useEffect(() => {
+    mapSourceModeRef.current = mapSourceMode
+  }, [mapSourceMode])
 
   const syncMapState = useCallback((map: MapLibreMap) => {
     const strokeColor = basemapThemeRef.current === 'dark' ? '#0f1218' : '#ffffff'
@@ -624,9 +723,14 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
     const container = mapContainerRef.current
     if (!container) return
 
+    const initialStyle =
+      mapSourceModeRef.current === 'local'
+        ? buildOfflineMapStyle(basemapThemeRef.current, DEFAULT_OFFLINE_STATUS)
+        : BASEMAP_STYLE_URLS[basemapThemeRef.current]
+
     const map = new MapLibreMap({
       container,
-      style: BASEMAP_STYLE_URLS[basemapThemeRef.current],
+      style: initialStyle,
       center: TURKEY_CENTER,
       zoom: TURKEY_ZOOM,
       minZoom: 3.5,
@@ -647,6 +751,9 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
 
     map.on('style.load', onReady)
     map.on('load', onReady)
+    if (map.isStyleLoaded()) {
+      onReady()
+    }
     map.on('error', (event) => {
       console.error('[MapLibre error]', event.error ?? event)
     })
@@ -714,15 +821,28 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
     }
   }, [syncMapState])
 
-  // Switch vector basemap style cleanly when user changes theme
-  const appliedThemeRef = useRef<BasemapTheme>(basemapTheme)
+  // Switch vector basemap style cleanly when user changes source mode (online/local) or theme
+  const appliedStyleKeyRef = useRef<string>(`${mapSourceMode}:${basemapTheme}`)
   useEffect(() => {
     const map = mapRef.current
-    if (!map || appliedThemeRef.current === basemapTheme) return
-    appliedThemeRef.current = basemapTheme
+    if (!map) return
+
+    const localAllowed = offlineStatus ? offlineStatus.available : mapSourceMode === 'local'
+    const effectiveMode: MapSourceMode =
+      mapSourceMode === 'local' && localAllowed ? 'local' : 'online'
+    const nextKey = `${effectiveMode}:${basemapTheme}`
+    if (appliedStyleKeyRef.current === nextKey) return
+
+    appliedStyleKeyRef.current = nextKey
     mapLoadedRef.current = false
-    map.setStyle(BASEMAP_STYLE_URLS[basemapTheme])
-  }, [basemapTheme])
+    if (effectiveMode === 'local') {
+      map.setStyle(
+        buildOfflineMapStyle(basemapTheme, offlineStatus ?? DEFAULT_OFFLINE_STATUS),
+      )
+    } else {
+      map.setStyle(BASEMAP_STYLE_URLS[basemapTheme])
+    }
+  }, [basemapTheme, mapSourceMode, offlineStatus])
 
   // Sync GeoJSON data & selection filters whenever state updates
   useEffect(() => {
@@ -1365,6 +1485,46 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
 
       {/* Top-Right Minimalist Map Controls */}
       <div className="tme-map-controls" aria-label="Harita kontrolleri">
+        <div className="tme-source-switch" role="group" aria-label="Harita kaynağı">
+          <button
+            type="button"
+            className={`tme-source-btn ${mapSourceMode === 'online' ? 'tme-source-btn--active' : ''}`}
+            onClick={() => {
+              setMapSourceMode('online')
+              setOfflineNoticeOpen(false)
+            }}
+            title="Çevrimiçi OpenFreeMap vektör haritası"
+          >
+            <Wifi size={12} />
+            <span>Çevrimiçi</span>
+          </button>
+          <button
+            type="button"
+            className={`tme-source-btn ${mapSourceMode === 'local' ? 'tme-source-btn--active' : ''} ${
+              !offlineStatus?.available ? 'tme-source-btn--unavailable' : ''
+            }`}
+            onClick={() => {
+              if (offlineStatus?.available) {
+                setMapSourceMode('local')
+                setOfflineNoticeOpen(false)
+              } else {
+                setOfflineNoticeOpen((prev) => !prev)
+              }
+            }}
+            title={
+              offlineStatus?.available
+                ? `Lokal çevrimdışı Türkiye haritası (${offlineStatus.file_size_mb ?? ''} MB)`
+                : 'Lokal harita paketi henüz indirilmedi'
+            }
+          >
+            <HardDrive size={12} />
+            <span>Lokal</span>
+            {offlineStatus?.available && <span className="tme-local-ready-dot" />}
+          </button>
+        </div>
+
+        <span className="tme-control-divider" aria-hidden="true" />
+
         <div className="tme-theme-switch" role="group" aria-label="Harita teması">
           {(
             [
@@ -1426,6 +1586,29 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
           </button>
         </div>
       </div>
+
+      {/* Offline Setup Hint Popover (only if user clicks Lokal before downloading turkey.pmtiles) */}
+      {offlineNoticeOpen && !offlineStatus?.available && (
+        <div className="tme-offline-popover" role="dialog" aria-label="Lokal harita kurulumu">
+          <div className="tme-offline-popover-header">
+            <span>Lokal Türkiye Haritası Bulunamadı</span>
+            <button
+              type="button"
+              className="tme-icon-btn"
+              onClick={() => setOfflineNoticeOpen(false)}
+              aria-label="Kapat"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <p className="tme-offline-popover-desc">
+            İnternetsiz kullanım için Türkiye vektör haritasını tek komutla indirebilirsiniz:
+          </p>
+          <code className="tme-offline-popover-cmd">
+            {offlineStatus?.setup_command ?? 'python scripts/download_offline_map.py'}
+          </code>
+        </div>
+      )}
 
       {/* Loading Indicator Pill */}
       {loadingDetail && (

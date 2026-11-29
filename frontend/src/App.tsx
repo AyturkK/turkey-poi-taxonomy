@@ -26,7 +26,7 @@ type ActivePage =
   | 'debug'
 
 function getInitialPage(): ActivePage {
-  if (typeof window !== 'undefined' && window.location.hash === '#map') {
+  if (typeof window !== 'undefined' && window.location.hash.startsWith('#map')) {
     return 'map'
   }
   return 'overview'
@@ -96,7 +96,7 @@ function App() {
 
   useEffect(() => {
     const syncFromHash = () => {
-      if (window.location.hash === '#map') {
+      if (window.location.hash.startsWith('#map')) {
         setActivePage('map')
       }
     }

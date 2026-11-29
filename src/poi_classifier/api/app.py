@@ -3,6 +3,7 @@
 from typing import Literal
 
 from fastapi import FastAPI, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from poi_classifier.api.calibration import (
@@ -60,8 +61,13 @@ from poi_classifier.api.experiment_lab import (
 from poi_classifier.api.map_explorer import (
     MapTaxonomyCatalogResponse,
     MapTaxonomyDetailResponse,
+    OfflineMapStatusResponse,
     get_map_taxonomy_catalog,
     get_map_taxonomy_detail,
+    get_offline_map_status,
+    resolve_offline_font_path,
+    resolve_offline_pmtiles_path,
+    resolve_offline_sprite_path,
 )
 from poi_classifier.api.phrase_analyzer import (
     CorpusDiscoveryRequest,
@@ -406,3 +412,67 @@ def read_map_taxonomy_detail(taxonomy_id: str) -> MapTaxonomyDetailResponse:
     """Return full taxonomy tree and geolocated POI assignments for map visualization."""
 
     return get_map_taxonomy_detail(taxonomy_id)
+
+
+@app.get(
+    "/api/map/offline/status",
+    response_model=OfflineMapStatusResponse,
+    tags=["map-explorer"],
+)
+def read_offline_map_status() -> OfflineMapStatusResponse:
+    """Check whether the local offline Turkey PMTiles archive and assets are ready."""
+
+    return get_offline_map_status()
+
+
+@app.api_route(
+    "/api/map/offline/turkey.pmtiles",
+    methods=["GET", "HEAD"],
+    tags=["map-explorer"],
+)
+def read_offline_pmtiles() -> FileResponse:
+    """Serve the local Turkey PMTiles vector archive with HTTP Range support."""
+
+    path = resolve_offline_pmtiles_path()
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get(
+    "/api/map/offline/fonts/{fontstack}/{range_file}",
+    tags=["map-explorer"],
+)
+def read_offline_font(fontstack: str, range_file: str) -> Response:
+    """Serve local PBF font glyphs for offline map labels."""
+
+    path = resolve_offline_font_path(fontstack, range_file)
+    if path is None:
+        return Response(
+            content=b"",
+            media_type="application/x-protobuf",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    return FileResponse(
+        path,
+        media_type="application/x-protobuf",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get(
+    "/api/map/offline/sprites/{asset_path:path}",
+    tags=["map-explorer"],
+)
+def read_offline_sprite(asset_path: str) -> FileResponse:
+    """Serve local Protomaps v4 map sprites."""
+
+    path = resolve_offline_sprite_path(asset_path)
+    media_type = "application/json" if path.suffix == ".json" else "image/png"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )

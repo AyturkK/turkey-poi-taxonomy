@@ -91,6 +91,17 @@ export interface MapTaxonomyDetailResponse {
   pois: MapPOI[]
 }
 
+export interface OfflineMapStatus {
+  available: boolean
+  file_size_mb: number | null
+  fonts_available: boolean
+  sprites_available: boolean
+  pmtiles_url: string
+  glyphs_url: string
+  sprites_base_url: string
+  setup_command: string
+}
+
 export async function fetchMapTaxonomyCatalog(): Promise<MapTaxonomyCatalogResponse> {
   const response = await fetch('/api/map/taxonomies', {
     headers: { Accept: 'application/json' },
@@ -115,4 +126,14 @@ export async function fetchMapTaxonomyDetail(
     throw new Error(`Taksonomi harita verisi yüklenemedi (${response.status})`)
   }
   return (await response.json()) as MapTaxonomyDetailResponse
+}
+
+export async function fetchOfflineMapStatus(): Promise<OfflineMapStatus> {
+  const response = await fetch('/api/map/offline/status', {
+    headers: { Accept: 'application/json' },
+  })
+  if (!response.ok) {
+    throw new Error(`Lokal harita durumu alınamadı (${response.status})`)
+  }
+  return (await response.json()) as OfflineMapStatus
 }

@@ -17,6 +17,9 @@ from poi_classifier.api.map_explorer import (
     decode_wkb_point,
     get_map_taxonomy_catalog,
     get_map_taxonomy_detail,
+    get_offline_map_status,
+    resolve_offline_font_path,
+    resolve_offline_sprite_path,
 )
 
 client = TestClient(app)
@@ -140,3 +143,33 @@ def test_map_api_endpoints_live_catalog_and_404() -> None:
 
     not_found = client.get("/api/map/taxonomies/does-not-exist/nope")
     assert not_found.status_code == 404
+
+
+def test_offline_map_status_and_path_safety(tmp_path: Path) -> None:
+    empty_status = get_offline_map_status(offline_dir=tmp_path)
+    assert empty_status.available is False
+    assert empty_status.file_size_mb is None
+
+    (tmp_path / "turkey.pmtiles").write_bytes(b"PMTiles" + b"\x00" * 1024)
+    font_file = tmp_path / "fonts" / "Noto Sans Regular" / "0-255.pbf"
+    font_file.parent.mkdir(parents=True)
+    font_file.write_bytes(b"\x0a\x00")
+    sprite_file = tmp_path / "sprites" / "v4" / "white.json"
+    sprite_file.parent.mkdir(parents=True)
+    sprite_file.write_text("{}", encoding="utf-8")
+
+    ready_status = get_offline_map_status(offline_dir=tmp_path)
+    assert ready_status.available is True
+    assert ready_status.fonts_available is True
+    assert ready_status.sprites_available is True
+
+    assert resolve_offline_font_path("Noto Sans Regular", "0-255.pbf", offline_dir=tmp_path) == font_file
+    assert resolve_offline_font_path("Noto Sans Regular", "65280-65535.pbf", offline_dir=tmp_path) is None
+    assert resolve_offline_sprite_path("v4/white.json", offline_dir=tmp_path) == sprite_file
+
+    with pytest.raises(Exception):
+        resolve_offline_sprite_path("../turkey.pmtiles", offline_dir=tmp_path)
+
+    status_resp = client.get("/api/map/offline/status")
+    assert status_resp.status_code == 200
+    assert "available" in status_resp.json()
