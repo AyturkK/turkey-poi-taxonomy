@@ -30,18 +30,28 @@ import {
   MapPin,
   Maximize2,
   Minus,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Pause,
   Phone,
+  Play,
   Plus,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Tag,
   Utensils,
   Wifi,
   X,
 } from 'lucide-react'
+import {
+  type ShowcaseController,
+  attachMapShowcase,
+  formatHourClock,
+  getDayNightPhaseLabel,
+} from './mapShowcaseMode'
 import {
   type MapPOI,
   type MapTaxonomyCatalogItem,
@@ -180,6 +190,7 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const mapLoadedRef = useRef(false)
+  const showcaseControllerRef = useRef<ShowcaseController | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const selectorPopoverRef = useRef<HTMLDivElement | null>(null)
 
@@ -202,6 +213,23 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
   })
   const [offlineStatus, setOfflineStatus] = useState<OfflineMapStatus | null>(null)
   const [offlineNoticeOpen, setOfflineNoticeOpen] = useState(false)
+  const [showcaseMode, setShowcaseMode] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.location.hash.includes('showcase=1')) {
+      return true
+    }
+    return false
+  })
+  const [cycleHour, setCycleHour] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const queryPart = window.location.hash.split('?')[1]
+      const hParam = queryPart ? new URLSearchParams(queryPart).get('hour') : null
+      if (hParam !== null && Number.isFinite(Number(hParam))) {
+        return Number(hParam)
+      }
+    }
+    return 16.4
+  })
+  const [cyclePlaying, setCyclePlaying] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null)
   const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(() => new Set())
@@ -479,9 +507,11 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
     mapRef.current?.flyTo({
       center: TURKEY_CENTER,
       zoom: TURKEY_ZOOM,
+      pitch: showcaseMode ? 28 : 0,
+      bearing: showcaseMode ? -5 : 0,
       duration: 650,
     })
-  }, [])
+  }, [showcaseMode])
 
   const loadingDetail =
     selectedTaxonomyId !== null &&
@@ -747,6 +777,7 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
       mapLoadedRef.current = true
       map.resize()
       syncMapState(map)
+      showcaseControllerRef.current?.reapplyStyle(basemapThemeRef.current)
     }
 
     map.on('style.load', onReady)
@@ -815,11 +846,64 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
     mapRef.current = map
 
     return () => {
+      showcaseControllerRef.current?.destroy(false)
+      showcaseControllerRef.current = null
       mapLoadedRef.current = false
       map.remove()
       mapRef.current = null
     }
   }, [syncMapState])
+
+  // Optional 3D Atmosphere / Globe / Clouds / Water / Day-Night Showcase Mode
+  const cycleHourRef = useRef(cycleHour)
+  const cyclePlayingRef = useRef(cyclePlaying)
+  useEffect(() => {
+    cycleHourRef.current = cycleHour
+  }, [cycleHour])
+  useEffect(() => {
+    cyclePlayingRef.current = cyclePlaying
+  }, [cyclePlaying])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+
+    if (!showcaseMode) {
+      if (showcaseControllerRef.current) {
+        showcaseControllerRef.current.destroy(true)
+        showcaseControllerRef.current = null
+      }
+      return
+    }
+
+    const startController = () => {
+      if (showcaseControllerRef.current) return
+      showcaseControllerRef.current = attachMapShowcase(map, {
+        initialHour: cycleHourRef.current,
+        initialPlaying: cyclePlayingRef.current,
+        theme: basemapThemeRef.current,
+        onHourTick: (h) => setCycleHour(h),
+      })
+    }
+
+    if (mapLoadedRef.current || map.isStyleLoaded()) {
+      startController()
+    } else {
+      map.once('style.load', startController)
+    }
+
+    return () => {
+      map.off('style.load', startController)
+      if (showcaseControllerRef.current) {
+        showcaseControllerRef.current.destroy(true)
+        showcaseControllerRef.current = null
+      }
+    }
+  }, [showcaseMode])
+
+  useEffect(() => {
+    showcaseControllerRef.current?.setPlaying(cyclePlaying)
+  }, [cyclePlaying])
 
   // Switch vector basemap style cleanly when user changes source mode (online/local) or theme
   const appliedStyleKeyRef = useRef<string>(`${mapSourceMode}:${basemapTheme}`)
@@ -1099,7 +1183,11 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
   }
 
   return (
-    <div className={`tme-viewport ${basemapTheme === 'dark' ? 'tme-theme-dark' : ''}`}>
+    <div
+      className={`tme-viewport ${basemapTheme === 'dark' ? 'tme-theme-dark' : ''} ${
+        showcaseMode ? 'tme-viewport--showcase' : ''
+      }`}
+    >
       {/* Full-bleed MapLibre GL Canvas */}
       <div ref={mapContainerRef} className="tme-map-canvas" />
 
@@ -1546,6 +1634,19 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
 
         <span className="tme-control-divider" aria-hidden="true" />
 
+        <button
+          type="button"
+          className={`tme-showcase-btn ${showcaseMode ? 'tme-showcase-btn--active' : ''}`}
+          onClick={() => setShowcaseMode((prev) => !prev)}
+          title="Opsiyonel 3D Atmosfer modu (3D binalar, küre, bulutlar, animasyonlu sular, gece/gündüz)"
+          aria-pressed={showcaseMode}
+        >
+          <Sparkles size={13} />
+          <span>3D</span>
+        </button>
+
+        <span className="tme-control-divider" aria-hidden="true" />
+
         <div className="tme-control-group">
           <button
             type="button"
@@ -1586,6 +1687,48 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
           </button>
         </div>
       </div>
+
+      {/* Subtle Floating Day/Night Cycle Micro-Pill (only visible when 3D Atmosphere mode is ON) */}
+      {showcaseMode && (
+        <div className="tme-cycle-pill" aria-label="Gündüz gece döngüsü">
+          <button
+            type="button"
+            className="tme-cycle-play-btn"
+            onClick={() => setCyclePlaying((prev) => !prev)}
+            title={cyclePlaying ? 'Döngüyü duraklat' : 'Döngüyü devam ettir'}
+            aria-label={cyclePlaying ? 'Döngüyü duraklat' : 'Döngüyü devam ettir'}
+          >
+            {cyclePlaying ? <Pause size={12} /> : <Play size={12} />}
+          </button>
+
+          <span className="tme-cycle-phase">
+            {cycleHour >= 6 && cycleHour < 19.5 ? (
+              <Sun size={12} className="tme-cycle-icon-sun" />
+            ) : (
+              <Moon size={12} className="tme-cycle-icon-moon" />
+            )}
+            <span>{getDayNightPhaseLabel(cycleHour)}</span>
+          </span>
+
+          <input
+            type="range"
+            className="tme-cycle-slider"
+            min={0}
+            max={23.95}
+            step={0.1}
+            value={cycleHour}
+            onChange={(event) => {
+              const nextHour = Number(event.target.value)
+              setCyclePlaying(false)
+              setCycleHour(nextHour)
+              showcaseControllerRef.current?.setHour(nextHour)
+            }}
+            aria-label="Günün saati"
+          />
+
+          <span className="tme-cycle-clock">{formatHourClock(cycleHour)}</span>
+        </div>
+      )}
 
       {/* Offline Setup Hint Popover (only if user clicks Lokal before downloading turkey.pmtiles) */}
       {offlineNoticeOpen && !offlineStatus?.available && (
@@ -1721,6 +1864,7 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
                       mapRef.current?.flyTo({
                         center: [selectedPoi.lon, selectedPoi.lat],
                         zoom: 16,
+                        pitch: showcaseMode ? 45 : 0,
                         duration: 650,
                       })
                     }

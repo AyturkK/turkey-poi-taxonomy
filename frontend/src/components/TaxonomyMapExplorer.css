@@ -78,6 +78,20 @@
   background: #0d1016;
 }
 
+.tme-viewport.tme-viewport--showcase {
+  background: radial-gradient(
+    circle at 56% 48%,
+    #101e3a 0%,
+    #070d1c 58%,
+    #03060f 100%
+  );
+}
+
+.tme-viewport--showcase .tme-detail-panel {
+  top: 112px;
+  max-height: calc(100vh - 190px);
+}
+
 /* Full-bleed Map Canvas */
 .tme-map-canvas {
   position: absolute;
@@ -1033,6 +1047,135 @@
 .tme-theme-btn--active {
   background: var(--tme-accent);
   color: var(--tme-accent-fg);
+}
+
+.tme-showcase-btn {
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--tme-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.tme-showcase-btn:hover {
+  background: var(--tme-surface-hover);
+  color: var(--tme-text);
+}
+
+.tme-showcase-btn--active {
+  background: linear-gradient(135deg, #1d4ed8 0%, #0f766e 100%);
+  color: #ffffff;
+  box-shadow: 0 2px 10px rgba(29, 78, 216, 0.28);
+}
+
+.tme-showcase-btn--active:hover {
+  background: linear-gradient(135deg, #1e40af 0%, #115e59 100%);
+  color: #ffffff;
+}
+
+/* Subtle Day/Night Cycle Micro-Pill */
+.tme-cycle-pill {
+  position: fixed;
+  top: 64px;
+  right: 16px;
+  z-index: 20;
+  height: 36px;
+  padding: 0 11px 0 6px;
+  border-radius: 999px;
+  background: var(--tme-surface);
+  backdrop-filter: blur(22px) saturate(165%);
+  box-shadow: var(--tme-shadow-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  animation: tmePopoverIn 160ms ease-out;
+}
+
+.tme-cycle-play-btn {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--tme-surface-hover);
+  color: var(--tme-text);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.tme-cycle-play-btn:hover {
+  background: var(--tme-surface-active);
+}
+
+.tme-cycle-phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 78px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--tme-text);
+}
+
+.tme-cycle-icon-sun {
+  color: #d97706;
+  flex-shrink: 0;
+}
+
+.tme-cycle-icon-moon {
+  color: #6366f1;
+  flex-shrink: 0;
+}
+
+.tme-cycle-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 88px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--tme-border-strong);
+  outline: none;
+  cursor: pointer;
+}
+
+.tme-cycle-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--tme-accent);
+  border: 2px solid var(--tme-surface-solid);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+}
+
+.tme-cycle-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--tme-accent);
+  border: 2px solid var(--tme-surface-solid);
+  cursor: pointer;
+}
+
+.tme-cycle-clock {
+  font-family: var(--tme-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--tme-text-secondary);
+  min-width: 36px;
+  text-align: right;
 }
 
 .tme-control-divider {
