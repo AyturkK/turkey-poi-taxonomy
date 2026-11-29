@@ -523,6 +523,19 @@ EMPIRICAL_CONSTRUCTION_PRIORS: dict[str, EmpiricalConstructionPrior] = {
             ("retail.stores", 0.060),
         ),
     ),
+    "MOD_TESISLERI": EmpiricalConstructionPrior(
+        construction_id="MOD_TESISLERI",
+        label_tr="[Kurum / Alan] Tesisleri",
+        corpus_sample_n=8940,
+        corpus_source="AnythingPOI Türkiye v0.1 (2.2M POI)",
+        venue_priors=(
+            ("sports_outdoors.facilities", 0.340),
+            ("lodging.hotels", 0.240),
+            ("services.events", 0.180),
+            ("food.restaurants.lokanta", 0.140),
+            ("sports_outdoors.parks", 0.100),
+        ),
+    ),
     "GENERIC_CONTAINER": EmpiricalConstructionPrior(
         construction_id="GENERIC_CONTAINER",
         label_tr="[Ad / Kişi] + Taşıyıcı Baş",
@@ -559,6 +572,7 @@ BranchKind = Literal[
     "RELATION_NAMED_BRAND",
     "ROLE_HONORIFIC_TITLE",
     "ROLE_PROPER_NAME",
+    "ROLE_IMPLICIT_HEAD_NAME",
     "CONCRETE_GROUNDED",
     "LOCATION_ONLY",
 ]
@@ -658,6 +672,7 @@ class SemanticWorld:
     has_toponym_anchor: bool = False
     toponym_anchor_text: str | None = None
     supporting_brackets: tuple[str, ...] = ()
+    is_conjunctive_multi_venue: bool = False
 
 
 @dataclass(frozen=True)
@@ -1066,6 +1081,8 @@ class ProbabilisticSemanticWorldReasoner:
             return "MOD_ATOLYESI"
         if hl == "servis":
             return "MOD_SERVISI"
+        if hl == "tesis":
+            return "MOD_TESISLERI"
         return "GENERIC_CONTAINER"
 
     @staticmethod
@@ -2162,11 +2179,23 @@ class ProbabilisticSemanticWorldReasoner:
                 node.operator in {"SHARED_HEAD_COORDINATION", "MULTI_VENUE_COORDINATION"}
                 and node.right.operator != node.operator
             ):
+                keep_prop = (
+                    (lf.proper_name or rf.proper_name)
+                    if node.operator == "MULTI_VENUE_COORDINATION"
+                    else None
+                )
+                keep_owner = (
+                    (lf.owner_name or rf.owner_name)
+                    if node.operator == "MULTI_VENUE_COORDINATION"
+                    else None
+                )
                 return CompositionalLogicalFrame(
                     node.start_token,
                     node.end_token,
                     node.raw_text,
                     "VENUE",
+                    proper_name=keep_prop,
+                    owner_name=keep_owner,
                     qualifiers=tuple(dict.fromkeys((*lf.qualifiers, *rf.qualifiers))),
                     dir_ranges=tuple(dict.fromkeys((*lf.dir_ranges, *rf.dir_ranges))),
                     service_actions=tuple(dict.fromkeys((*lf.service_actions, *rf.service_actions))),
@@ -2692,122 +2721,87 @@ class ProbabilisticSemanticWorldReasoner:
             0.25 if (root_frame.has_non_manner_adj_homograph and proper_span is None) else 1.0
         )
 
-        # Collect noun-compound specialization facts (e.g. "Midye Lokantası", "[[Özkanlar Midye] Lokantası]")
-        spec_noun_facts: list[tuple[str, str, str, str]] = []  # (mod_lemma, head_surf_norm, compound_norm, constr)
-        # Collect pure-generic nested compound concepts (2..4 tokens, ZERO toponym/proper/title/homograph inside!)
-        pure_generic_compounds: list[tuple[str, str, str]] = []  # (compound_norm, head_surf_norm, constr)
-        pure_generic_spans: list[tuple[int, int]] = []  # token spans parallel to pure_generic_compounds
-        excluded_generic_indices = root_frame.title_token_indices | non_manner_adj_indices
+        base_excluded_generic_indices = root_frame.title_token_indices | non_manner_adj_indices
 
-        def _is_pure_generic_span(start_t: int, end_t: int) -> bool:
-            span_n = end_t - start_t
-            if span_n < 2 or span_n > 4:
-                return False
-            for k in range(start_t, end_t):
+        def _collect_generic_facts(
+            extra_proper_indices: set[int] | frozenset[int],
+        ) -> tuple[
+            list[tuple[str, str, str]],
+            list[tuple[int, int]],
+            list[tuple[str, str, str, str]],
+        ]:
+            eff_excluded = base_excluded_generic_indices | set(extra_proper_indices)
+            sc_pure_compounds: list[tuple[str, str, str]] = []
+            sc_pure_spans: list[tuple[int, int]] = []
+            sc_spec_facts: list[tuple[str, str, str, str]] = []
+
+            def _is_pure_generic_span(start_t: int, end_t: int) -> bool:
+                span_n = end_t - start_t
+                if span_n < 2 or span_n > 4:
+                    return False
+                for k in range(start_t, end_t):
+                    if (
+                        k in spatial_tok_indices
+                        or k in toponym_set
+                        or k in candidate_title_indices
+                        or k in eff_excluded
+                    ):
+                        return False
+                    la_k = morph_chain_by_tok.get(k)
+                    if la_k is None:
+                        return False
+                    if la_k.effective_pos not in {"NOUN", "ADJ"}:
+                        return False
+                    if self._has_inflected_non_bare_suffix(la_k):
+                        return False
+                return True
+
+            def _scan_noun_specializations(node: SemanticTreeNodeTrace) -> None:
+                if node.left is None or node.right is None:
+                    return
+                if node.operator in {"ATTACH_SPATIAL", "LOCATION_ONLY_REF", "ATTACH_INSTRUMENTAL"}:
+                    if node.right is not None and node.operator != "LOCATION_ONLY_REF":
+                        _scan_noun_specializations(node.right)
+                    return
+                r_n = node.right
+                l_n = node.left
                 if (
-                    k in spatial_tok_indices
-                    or k in toponym_set
-                    or k in candidate_title_indices
-                    or k in excluded_generic_indices
-                ):
-                    return False
-                la_k = morph_chain_by_tok.get(k)
-                if la_k is None:
-                    return False
-                if la_k.effective_pos not in {"NOUN", "ADJ"}:
-                    return False
-                # Non-head modifiers inside a pure generic compound must be bare nominals/adjectives —
-                # NEVER 1st/2nd-person possessives ("seki+-n") or oblique-cased ranges ("çocuk+-tan", "yetişkin+-e")!
-                if self._has_inflected_non_bare_suffix(la_k):
-                    return False
-            return True
-
-        def _scan_noun_specializations(node: SemanticTreeNodeTrace) -> None:
-            if node.left is None or node.right is None:
-                return
-            if node.operator in {"ATTACH_SPATIAL", "LOCATION_ONLY_REF", "ATTACH_INSTRUMENTAL"}:
-                if node.right is not None and node.operator != "LOCATION_ONLY_REF":
-                    _scan_noun_specializations(node.right)
-                return
-            r_n = node.right
-            l_n = node.left
-            # Universal pure-generic compound concept check (works across chained institutional/venue heads
-            # like "Açık Ceza İnfaz Kurumu", "Ceza İnfaz Kurumu", "Eğitim Araştırma Hastanesi"!)
-            if (
-                node.operator != "APPOSITIVE_PROFESSION_NAME"
-                and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
-                and (node.category == "NP_POSS" or "COMPOUND" in node.rule or r_n.head_behavior == "CONCRETE_HEAD")
-                and _is_pure_generic_span(node.start_token, node.end_token)
-            ):
-                comp_norm = normalize_label(node.raw_text)
-                head_tok_idx = node.end_token - 1
-                head_s_norm = (
-                    normalize_label(raw_tokens[head_tok_idx])
-                    if 0 <= head_tok_idx < len(raw_tokens)
-                    else normalize_label(r_n.raw_text)
-                )
-                constr_tag = (
-                    "INDEFINITE_COMPOUND"
-                    if (node.category == "NP_POSS" or "COMPOUND" in node.rule)
-                    else "NOUN_COMPOUND"
-                )
-                pure_generic_compounds.append((comp_norm, head_s_norm, constr_tag))
-                pure_generic_spans.append((node.start_token, node.end_token))
-
-            # Direct 2-token compound "[Midye] + [Lokantası]" / "[Çocuk] + [Hastanesi]" / "[İnfaz] + [Kurumu]"
-            if (
-                (r_n.end_token - r_n.start_token) == 1
-                and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
-                and (l_n.end_token - l_n.start_token) == 1
-                and l_n.start_token not in spatial_tok_indices
-                and l_n.start_token not in candidate_title_indices
-                and l_n.start_token not in toponym_set
-                and l_n.start_token not in excluded_generic_indices
-                and l_n.start_token not in service_action_token_indices
-            ):
-                l_la = morph_chain_by_tok.get(l_n.start_token)
-                if (
-                    l_la is not None
+                    node.operator != "APPOSITIVE_PROFESSION_NAME"
+                    and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
                     and (
-                        l_la.effective_pos == "NOUN"
-                        or normalize_label(l_la.lemma) in _DEMOGRAPHIC_AUDIENCE_LEMMAS
+                        node.category == "NP_POSS"
+                        or "COMPOUND" in node.rule
+                        or r_n.head_behavior == "CONCRETE_HEAD"
                     )
-                    and not l_la.has_agentive
-                    and not l_la.has_possessive_3sg
-                    and not self._has_inflected_non_bare_suffix(l_la)
-                    and not (
-                        "[PLURAL]" in l_la.annotated_chain
-                        and l_la.concept_id is None
-                        and r_n.head_behavior == "CONCRETE_HEAD"
-                    )
-                    and len(normalize_label(l_la.lemma)) >= 3
-                    and not self._is_non_specializing_evaluative(l_la.lemma)
+                    and _is_pure_generic_span(node.start_token, node.end_token)
                 ):
-                    mod_l = normalize_label(l_la.lemma)
-                    head_s = normalize_label(r_n.raw_text)
-                    comp_s = normalize_label(node.raw_text)
+                    comp_norm = normalize_label(node.raw_text)
+                    head_tok_idx = node.end_token - 1
+                    head_s_norm = (
+                        normalize_label(raw_tokens[head_tok_idx])
+                        if 0 <= head_tok_idx < len(raw_tokens)
+                        else normalize_label(r_n.raw_text)
+                    )
                     constr_tag = (
                         "INDEFINITE_COMPOUND"
                         if (node.category == "NP_POSS" or "COMPOUND" in node.rule)
                         else "NOUN_COMPOUND"
                     )
-                    spec_noun_facts.append((mod_l, head_s, comp_s, constr_tag))
-            # Left-branching "[Özkanlar Midye] + [Lokantası]" where inner right token is common noun "Midye"
-            elif (
-                (r_n.end_token - r_n.start_token) == 1
-                and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
-                and (l_n.end_token - l_n.start_token) >= 2
-                and (node.category == "NP_POSS" or "COMPOUND" in node.rule)
-            ):
-                inner_idx = l_n.end_token - 1
+                    sc_pure_compounds.append((comp_norm, head_s_norm, constr_tag))
+                    sc_pure_spans.append((node.start_token, node.end_token))
+
+                # Direct 2-token compound "[Midye] + [Lokantası]" / "[Spor] + [Tesisleri]"
                 if (
-                    inner_idx not in spatial_tok_indices
-                    and inner_idx not in candidate_title_indices
-                    and inner_idx not in toponym_set
-                    and inner_idx not in excluded_generic_indices
-                    and inner_idx not in service_action_token_indices
+                    (r_n.end_token - r_n.start_token) == 1
+                    and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
+                    and (l_n.end_token - l_n.start_token) == 1
+                    and l_n.start_token not in spatial_tok_indices
+                    and l_n.start_token not in candidate_title_indices
+                    and l_n.start_token not in toponym_set
+                    and l_n.start_token not in eff_excluded
+                    and l_n.start_token not in service_action_token_indices
                 ):
-                    l_la = morph_chain_by_tok.get(inner_idx)
+                    l_la = morph_chain_by_tok.get(l_n.start_token)
                     if (
                         l_la is not None
                         and (
@@ -2827,45 +2821,70 @@ class ProbabilisticSemanticWorldReasoner:
                     ):
                         mod_l = normalize_label(l_la.lemma)
                         head_s = normalize_label(r_n.raw_text)
-                        spec_noun_facts.append((mod_l, head_s, "", "INDEFINITE_COMPOUND"))
-
-            _scan_noun_specializations(l_n)
-            _scan_noun_specializations(r_n)
-
-        if head_beh != "PERSONAL_POSS_MODIFIER":
-            _scan_noun_specializations(sem_tree)
-            # Emit common-noun domain genitive (e.g. "Bebeğin Dünyası" -> bebek)
-            if left_is_common_noun_genitive and sem_tree.left is not None and sem_tree.right is not None:
-                g_la2 = morph_chain_by_tok.get(sem_tree.left.start_token)
-                if g_la2 is not None and len(normalize_label(g_la2.lemma)) >= 3:
-                    spec_noun_facts.append(
-                        (
-                            normalize_label(g_la2.lemma),
-                            normalize_label(sem_tree.right.raw_text),
-                            normalize_label(sem_tree.raw_text),
-                            "DEFINITE_COMPOUND",
+                        comp_s = normalize_label(node.raw_text)
+                        constr_tag = (
+                            "INDEFINITE_COMPOUND"
+                            if (node.category == "NP_POSS" or "COMPOUND" in node.rule)
+                            else "NOUN_COMPOUND"
                         )
+                        sc_spec_facts.append((mod_l, head_s, comp_s, constr_tag))
+                # Strict Constituent Opacity for left-branching "[[Kemal Spor] Tesisleri]":
+                # NEVER pierce inside [Kemal Spor] to extract "spor" alone — in the generic world
+                # where [kemal spor] is NOT a proper name, treat [kemal spor] as an atomic concept!
+                elif (
+                    (r_n.end_token - r_n.start_token) == 1
+                    and r_n.head_behavior in {"CONCRETE_HEAD", "POLYMORPHIC_COMMERCIAL", "CONTAINER_HEAD"}
+                    and (l_n.end_token - l_n.start_token) >= 2
+                    and (node.category == "NP_POSS" or "COMPOUND" in node.rule)
+                    and _is_pure_generic_span(l_n.start_token, l_n.end_token)
+                    and not any(k in service_action_token_indices for k in range(l_n.start_token, l_n.end_token))
+                ):
+                    mod_l = normalize_label(l_n.raw_text)
+                    head_s = normalize_label(r_n.raw_text)
+                    comp_s = normalize_label(node.raw_text)
+                    constr_tag = (
+                        "INDEFINITE_COMPOUND"
+                        if (node.category == "NP_POSS" or "COMPOUND" in node.rule)
+                        else "NOUN_COMPOUND"
                     )
-            # Emit ALL coordinated modifiers ("Göz ve Kulak Hastanesi" -> göz & kulak,
-            # "Oto Elektrik ve Klima Servisi" -> elektrik & klima)
-            existing_mods = {f[0] for f in spec_noun_facts}
-            for cp in interp.coordinated_modifier_pairs:
-                cp_head_s = (
-                    normalize_label(raw_tokens[cp.head_token_index])
-                    if 0 <= cp.head_token_index < len(raw_tokens)
-                    else normalize_label(cp.head_lemma)
-                )
-                for mod_lem in (cp.left_lemma, cp.right_lemma):
-                    mod_n = normalize_label(mod_lem)
-                    if (
-                        len(mod_n) >= 3
-                        and not self._is_non_specializing_evaluative(mod_n)
-                        and mod_n not in existing_mods
-                    ):
-                        spec_noun_facts.append(
-                            (mod_n, cp_head_s, "", "SHARED_HEAD_COORDINATION")
+                    sc_spec_facts.append((mod_l, head_s, comp_s, constr_tag))
+
+                _scan_noun_specializations(l_n)
+                _scan_noun_specializations(r_n)
+
+            if head_beh != "PERSONAL_POSS_MODIFIER":
+                _scan_noun_specializations(sem_tree)
+                if left_is_common_noun_genitive and sem_tree.left is not None and sem_tree.right is not None:
+                    g_la2 = morph_chain_by_tok.get(sem_tree.left.start_token)
+                    if g_la2 is not None and len(normalize_label(g_la2.lemma)) >= 3:
+                        sc_spec_facts.append(
+                            (
+                                normalize_label(g_la2.lemma),
+                                normalize_label(sem_tree.right.raw_text),
+                                normalize_label(sem_tree.raw_text),
+                                "DEFINITE_COMPOUND",
+                            )
                         )
-                        existing_mods.add(mod_n)
+                existing_mods = {f[0] for f in sc_spec_facts}
+                for cp in interp.coordinated_modifier_pairs:
+                    cp_head_s = (
+                        normalize_label(raw_tokens[cp.head_token_index])
+                        if 0 <= cp.head_token_index < len(raw_tokens)
+                        else normalize_label(cp.head_lemma)
+                    )
+                    for mod_lem in (cp.left_lemma, cp.right_lemma):
+                        mod_n = normalize_label(mod_lem)
+                        if (
+                            len(mod_n) >= 3
+                            and not self._is_non_specializing_evaluative(mod_n)
+                            and mod_n not in existing_mods
+                        ):
+                            sc_spec_facts.append(
+                                (mod_n, cp_head_s, "", "SHARED_HEAD_COORDINATION")
+                            )
+                            existing_mods.add(mod_n)
+
+            return sc_pure_compounds, sc_pure_spans, sc_spec_facts
 
         active_ambig_titles = [
             i
@@ -2874,11 +2893,449 @@ class ProbabilisticSemanticWorldReasoner:
             and not (i in morph_chain_by_tok and morph_chain_by_tok[i].has_agentive)
         ]
 
-        # Build role assignment worlds:
-        #   - If an ambiguous/contextual title is present (e.g. "Hacı", "Usta"), branch cleanly
-        #     into BOTH (TITLE, prior=0.72) AND (PROPER_NAME, prior=0.28)!
-        #   - Otherwise build 1 coherent world (including unconditional titles like "Dr" with TITLE role).
-        role_scenarios: list[tuple[BranchKind, str, float, list[tuple[int, str, str, str]], bool]] = []
+        # Collect any ungrounded concrete/agentive coordinated venues alongside grounded ones
+        # (e.g. "Ahmet Çiçekçi ve Restoran" -> Çiçekçi İşletmesi + Restoranlar)
+        unseen_coord_entities: list[tuple[str, str]] = []
+        if len(interp.subject_entities) >= 2:
+            for s_ent in interp.subject_entities:
+                if not s_ent.composed_concept_ids and s_ent.head_behavior in {
+                    "CONCRETE_HEAD",
+                    "POLYMORPHIC_COMMERCIAL",
+                }:
+                    raw_e = s_ent.raw_text.strip()
+                    u_cid = f"unseen:{normalize_label(s_ent.head_lemma or raw_e)}"
+                    u_lbl = f"{raw_e.title()} İşletmesi"
+                    if (u_cid, u_lbl) not in unseen_coord_entities:
+                        unseen_coord_entities.append((u_cid, u_lbl))
+
+        # --- Implicit-Head Proper Name vs. Unseen Type Branching (purely single-expression!) ---
+        # When an expression has NO grounded ontology concept, NO underspecified container head,
+        # NO appositive profession-name structure, and NO personal possessive head (e.g. "Donalds",
+        # "Mc Donalds", "Starbucks"), branch cleanly between:
+        #   1. Standalone / multi-word proper brand name with implicit (omitted) venue head
+        #      (ÖZEL_ADI(m, "Mc Donalds"), ¬TÜR_BELİRTİLMİŞ(m))
+        #   2. Unseen type noun reading (ADAY_TÜR(m, ...))
+        head_la = morph_chain_by_tok.get(main_head_idx)
+        head_has_productive_venue_deriv = bool(
+            head_la is not None
+            and (
+                head_la.has_agentive
+                or "[NESS_ABSTRACTION]" in head_la.annotated_chain
+            )
+        )
+        is_appositive_tree = bool(
+            sem_tree.operator == "APPOSITIVE_PROFESSION_NAME"
+            or (
+                sem_tree.right is not None
+                and sem_tree.right.operator == "APPOSITIVE_PROFESSION_NAME"
+            )
+        )
+        head_is_oov_or_proper = bool(
+            head_la is None or head_beh == "PROPER_OR_AMBIGUOUS"
+        )
+        span_len_tokens = sem_tree.end_token - sem_tree.start_token
+        is_ungrounded_implicit_head_candidate = bool(
+            not primary_cids
+            and not unseen_coord_entities
+            and not is_underspecified_container
+            and not active_ambig_titles
+            and head_is_oov_or_proper
+            and head_beh not in {"PERSONAL_POSS_MODIFIER", "MULTI_VENUE"}
+            and sem_tree.category != "NP_POSS"
+            and not root_frame.qualifiers
+            and not is_appositive_tree
+            and not spatial_tok_indices
+            and not root_frame.dir_ranges
+            and span_len_tokens >= 1
+        )
+        if is_ungrounded_implicit_head_candidate and not head_has_productive_venue_deriv:
+            full_raw = sem_tree.raw_text.strip()
+            full_norm = normalize_label(full_raw)
+            head_raw_tok = (
+                raw_tokens[main_head_idx]
+                if 0 <= main_head_idx < len(raw_tokens)
+                else full_raw
+            )
+            head_is_cap = bool(head_raw_tok[:1].isupper())
+            implicit_worlds: list[tuple[float, SemanticWorld]] = []
+
+            if span_len_tokens == 1:
+                p_brand = 0.78 if (head_is_oov_or_proper or head_is_cap) else 0.55
+                p_type = round(1.0 - p_brand, 4)
+                # World 1: Standalone proper / brand name (implicit venue head)
+                w1_preds = (
+                    self._make_predicate(
+                        "ÖZEL_ADI",
+                        ("m", f'"{full_raw}"'),
+                        explanation_tr=(
+                            f"'{full_raw}' mekân türü yazılmadan doğrudan işletmenin özel adı/markası olarak kullanılmış olabilir."
+                        ),
+                    ),
+                    self._make_predicate(
+                        "TÜR_BELİRTİLMİŞ",
+                        ("m",),
+                        negated=True,
+                        explanation_tr="İfadede açık bir mekân türü başı bulunmuyor (örtük baş).",
+                    ),
+                )
+                w1_w = base_w * p_brand
+                implicit_worlds.append(
+                    (
+                        w1_w,
+                        SemanticWorld(
+                            world_rank=0,
+                            world_id=f"c{cand.rank}-implicit-brand",
+                            source_candidate_rank=cand.rank,
+                            source_brackets=interp.winning_tree_brackets,
+                            source_root_rule=interp.winning_root_rule,
+                            branch_kind="ROLE_IMPLICIT_HEAD_NAME",
+                            branch_label_tr="Örtük Başlı Özel Ad / Marka (Tür Belirtilmemiş)",
+                            has_proper_name=True,
+                            proper_name_text=full_raw,
+                            owner_entity_text=None,
+                            specializing_subject=None,
+                            head_label_tr="(örtük baş)",
+                            construction_prior_id=None,
+                            construction_sample_n=0,
+                            predicates=w1_preds,
+                            propagated_traits=(),
+                            venue_distribution=(),
+                            factors=(
+                                WorldFactorContribution(
+                                    factor_code="UPSTREAM_SYNTAX_POSTERIOR",
+                                    delta=round(math.log(base_w), 4),
+                                    explanation_tr=f"Katman 3A/3B kaynak ağaç olasılığı: %{base_w * 100:.1f}",
+                                ),
+                                WorldFactorContribution(
+                                    factor_code="IMPLICIT_HEAD_BRAND_PRIOR",
+                                    delta=round(math.log(p_brand), 4),
+                                    explanation_tr=(
+                                        f"Ek almamış sözlük-dışı/özel baş ('{full_raw}') için örtük başlı özel ad öncülü: %{p_brand * 100:.0f}"
+                                    ),
+                                ),
+                            ),
+                            world_log_score=round(math.log(max(w1_w, 1e-6)), 4),
+                            world_posterior=0.0,
+                            gloss_tr=(
+                                f"Mekân türü ifadede belirtilmemiş; '{full_raw}' doğrudan mekânın özel adı/markası olabilir."
+                            ),
+                            plausibility_tier="high",
+                            semantic_schema_signature="[YALIN_ÖZEL_AD] → ÖRTÜK_BAŞ",
+                            named_instance_text=full_norm,
+                        ),
+                    )
+                )
+                # World 2: Unseen generic type noun candidate
+                u_lbl = f"Ontoloji Dışı Mekân ({head_lemma or full_norm})"
+                w2_preds = (
+                    self._make_predicate(
+                        "ÖZEL_ADI_VAR",
+                        ("m",),
+                        negated=True,
+                        explanation_tr="İfadede ayırt edici bir özel kişi/marka adı görünmüyor.",
+                    ),
+                    self._make_predicate(
+                        "ADAY_TÜR",
+                        ("m", u_lbl),
+                        explanation_tr="Sözlük/ontoloji dışı aday mekân türü okuması.",
+                    ),
+                )
+                w2_w = base_w * p_type
+                implicit_worlds.append(
+                    (
+                        w2_w,
+                        SemanticWorld(
+                            world_rank=0,
+                            world_id=f"c{cand.rank}-unseen-type",
+                            source_candidate_rank=cand.rank,
+                            source_brackets=interp.winning_tree_brackets,
+                            source_root_rule=interp.winning_root_rule,
+                            branch_kind="CONCRETE_GROUNDED",
+                            branch_label_tr="Ontoloji Dışı Aday Tür Yorumu",
+                            has_proper_name=False,
+                            proper_name_text=None,
+                            owner_entity_text=None,
+                            specializing_subject=None,
+                            head_label_tr=head_lemma or full_raw,
+                            construction_prior_id=None,
+                            construction_sample_n=0,
+                            predicates=w2_preds,
+                            propagated_traits=(),
+                            venue_distribution=(
+                                VenueHypothesisItem(
+                                    concept_id=f"unseen:{normalize_label(head_lemma or full_raw)}",
+                                    label_tr=u_lbl,
+                                    probability=1.0,
+                                    prior_prob=1.0,
+                                    compatibility_delta=0.0,
+                                    is_dynamic_specialization=True,
+                                    rationale_tr="Sözlük/ontoloji dışı potansiyel mekân türü okuması.",
+                                ),
+                            ),
+                            factors=(
+                                WorldFactorContribution(
+                                    factor_code="UPSTREAM_SYNTAX_POSTERIOR",
+                                    delta=round(math.log(base_w), 4),
+                                    explanation_tr=f"Katman 3A/3B kaynak ağaç olasılığı: %{base_w * 100:.1f}",
+                                ),
+                                WorldFactorContribution(
+                                    factor_code="UNSEEN_TYPE_HEAD_PRIOR",
+                                    delta=round(math.log(p_type), 4),
+                                    explanation_tr=(
+                                        f"Sözlük-dışı kelimenin yeni bir tür cins adı olma öncülü: %{p_type * 100:.0f}"
+                                    ),
+                                ),
+                            ),
+                            world_log_score=round(math.log(max(w2_w, 1e-6)), 4),
+                            world_posterior=0.0,
+                            gloss_tr=f"Özel ismi belirtilmemiş {u_lbl}.",
+                            plausibility_tier="medium",
+                            semantic_schema_signature="[ADAY_MEKÂN_TÜRÜ]",
+                        ),
+                    )
+                )
+            else:
+                # Multi-token ungrounded span (e.g. "Mc Donalds"):
+                #   W1: Full phrase is a multi-word proper/brand name (implicit venue head)
+                #   W2: Left modifier is proper name + right head is unseen type noun
+                #   W3: Full phrase is an unnamed multi-word unseen compound type
+                p_brand = 0.72 if head_is_oov_or_proper else 0.50
+                p_split = 0.18 if head_is_oov_or_proper else 0.35
+                p_comp = round(max(0.05, 1.0 - p_brand - p_split), 4)
+
+                # World 1: Full phrase = standalone proper name
+                w1_preds = (
+                    self._make_predicate(
+                        "ÖZEL_ADI",
+                        ("m", f'"{full_raw}"'),
+                        explanation_tr=(
+                            f"'{full_raw}' bir bütün olarak işletmenin özel adı/markası olabilir (mekân türü örtük)."
+                        ),
+                    ),
+                    self._make_predicate(
+                        "TÜR_BELİRTİLMİŞ",
+                        ("m",),
+                        negated=True,
+                        explanation_tr="İfadede açık bir mekân türü başı bulunmuyor (örtük baş).",
+                    ),
+                )
+                w1_w = base_w * p_brand
+                implicit_worlds.append(
+                    (
+                        w1_w,
+                        SemanticWorld(
+                            world_rank=0,
+                            world_id=f"c{cand.rank}-implicit-brand",
+                            source_candidate_rank=cand.rank,
+                            source_brackets=interp.winning_tree_brackets,
+                            source_root_rule=interp.winning_root_rule,
+                            branch_kind="ROLE_IMPLICIT_HEAD_NAME",
+                            branch_label_tr="Örtük Başlı Çoklu Özel Ad / Marka",
+                            has_proper_name=True,
+                            proper_name_text=full_raw,
+                            owner_entity_text=None,
+                            specializing_subject=None,
+                            head_label_tr="(örtük baş)",
+                            construction_prior_id=None,
+                            construction_sample_n=0,
+                            predicates=w1_preds,
+                            propagated_traits=(),
+                            venue_distribution=(),
+                            factors=(
+                                WorldFactorContribution(
+                                    factor_code="UPSTREAM_SYNTAX_POSTERIOR",
+                                    delta=round(math.log(base_w), 4),
+                                    explanation_tr=f"Katman 3A/3B kaynak ağaç olasılığı: %{base_w * 100:.1f}",
+                                ),
+                                WorldFactorContribution(
+                                    factor_code="IMPLICIT_HEAD_BRAND_PRIOR",
+                                    delta=round(math.log(p_brand), 4),
+                                    explanation_tr=(
+                                        f"Çok-sözcüklü sözlük-dışı ifade ('{full_raw}') için bütünleşik özel ad öncülü: %{p_brand * 100:.0f}"
+                                    ),
+                                ),
+                            ),
+                            world_log_score=round(math.log(max(w1_w, 1e-6)), 4),
+                            world_posterior=0.0,
+                            gloss_tr=(
+                                f"Mekân türü ifadede belirtilmemiş; '{full_raw}' bir bütün olarak mekânın özel adı/markası olabilir."
+                            ),
+                            plausibility_tier="high",
+                            semantic_schema_signature="[ÇOKLU_ÖZEL_AD] → ÖRTÜK_BAŞ",
+                            named_instance_text=full_norm,
+                        ),
+                    )
+                )
+
+                # World 2: Left = Proper Name, Right Head = Unseen Type
+                split_prop = proper_span or (
+                    sem_tree.left.raw_text.strip()
+                    if sem_tree.left is not None
+                    else " ".join(raw_tokens[sem_tree.start_token : main_head_idx]).strip()
+                )
+                u_head_lbl = f"Ontoloji Dışı Mekân ({head_lemma or normalize_label(head_raw_tok)})"
+                w2_preds_l: list[LogicalPredicate] = []
+                if split_prop:
+                    w2_preds_l.append(
+                        self._make_predicate(
+                            "ÖZEL_ADI",
+                            ("m", f'"{split_prop}"'),
+                            explanation_tr=f"Mekân '{split_prop}' özel adıyla tanımlanmış olabilir.",
+                        )
+                    )
+                else:
+                    w2_preds_l.append(
+                        self._make_predicate("ÖZEL_ADI_VAR", ("m",), negated=True)
+                    )
+                w2_preds_l.append(
+                    self._make_predicate(
+                        "ADAY_TÜR",
+                        ("m", u_head_lbl),
+                        explanation_tr="Sondaki sözcüğün sözlük/ontoloji dışı bir mekân türü olma okuması.",
+                    )
+                )
+                w2_w = base_w * p_split
+                implicit_worlds.append(
+                    (
+                        w2_w,
+                        SemanticWorld(
+                            world_rank=0,
+                            world_id=f"c{cand.rank}-unseen-split",
+                            source_candidate_rank=cand.rank,
+                            source_brackets=interp.winning_tree_brackets,
+                            source_root_rule=interp.winning_root_rule,
+                            branch_kind="CONCRETE_GROUNDED",
+                            branch_label_tr="Özel Ad + Ontoloji Dışı Aday Tür",
+                            has_proper_name=bool(split_prop),
+                            proper_name_text=split_prop or None,
+                            owner_entity_text=None,
+                            specializing_subject=None,
+                            head_label_tr=head_lemma or head_raw_tok,
+                            construction_prior_id=None,
+                            construction_sample_n=0,
+                            predicates=tuple(w2_preds_l),
+                            propagated_traits=(),
+                            venue_distribution=(
+                                VenueHypothesisItem(
+                                    concept_id=f"unseen:{normalize_label(head_lemma or head_raw_tok)}",
+                                    label_tr=u_head_lbl,
+                                    probability=1.0,
+                                    prior_prob=1.0,
+                                    compatibility_delta=0.0,
+                                    is_dynamic_specialization=True,
+                                    rationale_tr="Sondaki sözcüğün aday tür olarak okunduğu alternatif dünya.",
+                                ),
+                            ),
+                            factors=(
+                                WorldFactorContribution(
+                                    factor_code="UPSTREAM_SYNTAX_POSTERIOR",
+                                    delta=round(math.log(base_w), 4),
+                                    explanation_tr=f"Katman 3A/3B kaynak ağaç olasılığı: %{base_w * 100:.1f}",
+                                ),
+                                WorldFactorContribution(
+                                    factor_code="UNSEEN_TYPE_HEAD_PRIOR",
+                                    delta=round(math.log(p_split), 4),
+                                    explanation_tr=(
+                                        f"Son sözcüğün ('{head_raw_tok}') aday tür olma öncülü: %{p_split * 100:.0f}"
+                                    ),
+                                ),
+                            ),
+                            world_log_score=round(math.log(max(w2_w, 1e-6)), 4),
+                            world_posterior=0.0,
+                            gloss_tr=(
+                                f"Özel ismi '{split_prop}' olan {u_head_lbl}."
+                                if split_prop
+                                else f"Özel ismi belirtilmemiş {u_head_lbl}."
+                            ),
+                            plausibility_tier="medium",
+                            semantic_schema_signature="[ÖZEL_AD + ADAY_MEKÂN_TÜRÜ]",
+                            named_instance_text=full_norm if split_prop else None,
+                        ),
+                    )
+                )
+
+                # World 3: Unnamed multi-word unseen compound type
+                u_comp_lbl = f"Ontoloji Dışı Mekân ({full_norm})"
+                w3_preds = (
+                    self._make_predicate(
+                        "ÖZEL_ADI_VAR",
+                        ("m",),
+                        negated=True,
+                        explanation_tr="İfadede özel ad bulunmadığı, tüm öbeğin birleşik tür olduğu okuma.",
+                    ),
+                    self._make_predicate(
+                        "ADAY_TÜR",
+                        ("m", u_comp_lbl),
+                        explanation_tr="Tüm öbeğin sözlük/ontoloji dışı birleşik tür olma okuması.",
+                    ),
+                )
+                w3_w = base_w * p_comp
+                implicit_worlds.append(
+                    (
+                        w3_w,
+                        SemanticWorld(
+                            world_rank=0,
+                            world_id=f"c{cand.rank}-unseen-compound",
+                            source_candidate_rank=cand.rank,
+                            source_brackets=interp.winning_tree_brackets,
+                            source_root_rule=interp.winning_root_rule,
+                            branch_kind="CONCRETE_GROUNDED",
+                            branch_label_tr="Birleşik Ontoloji Dışı Aday Tür",
+                            has_proper_name=False,
+                            proper_name_text=None,
+                            owner_entity_text=None,
+                            specializing_subject=None,
+                            head_label_tr=full_norm,
+                            construction_prior_id=None,
+                            construction_sample_n=0,
+                            predicates=w3_preds,
+                            propagated_traits=(),
+                            venue_distribution=(
+                                VenueHypothesisItem(
+                                    concept_id=f"unseen:{full_norm.replace(' ', '_')}",
+                                    label_tr=u_comp_lbl,
+                                    probability=1.0,
+                                    prior_prob=1.0,
+                                    compatibility_delta=0.0,
+                                    is_dynamic_specialization=True,
+                                    rationale_tr="Tüm ifadenin birleşik aday tür olarak okunduğu alternatif dünya.",
+                                ),
+                            ),
+                            factors=(
+                                WorldFactorContribution(
+                                    factor_code="UPSTREAM_SYNTAX_POSTERIOR",
+                                    delta=round(math.log(base_w), 4),
+                                    explanation_tr=f"Katman 3A/3B kaynak ağaç olasılığı: %{base_w * 100:.1f}",
+                                ),
+                                WorldFactorContribution(
+                                    factor_code="COMPOUND_UNSEEN_TYPE_PRIOR",
+                                    delta=round(math.log(p_comp), 4),
+                                    explanation_tr=(
+                                        f"Bütün öbeğin birleşik aday tür olma öncülü: %{p_comp * 100:.0f}"
+                                    ),
+                                ),
+                            ),
+                            world_log_score=round(math.log(max(w3_w, 1e-6)), 4),
+                            world_posterior=0.0,
+                            gloss_tr=f"Özel ismi belirtilmemiş {u_comp_lbl}.",
+                            plausibility_tier="low_rare",
+                            semantic_schema_signature="[BİRLEŞİK_ADAY_TÜR]",
+                        ),
+                    )
+                )
+
+            return implicit_worlds, eliminated
+
+        # Build role & constituent assignment worlds:
+        #   1. Ambiguous honorific title ("Hacı", "Usta") -> TITLE (0.72) vs PROPER_NAME (0.28)
+        #   2. Constituent-level [A + B] ambiguity ("Kemal [Spor Tesisleri]", "[[Kemal Spor] Tesisleri]",
+        #      "[[Demir Doğrama] Atölyesi]") -> A = Proper Name (plus Stage-3B.2 intra-name cue split
+        #      when A contains a known compound cue for container B!) vs A = Generic Concept/Type
+        #   3. Default single world
+        # Scenario tuple: (branch_kind, branch_lbl, role_prior, role_list, has_title_role, override_dict)
+        role_scenarios: list[
+            tuple[BranchKind, str, float, list[tuple[int, str, str, str]], bool, dict[str, object] | None]
+        ] = []
         if active_ambig_titles:
             t_idx = active_ambig_titles[0]
             t_raw = raw_tokens[t_idx]
@@ -2886,8 +3343,6 @@ class ProbabilisticSemanticWorldReasoner:
 
             # World 1: HONORIFIC_TITLE reading
             if left_is_single_ambig_title and sem_tree.left is not None and sem_tree.left.start_token == t_idx:
-                # Stage-2 World-Level Hard Logical Contradiction:
-                # In the TITLE world, "[Hacı] + [Hüseyin'in Yeri]" orphans the honorific title!
                 eliminated.append(
                     EliminatedSemanticWorld(
                         world_label_tr=f"'{t_raw}' = Ünvan · {interp.winning_tree_brackets}",
@@ -2910,10 +3365,11 @@ class ProbabilisticSemanticWorldReasoner:
                         0.72,
                         [(t_idx, t_raw, t_norm, "HONORIFIC_TITLE")],
                         True,
+                        None,
                     )
                 )
 
-            # World 2: PROPER_NAME reading (always logically valid — even on "[Hacı [Hüseyin'in Yeri]]"!)
+            # World 2: PROPER_NAME reading
             role_scenarios.append(
                 (
                     "ROLE_PROPER_NAME",
@@ -2921,6 +3377,7 @@ class ProbabilisticSemanticWorldReasoner:
                     0.28,
                     [(t_idx, t_raw, t_norm, "PROPER_NAME")],
                     False,
+                    None,
                 )
             )
         else:
@@ -2930,32 +3387,317 @@ class ProbabilisticSemanticWorldReasoner:
                 if i not in spatial_tok_indices
                 and self._title_class_for_token(norm_tokens[i]) is not None
             ]
-            alt_morph_note = next(
-                (
-                    la.annotated_chain
-                    for i in ambig_titles
-                    if (la := morph_chain_by_tok.get(i)) is not None and la.has_agentive
-                ),
-                None,
-            )
-            if alt_morph_note:
-                fallback_lbl = f"Alternatif Morfoloji Dalı ({alt_morph_note})"
-            elif spatial_tok_indices:
-                fallback_lbl = "Konum Eklentili Yorum (WHERE + Mekân)"
-            else:
-                fallback_lbl = "Doğrudan Bileşimsel Yorum"
-            role_scenarios.append(
-                (
-                    "CONCRETE_GROUNDED",
-                    fallback_lbl,
-                    1.0,
-                    hard_roles,
-                    bool(hard_titles),
+            # Check Constituent-Level [A + B] Proper vs. Generic Ambiguity (Strict Constituent Opacity!)
+            branched_constituent = False
+            civic_container_heads = {
+                "kurum",
+                "müdürlük",
+                "mudurluk",
+                "başkanlık",
+                "baskanlik",
+                "bakanlık",
+                "bakanlik",
+            }
+            if (
+                sem_tree.left is not None
+                and sem_tree.right is not None
+                and not hard_titles
+                and not root_frame.person_titles
+                and not leading_toponym_raw
+                and not root_frame.toponym_anchors
+                and not has_genitive_left
+                and head_beh != "PERSONAL_POSS_MODIFIER"
+                and not spatial_tok_indices
+                and not root_frame.dir_ranges
+                and sem_tree.operator
+                not in {
+                    "ATTACH_SPATIAL",
+                    "ATTACH_INSTRUMENTAL",
+                    "LOCATION_ONLY_REF",
+                    "APPOSITIVE_PROFESSION_NAME",
+                    "MULTI_VENUE_COORDINATION",
+                    "SHARED_HEAD_COORDINATION",
+                    "COMPOUND_TEMPLATE",
+                }
+                and sem_tree.right.operator != "APPOSITIVE_PROFESSION_NAME"
+                and not _is_generic_domain_or_concept_span(sem_tree.left)
+            ):
+                lf_c = _compose(sem_tree.left)
+                rf_c = _compose(sem_tree.right)
+                l_span_c = sem_tree.left.end_token - sem_tree.left.start_token
+                r_span_c = sem_tree.right.end_token - sem_tree.right.start_token
+                left_idxs = frozenset(range(sem_tree.left.start_token, sem_tree.left.end_token))
+
+                # Every token in A must have a resolved common-word hypothesis (otherwise pure OOV like
+                # "Wonders" is already unambiguously a proper name) and must NOT be an oblique/participle/manner qual.
+                all_have_common_reading = all(
+                    (k in morph_chain_by_tok)
+                    and (
+                        morph_chain_by_tok[k].effective_pos in {"NOUN", "ADJ", "VERB"}
+                        or (
+                            k < len(hyps_by_tok)
+                            and any(h.root_entry.pos in {"NOUN", "ADJ"} for h in hyps_by_tok[k])
+                        )
+                    )
+                    for k in left_idxs
                 )
+                has_disqualifying_qual = any(
+                    raw_tokens[k].isdigit()
+                    or k in toponym_set
+                    or k in candidate_title_indices
+                    or k in spatial_tok_indices
+                    or k in coord_pair_tokens
+                    or self._has_inflected_non_bare_suffix(morph_chain_by_tok[k])
+                    or "[PARTICIPLE" in morph_chain_by_tok[k].annotated_chain
+                    or normalize_label(morph_chain_by_tok[k].lemma) in _QUALITATIVE_MANNER_LEMMAS
+                    or normalize_label(raw_tokens[k]) in _QUALITATIVE_MANNER_LEMMAS
+                    or normalize_label(morph_chain_by_tok[k].lemma) in _SCHEDULE_RANK_QUALIFIER_WORDS
+                    or normalize_label(morph_chain_by_tok[k].lemma) in _DEMOGRAPHIC_AUDIENCE_LEMMAS
+                    for k in left_idxs
+                    if k in morph_chain_by_tok
+                )
+                has_proper_or_plural_signal = any(
+                    "[PLURAL]" in morph_chain_by_tok[k].annotated_chain
+                    or (
+                        k < len(hyps_by_tok)
+                        and any(h.root_entry.pos == "PROPER" for h in hyps_by_tok[k])
+                    )
+                    for k in left_idxs
+                    if k in morph_chain_by_tok
+                )
+                civic_blocked = (
+                    normalize_label(head_lemma) in civic_container_heads
+                    and not has_proper_or_plural_signal
+                )
+                shape_eligible = (l_span_c >= 2) or (
+                    l_span_c == 1
+                    and r_span_c >= 2
+                    and primary_domain_root not in institutional_roots
+                )
+                frame_eligible = lf_c.frame_kind in {"DOMAIN_CONCEPT", "SERVICE_ACTION"} or (
+                    l_span_c >= 2 and lf_c.frame_kind == "PERSON_OR_PROPER"
+                )
+
+                if (
+                    rf_c.proper_name is None
+                    and all_have_common_reading
+                    and not has_disqualifying_qual
+                    and not civic_blocked
+                    and shape_eligible
+                    and frame_eligible
+                ):
+                    branched_constituent = True
+                    left_raw_clean = _clean_apos(sem_tree.left.raw_text.strip())
+                    left_norm_clean = normalize_label(left_raw_clean)
+
+                    if l_span_c == 1:
+                        if has_proper_or_plural_signal:
+                            p_prop = 0.86
+                        elif left_raw_clean[:1].isupper():
+                            p_prop = 0.78
+                        else:
+                            p_prop = 0.66
+                        p_gen = round(1.0 - p_prop, 4)
+                        role_scenarios.append(
+                            (
+                                "ROLE_PROPER_NAME",
+                                f"Bileşen Dalı: '{left_raw_clean}' = Özel Ad",
+                                p_prop,
+                                hard_roles,
+                                False,
+                                {
+                                    "proper": left_raw_clean,
+                                    "indices": left_idxs,
+                                    "cue": None,
+                                    "suffix": "left-proper",
+                                },
+                            )
+                        )
+                        role_scenarios.append(
+                            (
+                                "CONCRETE_GROUNDED",
+                                f"Bileşen Dalı: '{left_norm_clean}' = Tür / Alan Tamlayanı",
+                                p_gen,
+                                hard_roles,
+                                False,
+                                {
+                                    "proper": None,
+                                    "indices": frozenset(),
+                                    "cue": None,
+                                    "suffix": "left-generic",
+                                },
+                            )
+                        )
+                    else:
+                        if lf_c.frame_kind == "SERVICE_ACTION":
+                            p_prop = 0.26
+                        elif has_proper_or_plural_signal or left_raw_clean[:1].isupper():
+                            p_prop = 0.68
+                        else:
+                            p_prop = 0.56
+                        p_gen = round(1.0 - p_prop, 4)
+
+                        # Stage 3B.2 (Post-Bracket Intra-Proper-Name Cue Analysis):
+                        # Only AFTER treating [A] as an atomic proper name ÖZEL_ADI(A), inspect
+                        # whether an internal token of A forms a registered ontology compound with head B
+                        # (e.g. "Kemal Spor" + "tesis" -> "spor + tesis" = Spor Tesisleri)!
+                        from poi_classifier.domain.turkish_morphosyntax import (
+                            DEFAULT_TURKISH_MORPHOSYNTAX,
+                        )
+
+                        inferred_cue_tuple: tuple[str, str, str] | None = None
+                        if r_span_c == 1 and head_lemma:
+                            for k_in in sorted(left_idxs):
+                                la_in = morph_chain_by_tok.get(k_in)
+                                if la_in is None:
+                                    continue
+                                tok_lem_in = normalize_label(la_in.lemma)
+                                comp_hit = DEFAULT_TURKISH_MORPHOSYNTAX.lexicon.get_compound_sense(
+                                    tok_lem_in, normalize_label(head_lemma)
+                                )
+                                if (
+                                    comp_hit is not None
+                                    and comp_hit.concept_id is not None
+                                    and comp_hit.concept_id not in primary_cids
+                                ):
+                                    inferred_cue_tuple = (
+                                        tok_lem_in,
+                                        comp_hit.concept_id,
+                                        comp_hit.label,
+                                    )
+                                    break
+
+                        if inferred_cue_tuple is not None:
+                            p_prop_inf = round(p_prop * 0.55, 4)
+                            p_prop_base = round(p_prop - p_prop_inf, 4)
+                            role_scenarios.append(
+                                (
+                                    "ROLE_PROPER_NAME",
+                                    f"Bileşen + İpucu Dalı: '{left_raw_clean}' = Özel Ad → {inferred_cue_tuple[2]}",
+                                    p_prop_inf,
+                                    hard_roles,
+                                    False,
+                                    {
+                                        "proper": left_raw_clean,
+                                        "indices": left_idxs,
+                                        "cue": inferred_cue_tuple,
+                                        "suffix": "comp-proper-inferred",
+                                    },
+                                )
+                            )
+                            role_scenarios.append(
+                                (
+                                    "ROLE_PROPER_NAME",
+                                    f"Bileşen Dalı: '{left_raw_clean}' = Özel Ad (Genel {head_lemma.title()})",
+                                    p_prop_base,
+                                    hard_roles,
+                                    False,
+                                    {
+                                        "proper": left_raw_clean,
+                                        "indices": left_idxs,
+                                        "cue": None,
+                                        "suffix": "comp-proper-base",
+                                    },
+                                )
+                            )
+                        else:
+                            role_scenarios.append(
+                                (
+                                    "ROLE_PROPER_NAME",
+                                    f"Bileşen Dalı: '{left_raw_clean}' = Birleşik Özel Ad",
+                                    p_prop,
+                                    hard_roles,
+                                    False,
+                                    {
+                                        "proper": left_raw_clean,
+                                        "indices": left_idxs,
+                                        "cue": None,
+                                        "suffix": "comp-proper",
+                                    },
+                                )
+                            )
+
+                        role_scenarios.append(
+                            (
+                                "CONCRETE_GROUNDED",
+                                f"Bileşen Dalı: '{left_norm_clean}' = Birleşik Tür / Kavram",
+                                p_gen,
+                                hard_roles,
+                                False,
+                                {
+                                    "proper": None,
+                                    "indices": frozenset(),
+                                    "cue": None,
+                                    "suffix": "comp-generic",
+                                },
+                            )
+                        )
+
+            if not branched_constituent:
+                alt_morph_note = next(
+                    (
+                        la.annotated_chain
+                        for i in ambig_titles
+                        if (la := morph_chain_by_tok.get(i)) is not None and la.has_agentive
+                    ),
+                    None,
+                )
+                if alt_morph_note:
+                    fallback_lbl = f"Alternatif Morfoloji Dalı ({alt_morph_note})"
+                elif spatial_tok_indices:
+                    fallback_lbl = "Konum Eklentili Yorum (WHERE + Mekân)"
+                else:
+                    fallback_lbl = "Doğrudan Bileşimsel Yorum"
+                role_scenarios.append(
+                    (
+                        "CONCRETE_GROUNDED",
+                        fallback_lbl,
+                        1.0,
+                        hard_roles,
+                        bool(hard_titles),
+                        None,
+                    )
+                )
+
+        # Default proper token indices when not overridden by constituent branching
+        default_proper_indices: set[int] = set()
+        if (
+            root_frame.proper_name
+            and sem_tree.left is not None
+            and not has_appositive_owner
+            and not inner_appositive_span
+            and _clean_apos(sem_tree.left.raw_text.strip()) == root_frame.proper_name
+        ):
+            default_proper_indices.update(
+                range(sem_tree.left.start_token, sem_tree.left.end_token)
             )
 
         out_worlds: list[tuple[float, SemanticWorld]] = []
-        for branch_kind, branch_lbl, role_prior, role_list, has_title_role in role_scenarios:
+        for (
+            branch_kind,
+            branch_lbl,
+            role_prior,
+            role_list,
+            has_title_role,
+            scen_override,
+        ) in role_scenarios:
+            if scen_override is not None:
+                proper_span = scen_override["proper"]  # type: ignore[assignment]
+                owner_span = proper_span
+                scen_prop_indices: set[int] = set(scen_override["indices"])  # type: ignore[arg-type]
+                scen_cue: tuple[str, str, str] | None = scen_override["cue"]  # type: ignore[assignment]
+                scen_id_suffix = str(scen_override["suffix"])
+            else:
+                proper_span = root_frame.proper_name
+                owner_span = root_frame.owner_name
+                scen_prop_indices = set(default_proper_indices)
+                scen_cue = None
+                scen_id_suffix = branch_kind.lower()
+
+            pure_generic_compounds, pure_generic_spans, spec_noun_facts = _collect_generic_facts(
+                scen_prop_indices
+            )
+
             ctx_traits, prop_items = self._collect_traits_for_tokens(role_list)
             preds: list[LogicalPredicate] = []
             factors: list[WorldFactorContribution] = [
@@ -2968,11 +3710,19 @@ class ProbabilisticSemanticWorldReasoner:
             if role_prior < 0.999:
                 factors.append(
                     WorldFactorContribution(
-                        factor_code="LEXICAL_ROLE_PRIOR",
+                        factor_code=(
+                            "CONSTITUENT_ROLE_PRIOR"
+                            if scen_override is not None
+                            else "LEXICAL_ROLE_PRIOR"
+                        ),
                         delta=round(math.log(role_prior), 4),
                         explanation_tr=(
-                            f"Rol öncülü (%{role_prior * 100:.0f}): bağlamsal ünvan okuması "
-                            "özel ad okumasından daha yaygındır, ancak her ikisi de geçerlidir."
+                            f"Bileşen rol öncülü (%{role_prior * 100:.0f}): {branch_lbl}"
+                            if scen_override is not None
+                            else (
+                                f"Rol öncülü (%{role_prior * 100:.0f}): bağlamsal ünvan okuması "
+                                "özel ad okumasından daha yaygındır, ancak her ikisi de geçerlidir."
+                            )
                         ),
                     )
                 )
@@ -3384,7 +4134,24 @@ class ProbabilisticSemanticWorldReasoner:
 
             constr_id: str | None = None
             constr_n = 0
-            if is_underspecified_container:
+            scen_primary_cids = list(primary_cids)
+            scen_is_underspec_container = is_underspecified_container
+            if scen_cue is not None:
+                cue_tok_n, cue_cid, cue_lbl_tr = scen_cue
+                scen_primary_cids = [cue_cid]
+                scen_is_underspec_container = False
+                _add_unique_pred(
+                    self._make_predicate(
+                        "ÖZEL_AD_TÜR_ÇIKARIMI",
+                        ("m", f'"{cue_tok_n}" → {cue_lbl_tr}'),
+                        explanation_tr=(
+                            f"İkinci aşama çıkarımı: özel ad ('{proper_span}') içindeki '{cue_tok_n}' "
+                            f"bileşeni, '{head_lemma}' başının '{cue_lbl_tr}' olma olasılığını destekler."
+                        ),
+                    )
+                )
+
+            if scen_is_underspec_container:
                 constr_id = self._select_container_construction_id(
                     head_lemma, interp.winning_root_rule, has_genitive_left
                 )
@@ -3415,7 +4182,6 @@ class ProbabilisticSemanticWorldReasoner:
                         )
                     )
                 if prop_items:
-                    # Add explicit trait factor summary
                     top_trait = max(prop_items, key=lambda x: abs(x.value))
                     factors.append(
                         WorldFactorContribution(
@@ -3424,7 +4190,6 @@ class ProbabilisticSemanticWorldReasoner:
                             explanation_tr=top_trait.explanation_tr,
                         )
                     )
-                # Find any sharply suppressed venue to surface reasoning transparency in gloss
                 suppressed = sorted(
                     (v for v in venues if v.compatibility_delta <= -0.5),
                     key=lambda v: v.compatibility_delta,
@@ -3440,7 +4205,7 @@ class ProbabilisticSemanticWorldReasoner:
                     if (role_list and has_title_role)
                     else (f"'{role_list[0][1]}' özel adıyla" if role_list else "")
                 )
-                entity_lbl = proper_span or owner_span or sem_tree.raw_text
+                explicit_entity_lbl = proper_span or owner_span
                 longest_generic = (
                     max((c[0] for c in pure_generic_compounds), key=len)
                     if pure_generic_compounds
@@ -3452,19 +4217,39 @@ class ProbabilisticSemanticWorldReasoner:
                             f"'{leading_toponym_raw}' yer adıyla yerel örneklenmiş '{longest_generic}' — "
                             f"en olası üst alan: {top_v.label_tr} (%{top_v.probability * 100:.1f}){supp_note}."
                         )
-                    elif role_phrase:
+                    elif role_phrase and explicit_entity_lbl:
                         gloss = (
-                            f"{role_phrase}, özel ismi/sahibi '{entity_lbl}' olan mekân — "
+                            f"{role_phrase}, özel ismi/sahibi '{explicit_entity_lbl}' olan mekân — "
+                            f"en olası tür: {top_v.label_tr} (%{top_v.probability * 100:.1f}){supp_note}."
+                        )
+                    elif explicit_entity_lbl:
+                        gloss = (
+                            f"Özel ismi/sahibi '{explicit_entity_lbl}' olan {head_lemma or 'mekân'} — "
                             f"en olası tür: {top_v.label_tr} (%{top_v.probability * 100:.1f}){supp_note}."
                         )
                     else:
-                        gloss = (
-                            f"Özel ismi/sahibi '{entity_lbl}' olan mekân — "
-                            f"en olası tür: {top_v.label_tr} (%{top_v.probability * 100:.1f}){supp_note}."
+                        gen_mod_txt = (
+                            normalize_label(sem_tree.left.raw_text)
+                            if sem_tree.left is not None
+                            else (longest_generic or "")
                         )
+                        if gen_mod_txt:
+                            gloss = (
+                                f"Özel ismi belirtilmemiş, '{gen_mod_txt}' konulu/alanlı {head_lemma or 'mekân'} — "
+                                f"en olası tür: {top_v.label_tr} (%{top_v.probability * 100:.1f}){supp_note}."
+                            )
+                        else:
+                            gloss = (
+                                f"Özel ismi belirtilmemiş {head_lemma or 'mekân'} — "
+                                f"en olası tür: {top_v.label_tr} (%{top_v.probability * 100:.1f}){supp_note}."
+                            )
                 else:
-                    gloss = f"Özel ismi/sahibi '{entity_lbl}' olan belirsiz mekân."
-            elif head_beh == "PERSONAL_POSS_MODIFIER" and not primary_cids:
+                    gloss = (
+                        f"Özel ismi/sahibi '{explicit_entity_lbl}' olan belirsiz mekân."
+                        if explicit_entity_lbl
+                        else f"Özel ismi belirtilmemiş belirsiz {head_lemma or 'mekân'}."
+                    )
+            elif head_beh == "PERSONAL_POSS_MODIFIER" and not scen_primary_cids:
                 # 1st/2nd-person possessive non-venue head (e.g. "hasa + -n[2SG]", "haşa + -n[2SG]"):
                 # be strictly honest — do not fabricate an unseen venue with a bogus proper name!
                 head_surf = sem_tree.right.raw_text if sem_tree.right is not None else sem_tree.raw_text
@@ -3499,11 +4284,13 @@ class ProbabilisticSemanticWorldReasoner:
                         "yerleşik bir mekân başı içermiyor."
                     )
             else:
-                # Grounded concrete / agentive venue
-                if primary_cids:
+                # Grounded concrete / agentive venue (and conjunctive multi-venue coordination)
+                total_coord_facets = len(scen_primary_cids) + len(unseen_coord_entities)
+                is_conj_multi_venue = total_coord_facets >= 2
+                if scen_primary_cids:
                     v_list: list[VenueHypothesisItem] = []
-                    if len(primary_cids) == 1:
-                        cid0 = primary_cids[0]
+                    if total_coord_facets == 1:
+                        cid0 = scen_primary_cids[0]
                         compat_d, rat = self._compute_trait_compatibility(ctx_traits, cid0)
                         v_list.append(
                             VenueHypothesisItem(
@@ -3512,19 +4299,27 @@ class ProbabilisticSemanticWorldReasoner:
                                 probability=1.0,
                                 prior_prob=1.0,
                                 compatibility_delta=compat_d,
-                                rationale_tr=rat if ctx_traits else "Doğrudan yerleşik kavram eşleşmesi.",
+                                rationale_tr=(
+                                    f"Özel ad ('{proper_span}') içindeki '{scen_cue[0]}' ipucundan ikinci aşama çıkarımı."
+                                    if scen_cue is not None
+                                    else (rat if ctx_traits else "Doğrudan yerleşik kavram eşleşmesi.")
+                                ),
                             )
                         )
                         preds.append(
                             self._make_predicate(
                                 "TÜR",
                                 ("m", self._label_for_concept(cid0)),
-                                explanation_tr=f"Kavram ağacı doğrudan '{cid0}' türüne bağlandı.",
+                                explanation_tr=(
+                                    f"Özel ad içindeki '{scen_cue[0]}' bileşeninden '{cid0}' türü çıkarıldı."
+                                    if scen_cue is not None
+                                    else f"Kavram ağacı doğrudan '{cid0}' türüne bağlandı."
+                                ),
                             )
                         )
                     else:
-                        eq_p = round(1.0 / len(primary_cids), 4)
-                        for cid_i in primary_cids:
+                        eq_p = round(1.0 / total_coord_facets, 4)
+                        for cid_i in scen_primary_cids:
                             v_list.append(
                                 VenueHypothesisItem(
                                     concept_id=cid_i,
@@ -3532,13 +4327,33 @@ class ProbabilisticSemanticWorldReasoner:
                                     probability=eq_p,
                                     prior_prob=eq_p,
                                     compatibility_delta=0.0,
-                                    rationale_tr="Çoklu mekân eşgüdümü dalı.",
+                                    rationale_tr="Eşgüdümlü çoklu mekân (birlikte var olan yön).",
                                 )
                             )
                             preds.append(
                                 self._make_predicate(
                                     "TÜR",
                                     ("m", self._label_for_concept(cid_i)),
+                                    explanation_tr=f"Eşgüdümlü mekân yönü: '{cid_i}' (diğer yönü dışlamaz).",
+                                )
+                            )
+                        for u_cid, u_lbl in unseen_coord_entities:
+                            v_list.append(
+                                VenueHypothesisItem(
+                                    concept_id=u_cid,
+                                    label_tr=u_lbl,
+                                    probability=eq_p,
+                                    prior_prob=eq_p,
+                                    compatibility_delta=0.0,
+                                    is_dynamic_specialization=True,
+                                    rationale_tr="Eşgüdümlü çoklu mekân (ontoloji dışı -CI/uzmanlık yönü).",
+                                )
+                            )
+                            preds.append(
+                                self._make_predicate(
+                                    "ADAY_TÜR",
+                                    ("m", u_lbl),
+                                    explanation_tr=f"Eşgüdümlü ontoloji-dışı mekân yönü: '{u_lbl}' (diğer yönü dışlamaz).",
                                 )
                             )
                     venues = tuple(v_list)
@@ -3589,6 +4404,11 @@ class ProbabilisticSemanticWorldReasoner:
                     gloss = f"'{manner_mod_raw}' nitelikli, özel ismi '{proper_span}' olan {top_lbl}."
                 elif manner_mod_raw:
                     gloss = f"'{manner_mod_raw}' nitelikli, özel ismi belirtilmemiş {top_lbl}."
+                elif proper_span and scen_cue is not None:
+                    gloss = (
+                        f"Özel ismi '{proper_span}' olan {top_lbl} "
+                        f"(özel ad içindeki '{scen_cue[0]}' bileşeninden ikinci aşama tür çıkarımı)."
+                    )
                 elif proper_span:
                     gloss = f"Özel ismi '{proper_span}' olan {top_lbl}."
                 else:
@@ -3748,7 +4568,7 @@ class ProbabilisticSemanticWorldReasoner:
                     world_w,
                     SemanticWorld(
                         world_rank=0,
-                        world_id=f"c{cand.rank}-{branch_kind.lower()}",
+                        world_id=f"c{cand.rank}-{scen_id_suffix}",
                         source_candidate_rank=cand.rank,
                         source_brackets=interp.winning_tree_brackets,
                         source_root_rule=interp.winning_root_rule,
@@ -3775,6 +4595,10 @@ class ProbabilisticSemanticWorldReasoner:
                         named_instance_text=named_inst_txt,
                         has_toponym_anchor=bool(leading_toponym_raw),
                         toponym_anchor_text=leading_toponym_raw,
+                        is_conjunctive_multi_venue=(
+                            (len(primary_cids) + len(unseen_coord_entities)) >= 2
+                            and not is_underspecified_container
+                        ),
                     ),
                 )
             )

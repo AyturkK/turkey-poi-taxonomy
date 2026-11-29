@@ -560,3 +560,258 @@ def test_compound_head_type_chain_acronym_affiliation_and_coverage_penalty() -> 
     r_dr = client.post("/api/debug/semantics", json={"text": "Dr Behçet Uz Çocuk Hastanesi"})
     p_dr = [p["notation"] for p in r_dr.json()["world_inference"]["worlds"][0]["predicates"]]
     assert 'ADINI_ALIR(m, "Behçet Uz")' in p_dr
+
+
+def test_step04_world_marginalization_noisy_or_nmlnp_and_debug_endpoint() -> None:
+    """Academic Step-04 integration: Semantic World marginalization + Cue-Grouped Noisy-OR
+    + Auxiliary Governance Gating + Silla & Freitas (2011) NMLNP + Empirical Bayes calibration."""
+    from poi_classifier.models import AttributeObservation
+
+    pipe = LayeredCompositionalPipeline(use_external_observations=True)
+
+    # 1. NMLNP on sparse container name ("Hasan'ın Yeri"): stops safely at Restoranlar
+    d_sparse = pipe.classify_poi(POI(id="s1", name="Hasan'ın Yeri"))
+    assert len(d_sparse) == 1
+    assert d_sparse[0].category_path == ("Yeme & İçme", "Restoranlar")
+    assert d_sparse[0].stopping_reason == "stopped_at_supported_ancestor"
+
+    # 2. Multi-source Noisy-OR with hamsi-dominant menu: descends to Hamsici leaf
+    d_hamsi = pipe.classify_poi(
+        POI(
+            id="s2",
+            name="Hasan'ın Yeri",
+            attribute_observations=(
+                AttributeObservation(
+                    key="menu",
+                    raw_value=(
+                        "Karadeniz tava hamsi, ızgara hamsi, hamsi kuşu, "
+                        "hamsili pilav, mısır ekmeği"
+                    ),
+                    source="menu_scrape",
+                ),
+            ),
+        )
+    )
+    assert len(d_hamsi) == 1
+    assert d_hamsi[0].category_path == (
+        "Yeme & İçme",
+        "Restoranlar",
+        "Balık Restoranları",
+        "Hamsici",
+    )
+    assert d_hamsi[0].confidence > d_sparse[0].confidence
+
+    # 3. Single-token cue deduplication: mixed kebab menu with 1 hamsi dish must NOT trigger Hamsici
+    d_mixed = pipe.classify_poi(
+        POI(
+            id="s3",
+            name="Hasan'ın Yeri",
+            attribute_observations=(
+                AttributeObservation(
+                    key="menu",
+                    raw_value="Adana kebap, urfa kebap, kuzu şiş, pirzola, hamsi tava",
+                    source="menu_scrape",
+                ),
+            ),
+        )
+    )
+    assert len(d_mixed) == 1
+    assert "Hamsici" not in d_mixed[0].category_path
+    assert d_mixed[0].category_id == "food.restaurants.kebab"
+
+    # 4. Polymorphic commercial world marginalization: "Oyuncak Marketi" -> Mağazalar,
+    #    whereas "Yıldız Market" -> Süpermarketler!
+    d_toy = pipe.classify_poi(POI(id="s4", name="Oyuncak Marketi"))
+    assert d_toy[0].category_id == "retail.stores"
+    d_sup = pipe.classify_poi(POI(id="s5", name="Yıldız Market"))
+    assert d_sup[0].category_id == "retail.grocery.supermarkets"
+
+    # 5. Workshop container prior MOD_ATOLYESI: "Demir Doğrama Atölyesi" -> services.crafts_repair
+    d_dem = pipe.classify_poi(POI(id="s6", name="Demir Doğrama Atölyesi"))
+    assert d_dem[0].category_id == "services.crafts_repair"
+
+    # 6. Multi-clause coordination ("Bahoz Cafe & Oyun Salonu"): retains Cafe from clause #1
+    d_multi = pipe.classify_poi(POI(id="s7", name="Bahoz Cafe & Oyun Salonu"))
+    assert any(dec.category_id == "food.cafe" for dec in d_multi)
+
+    # 7. Safe selective abstention on pure location reference ("Adalet Sarayı Karşısı")
+    an_loc, _ = pipe.analyze_and_classify_poi(POI(id="s8", name="Adalet Sarayı Karşısı"))
+    assert an_loc.decisions == ()
+    assert an_loc.descent_trace is not None
+    assert an_loc.descent_trace.abstained is True
+    assert an_loc.descent_trace.abstain_reason_code == "location_only_reference"
+
+    # 8. Empirical Bayes world-schema & construction calibration during induce_from_pois
+    pois_batch = [
+        POI(id="b1", name="Hasan'ın Yeri"),
+        POI(id="b2", name="Hacı Hüseyin'in Yeri"),
+        POI(id="b3", name="Oyuncak Marketi"),
+        POI(id="b4", name="Demir Doğrama Atölyesi"),
+    ]
+    pipe.induce_from_pois(pois_batch)
+    assert len(pipe.last_calibrated_schemas) >= 2
+    by_cue = {r.cue_id: r for r in pipe.last_calibrated_schemas}
+    assert "world:constr:GEN_YERI" in by_cue
+    assert by_cue["world:constr:GEN_YERI"].support == 2
+
+    # 9. Stage-04 Debug API (/api/debug/evidence): auxiliary gating, channel ablation & Noisy-OR trace
+    r_ev = client.post(
+        "/api/debug/evidence",
+        json={
+            "text": "Sahil Balık Restoranı",
+            "operator": "Kadıköy Belediyesi",
+            "enable_name": True,
+            "enable_operator": True,
+        },
+    )
+    assert r_ev.status_code == 200
+    ev_json = r_ev.json()
+    assert ev_json["abstained"] is False
+    assert ev_json["gated_auxiliary_count"] >= 1
+    assert all(d["category_id"].startswith("food") for d in ev_json["decisions"])
+    assert len(ev_json["node_fusions"]) >= 3
+    assert len(ev_json["descent_steps"]) >= 2
+    assert ev_json["legacy_comparison"] is not None
+
+    # Taxonomic monotonicity axiom check across all traced parent-child edges
+    prob_by_cid = {nf["concept_id"]: nf["combined_subtree_prob"] for nf in ev_json["node_fusions"]}
+    for cid, c_prob in prob_by_cid.items():
+        if "." in cid:
+            parent_cid = cid.rsplit(".", 1)[0]
+            if parent_cid in prob_by_cid:
+                assert prob_by_cid[parent_cid] >= c_prob
+
+
+def test_implicit_head_proper_names_and_xor_vs_and_world_semantics() -> None:
+    """Single-expression implicit-head proper name vs unseen-type branching ('Donalds', 'Mc Donalds'),
+    unseen -CI + concrete coordination ('Ahmet Çiçekçi ve Restoran'), and Step-04 XOR vs AND rules."""
+    # 1. Single-token OOV ("Donalds"): W#1 standalone proper name, W#2 unseen type candidate
+    r_don = client.post("/api/debug/semantics", json={"text": "Donalds"})
+    assert r_don.status_code == 200
+    wi_don = r_don.json()["world_inference"]
+    assert wi_don["consensus_kind"] == "competing_worlds"
+    assert wi_don["worlds"][0]["branch_kind"] == "ROLE_IMPLICIT_HEAD_NAME"
+    assert wi_don["worlds"][0]["proper_name_text"] == "Donalds"
+    assert any(p["notation"] == "¬TÜR_BELİRTİLMİŞ(m)" for p in wi_don["worlds"][0]["predicates"])
+    assert wi_don["worlds"][1]["has_proper_name"] is False
+    assert any(p["predicate"] == "ADAY_TÜR" for p in wi_don["worlds"][1]["predicates"])
+
+    # Step 04 name-only abstains cleanly with implicit_head_proper_name
+    r_don_ev = client.post("/api/debug/evidence", json={"text": "Donalds"})
+    assert r_don_ev.status_code == 200
+    ev_don = r_don_ev.json()
+    assert ev_don["abstained"] is True
+    assert ev_don["abstain_reason_code"] == "implicit_head_proper_name"
+    assert ev_don["implicit_head_mass"] >= 0.70
+
+    # 2. Multi-token OOV ("Mc Donalds"): 3 worlds (full brand, split proper+type, compound type)
+    r_mc = client.post("/api/debug/semantics", json={"text": "Mc Donalds"})
+    assert r_mc.status_code == 200
+    wi_mc = r_mc.json()["world_inference"]
+    assert len(wi_mc["worlds"]) == 3
+    assert wi_mc["worlds"][0]["branch_kind"] == "ROLE_IMPLICIT_HEAD_NAME"
+    assert wi_mc["worlds"][0]["proper_name_text"] == "Mc Donalds"
+    assert wi_mc["worlds"][1]["proper_name_text"] == "Mc"
+    assert wi_mc["worlds"][2]["has_proper_name"] is False
+
+    # With external fast-food menu evidence, Step 04 classifies "Mc Donalds" into Fast Food!
+    r_mc_menu = client.post(
+        "/api/debug/evidence",
+        json={
+            "text": "Mc Donalds",
+            "menu": "cheeseburger, hamburger, tavuk burger, patates kızartması",
+        },
+    )
+    assert r_mc_menu.status_code == 200
+    ev_mc = r_mc_menu.json()
+    assert ev_mc["abstained"] is False
+    assert ev_mc["decisions"][0]["category_id"] == "food.restaurants.fast_food"
+
+    # 3. Conjunctive (AND) coordination with unseen -CI venue ("Ahmet Çiçekçi ve Restoran")
+    r_cic = client.post("/api/debug/semantics", json={"text": "Ahmet Çiçekçi ve Restoran"})
+    assert r_cic.status_code == 200
+    w0_cic = r_cic.json()["world_inference"]["worlds"][0]
+    p0_cic = [p["notation"] for p in w0_cic["predicates"]]
+    assert w0_cic["proper_name_text"] == "Ahmet"
+    assert "TÜR(m, Restoranlar)" in p0_cic
+    assert "ADAY_TÜR(m, Çiçekçi İşletmesi)" in p0_cic
+
+    # 4. Conjunctive (AND) multi-root venue ("Ahmet Manav ve Restoran") assigns BOTH roots!
+    r_man = client.post("/api/debug/evidence", json={"text": "Ahmet Manav ve Restoran"})
+    assert r_man.status_code == 200
+    ev_man = r_man.json()
+    man_cids = {d["category_id"] for d in ev_man["decisions"]}
+    assert {"food.restaurants", "retail.grocery"} <= man_cids
+    assert any(rc["is_conjunctive_peer"] for rc in ev_man["root_checks"])
+
+    # 5. Mutually exclusive (XOR) disjoint roots must NEVER be double-assigned!
+    #    Name = "Kardeşler Oto Yıkama" (services) + conflicting menu = "adana kebap, urfa kebap, kuzu şiş" (food)
+    r_xor = client.post(
+        "/api/debug/evidence",
+        json={
+            "text": "Kardeşler Oto Yıkama",
+            "menu": "adana kebap, urfa kebap, kuzu şiş, pirzola",
+        },
+    )
+    assert r_xor.status_code == 200
+    ev_xor = r_xor.json()
+    # Non-conjunctive competing roots must never yield 2 simultaneous disjoint root assignments
+    xor_roots = {d["category_id"].split(".")[0] for d in ev_xor["decisions"]}
+    assert len(xor_roots) <= 1
+
+
+def test_strict_constituent_opacity_and_kemal_spor_tesisleri_worlds() -> None:
+    """Strict constituent opacity on [A [B C]] vs [[A B] C] ('Kemal Spor Tesisleri'):
+    all 4 human-aligned readings emerge without piercing brackets during Stage 3B.1."""
+    for text_variant in ("Kemal Spor Tesisleri", "kemal spor tesisleri"):
+        r = client.post("/api/debug/semantics", json={"text": text_variant})
+        assert r.status_code == 200
+        d = r.json()
+
+        # 1. CYK / L3B strict constituent opacity: [[Kemal Spor] Tesisleri] keeps Tesisleri as CONTAINER_HEAD!
+        left_cand = next(c for c in d["candidates"] if c["brackets"].startswith("[["))
+        assert left_cand["semantic_tree"]["head_behavior"] == "CONTAINER_HEAD"
+        assert left_cand["semantic_tree"]["concept_ids"] == []
+
+        worlds = d["world_inference"]["worlds"]
+
+        # Branch 1: Proper name "Kemal" + specialized "Spor Tesisleri" (and NO bogus SATAR_SUNAR(m, kemal)!)
+        w_kemal = next(
+            w
+            for w in worlds
+            if w["has_proper_name"]
+            and w["proper_name_text"].lower() == "kemal"
+        )
+        p_kemal = [p["notation"] for p in w_kemal["predicates"]]
+        assert "TÜR(m, Spor Tesisleri)" in p_kemal
+        assert "SATAR_SUNAR(m, kemal)" not in p_kemal
+
+        # Branch 2: Proper name "Kemal Spor" + underspecified "tesis" (MOD_TESISLERI: hotels/events/sports alive)
+        w_ks_base = next(
+            w
+            for w in worlds
+            if w["has_proper_name"]
+            and w["proper_name_text"].lower() == "kemal spor"
+            and any(p["predicate"] == "BELİRSİZ_TAŞIYICI" for p in w["predicates"])
+        )
+        assert w_ks_base["construction_prior_id"] == "MOD_TESISLERI"
+        ks_venue_ids = {v["concept_id"] for v in w_ks_base["venue_distribution"]}
+        assert {"sports_outdoors.facilities", "lodging.hotels", "services.events"} <= ks_venue_ids
+
+        # Branch 3: Proper name "Kemal Spor" + Stage-3B.2 cue-inferred "Spor Tesisleri"
+        w_ks_inf = next(
+            w
+            for w in worlds
+            if w["has_proper_name"]
+            and w["proper_name_text"].lower() == "kemal spor"
+            and any(p["predicate"] == "ÖZEL_AD_TÜR_ÇIKARIMI" for p in w["predicates"])
+        )
+        assert any(p["notation"] == "TÜR(m, Spor Tesisleri)" for p in w_ks_inf["predicates"])
+
+        # Branch 4: Unnamed generic concept ("kemal spor" tesisleri)
+        assert any(
+            not w["has_proper_name"]
+            and w["source_brackets"].startswith("[[")
+            and any("kemal spor" in p["notation"] for p in w["predicates"])
+            for w in worlds
+        )

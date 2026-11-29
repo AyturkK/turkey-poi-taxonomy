@@ -439,15 +439,17 @@ class TurkishCompositionalSemanticsEngine:
         mod_cid: str | None,
         head_lemma: str,
         head_default_cid: str | None,
+        allow_word_template: bool = True,
     ) -> tuple[str | None, str]:
         """Compute composed target concept for SPECIALIZE_POLYMORPHIC(mod, poly_head)."""
-        # 1. Explicit registered compound template always wins (e.g. "yapı + market" -> hardware_diy)
-        comp = self.lexicon.get_compound_sense(mod_lemma, head_lemma)
-        if comp is not None and comp.concept_id is not None:
-            return (
-                comp.concept_id,
-                f"Kayıtlı bileşik uzmanlaştırma: '{mod_lemma} + {head_lemma}' → {comp.label}",
-            )
+        # 1. Explicit registered 2-word compound template wins ONLY when left is a 1-token leaf!
+        if allow_word_template:
+            comp = self.lexicon.get_compound_sense(mod_lemma, head_lemma)
+            if comp is not None and comp.concept_id is not None:
+                return (
+                    comp.concept_id,
+                    f"Kayıtlı bileşik uzmanlaştırma: '{mod_lemma} + {head_lemma}' → {comp.label}",
+                )
 
         if mod_cid is None:
             return None, ""
@@ -2936,7 +2938,14 @@ class TurkishCompositionalSemanticsEngine:
             )
 
         # 4B. Registered 2-word Compound Template ("Halı Saha", "Çay Bahçesi", "Oto Yıkama", "Yapı Market")
-        if left.head_lemma and head_lem:
+        # Strict Constituent Opacity: only match when BOTH left and right are 1-token leaves!
+        # Never reach inside a multi-token bracketed left constituent like "[[Kemal Spor] Tesisleri]".
+        if (
+            left.head_lemma
+            and head_lem
+            and (left.end_token - left.start_token == 1)
+            and (right.end_token - right.start_token == 1)
+        ):
             comp_sense = self.lexicon.get_compound_sense(left.head_lemma, head_lem)
             if comp_sense is not None and comp_sense.concept_id is not None:
                 return _EvalState(
@@ -2992,6 +3001,7 @@ class TurkishCompositionalSemanticsEngine:
                     mod_cid=mod_cid,
                     head_lemma=head_lem,
                     head_default_cid=head_default_cid,
+                    allow_word_template=(left.end_token - left.start_token == 1),
                 )
                 if spec_cid is not None and spec_cid != head_default_cid:
                     overrides_p = list(left.role_overrides) + list(right.role_overrides)
@@ -3082,7 +3092,15 @@ class TurkishCompositionalSemanticsEngine:
                     trace=(*left.trace, *right.trace),
                     semantic_bonus=round(left.semantic_bonus + right.semantic_bonus + 0.10, 4),
                 )
-            if left.concept_ids:
+            if left.concept_ids and (
+                (left.end_token - left.start_token == 1)
+                or left.operator
+                in {
+                    "SHARED_HEAD_COORDINATION",
+                    "MULTI_VENUE_COORDINATION",
+                    "COMPOUND_TEMPLATE",
+                }
+            ):
                 trace_step = (
                     f"GOVERN_CONTAINER: yerel tamlayan [{left.raw_text}] saydam baş '{right.raw_text}' "
                     f"üzerinde tür yetkisini devraldı"

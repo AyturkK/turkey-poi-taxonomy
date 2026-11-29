@@ -4984,3 +4984,424 @@ def get_semantics_corpus_sample(
         total_available=len(fallback),
         samples=fallback[:bounded],
     )
+
+
+
+# ---------------------------------------------------------------------------
+# Stage 4: Evidence Descent, Cue-Grouped Noisy-OR & NMLNP Inspector
+# ---------------------------------------------------------------------------
+
+STOPPING_REASON_DEBUG_TR: dict[str, str] = {
+    "reached_most_specific_concept": "En Özgül Yaprak Kavrama Ulaşıldı",
+    "stopped_at_supported_ancestor": (
+        "Alt Dallar Eşik Altında / Belirsiz — Desteklenen Üst Kategoride Güvenle Duruldu (NMLNP)"
+    ),
+    "semantic_fallback_match": "Anlamsal Geri Dönüş (Semantic Fallback) Eşleşmesi",
+    "dynamic_corpus_specialist_subtype": "Derlem Uzmanlık Alt Türü",
+    "unassigned": "Güvenli Çekinme (Abstain)",
+}
+
+
+class EvidenceDebugRequest(BaseModel):
+    """Input payload for Stage 04 multi-source Noisy-OR fusion & NMLNP descent inspection."""
+
+    text: str = Field(default="Hasan'ın Yeri", max_length=260)
+    menu: str = Field(default="", max_length=800)
+    reviews: str = Field(default="", max_length=800)
+    website: str = Field(default="", max_length=260)
+    brand: str = Field(default="", max_length=160)
+    operator: str = Field(default="", max_length=180)
+    enable_name: bool = True
+    enable_menu: bool = True
+    enable_reviews: bool = True
+    enable_website: bool = True
+    enable_brand: bool = True
+    enable_operator: bool = True
+    threshold_offset: float = Field(default=0.0, ge=-0.25, le=0.25)
+    secondary_branch_ratio: float = Field(default=0.70, ge=0.30, le=1.0)
+    sibling_ambiguity_ratio: float = Field(default=0.85, ge=0.50, le=0.99)
+    softmax_temperature: float = Field(default=0.25, ge=0.05, le=1.50)
+    include_legacy_comparison: bool = True
+
+
+class ClauseWorldSummaryDebugDTO(BaseModel):
+    clause_index: int
+    clause_text: str
+    start_token: int
+    end_token: int
+    used_relaxed_grammar: bool
+    consensus_kind: str
+    surviving_worlds_count: int
+    named_venue_probability: float
+    dominant_proper_name: str | None = None
+    is_location_only: bool
+    top_world_brackets: str
+    top_world_gloss_tr: str
+    subtype_chain: list[str] = Field(default_factory=list)
+    clause_subtree_probs: dict[str, float] = Field(default_factory=dict)
+
+
+class ChannelSignalDebugDTO(BaseModel):
+    channel: str
+    source: str
+    matched_text: str
+    raw_concept_id: str
+    resolved_concept_id: str | None = None
+    concept_path: list[str] = Field(default_factory=list)
+    weight: float
+    cue_group: str | None = None
+    is_auxiliary: bool = False
+    was_gated_out: bool = False
+    reason: str
+
+
+class CueGroupFusionDebugDTO(BaseModel):
+    cue_group_key: str
+    channel: str
+    max_weight: float
+    signal_count: int
+    representative_text: str
+
+
+class NodeNoisyOrDebugDTO(BaseModel):
+    concept_id: str
+    label: str
+    depth: int
+    category_path: list[str]
+    p_name_direct: float
+    p_name_subtree: float
+    p_ext_direct: float
+    p_ext_subtree: float
+    combined_subtree_prob: float
+    base_threshold: float
+    effective_threshold: float
+    passed_threshold: bool
+    ext_cue_groups: list[CueGroupFusionDebugDTO] = Field(default_factory=list)
+    formula_str: str
+
+
+class SiblingCheckDebugDTO(BaseModel):
+    concept_id: str
+    label: str
+    p_name_subtree: float
+    p_ext_subtree: float
+    combined_subtree_prob: float
+    base_threshold: float
+    effective_threshold: float
+    passed_threshold: bool
+    selected: bool
+    is_conjunctive_peer: bool = False
+    note_tr: str
+
+
+class EvidenceDescentStepDebugDTO(BaseModel):
+    depth: int
+    concept_id: str
+    label: str
+    category_path: list[str]
+    p_name_subtree: float
+    p_ext_subtree: float
+    combined_subtree_prob: float
+    outcome: str
+    outcome_label_tr: str
+    margin_vs_runner_up: float | None = None
+    children_evaluated: list[SiblingCheckDebugDTO] = Field(default_factory=list)
+
+
+class DecisionSignalItemDebugDTO(BaseModel):
+    field: str
+    source: str | None = None
+    matched_text: str
+    concept_id: str
+    weight: float
+    reason: str
+
+
+class EvidenceDecisionDebugDTO(BaseModel):
+    category_id: str
+    category_path: list[str]
+    confidence: float
+    stopping_reason: str
+    stopping_reason_tr: str
+    discovered_subtypes: list[str] = Field(default_factory=list)
+    evidence: list[DecisionSignalItemDebugDTO] = Field(default_factory=list)
+
+
+class LegacyComparisonDebugDTO(BaseModel):
+    abstained: bool
+    decisions: list[EvidenceDecisionDebugDTO] = Field(default_factory=list)
+    agreement_status: Literal["identical", "refined_or_corrected", "diverged"]
+    comparison_note_tr: str
+
+
+class EvidenceDebugResponse(BaseModel):
+    raw_text: str
+    active_channels: list[str] = Field(default_factory=list)
+    threshold_offset: float
+    secondary_branch_ratio: float
+    sibling_ambiguity_ratio: float
+    softmax_temperature: float
+    location_only_mass: float
+    implicit_head_mass: float = 0.0
+    unseen_specialty_mass: float
+    unseen_specialty_terms: list[str] = Field(default_factory=list)
+    discovered_subtypes: list[str] = Field(default_factory=list)
+    gated_auxiliary_count: int
+    abstained: bool
+    abstain_reason_code: str
+    abstain_explanation_tr: str
+    clauses: list[ClauseWorldSummaryDebugDTO] = Field(default_factory=list)
+    signals: list[ChannelSignalDebugDTO] = Field(default_factory=list)
+    node_fusions: list[NodeNoisyOrDebugDTO] = Field(default_factory=list)
+    root_checks: list[SiblingCheckDebugDTO] = Field(default_factory=list)
+    descent_steps: list[EvidenceDescentStepDebugDTO] = Field(default_factory=list)
+    decisions: list[EvidenceDecisionDebugDTO] = Field(default_factory=list)
+    legacy_comparison: LegacyComparisonDebugDTO | None = None
+    total_ms: float
+
+
+def inspect_evidence_debug(payload: EvidenceDebugRequest) -> EvidenceDebugResponse:
+    """Run live Stage-04 Noisy-OR evidence fusion & NMLNP descent over Stage-03 Semantic Worlds."""
+    from poi_classifier.api.component_workbench import _build_poi
+    from poi_classifier.api.phrase_analyzer import _get_inducer_without_morphosyntax
+    from poi_classifier.hierarchy.layered_compositional_pipeline import (
+        LayeredCompositionalPipeline,
+    )
+
+    t0 = perf_counter()
+    shared_inducer = _get_inducer()
+    specs = tuple(shared_inducer.specs_by_id.values())
+
+    poi = _build_poi(
+        name=payload.text if payload.enable_name else "",
+        menu=payload.menu if payload.enable_menu else "",
+        reviews=payload.reviews if payload.enable_reviews else "",
+        website=payload.website if payload.enable_website else "",
+        brand=payload.brand if payload.enable_brand else "",
+        operator=payload.operator if payload.enable_operator else "",
+        poi_id="debug-evidence-poi",
+    )
+
+    pipeline = LayeredCompositionalPipeline(
+        specs=specs,
+        secondary_branch_ratio=payload.secondary_branch_ratio,
+        sibling_ambiguity_ratio=payload.sibling_ambiguity_ratio,
+        threshold_offset=payload.threshold_offset,
+        softmax_temperature=payload.softmax_temperature,
+        use_external_observations=False,
+        resolver=shared_inducer.morphosyntax,
+    )
+    # Reuse cached keyword/attribute helper so external observation extraction is instant
+    pipeline._external_helper = _get_inducer_without_morphosyntax()
+
+    analysis, _ = pipeline.analyze_and_classify_poi(
+        poi,
+        enable_name=payload.enable_name,
+        threshold_offset=payload.threshold_offset,
+        force_external_observations=True,
+    )
+    dt = analysis.descent_trace
+    assert dt is not None
+
+    decisions_dto = [
+        EvidenceDecisionDebugDTO(
+            category_id=dec.category_id,
+            category_path=list(dec.category_path),
+            confidence=dec.confidence,
+            stopping_reason=dec.stopping_reason,
+            stopping_reason_tr=STOPPING_REASON_DEBUG_TR.get(
+                dec.stopping_reason, dec.stopping_reason
+            ),
+            discovered_subtypes=list(dt.discovered_subtypes),
+            evidence=[
+                DecisionSignalItemDebugDTO(
+                    field=ev.field,
+                    source=ev.source,
+                    matched_text=ev.matched_text,
+                    concept_id=ev.concept_id,
+                    weight=round(ev.weight, 4),
+                    reason=ev.reason,
+                )
+                for ev in dec.evidence
+            ],
+        )
+        for dec in analysis.decisions
+    ]
+
+    legacy_dto: LegacyComparisonDebugDTO | None = None
+    if payload.include_legacy_comparison:
+        leg_decs = shared_inducer.classify_poi(poi)
+        leg_dtos = [
+            EvidenceDecisionDebugDTO(
+                category_id=ld.category_id,
+                category_path=list(ld.category_path),
+                confidence=round(ld.confidence, 4),
+                stopping_reason=ld.stopping_reason,
+                stopping_reason_tr=STOPPING_REASON_DEBUG_TR.get(
+                    ld.stopping_reason, ld.stopping_reason
+                ),
+                discovered_subtypes=[],
+                evidence=[
+                    DecisionSignalItemDebugDTO(
+                        field=ev.field,
+                        source=ev.source,
+                        matched_text=ev.matched_text,
+                        concept_id=ev.concept_id,
+                        weight=round(ev.weight, 4),
+                        reason=ev.reason,
+                    )
+                    for ev in ld.evidence[:5]
+                ],
+            )
+            for ld in leg_decs
+        ]
+        new_cids = [d.category_id for d in analysis.decisions]
+        old_cids = [d.category_id for d in leg_decs]
+        if new_cids == old_cids:
+            status: Literal["identical", "refined_or_corrected", "diverged"] = "identical"
+            note = "Katmanlı Dünya + Noisy-OR motoru ile eski hibrit motor aynı kategori kararında uzlaştı."
+        elif new_cids and old_cids and (
+            new_cids[0].startswith(old_cids[0])
+            or old_cids[0].startswith(new_cids[0])
+            or new_cids[0].split(".")[0] == old_cids[0].split(".")[0]
+        ):
+            status = "refined_or_corrected"
+            note = (
+                f"Katmanlı motor Adım 03 anlamsal dünya marjinalleşmesiyle aynı üst alanda "
+                f"daha kalibreli bir düğüm seçti ({' → '.join(decisions_dto[0].category_path)} "
+                f"vs {' → '.join(leg_dtos[0].category_path)})."
+            )
+        else:
+            status = "diverged"
+            new_lbl = " → ".join(decisions_dto[0].category_path) if decisions_dto else "Çekinme (Abstain)"
+            old_lbl = " → ".join(leg_dtos[0].category_path) if leg_dtos else "Çekinme (Abstain)"
+            note = (
+                f"İki motor ayrıştı: Katmanlı Dünya motoru '{new_lbl}', "
+                f"eski hibrit motor '{old_lbl}' kararını üretti."
+            )
+        legacy_dto = LegacyComparisonDebugDTO(
+            abstained=(len(leg_decs) == 0),
+            decisions=leg_dtos,
+            agreement_status=status,
+            comparison_note_tr=note,
+        )
+
+    def _ser_sib(s: object) -> SiblingCheckDebugDTO:
+        from poi_classifier.hierarchy.layered_compositional_pipeline import SiblingCheckTrace
+
+        assert isinstance(s, SiblingCheckTrace)
+        return SiblingCheckDebugDTO(
+            concept_id=s.concept_id,
+            label=s.label,
+            p_name_subtree=s.p_name_subtree,
+            p_ext_subtree=s.p_ext_subtree,
+            combined_subtree_prob=s.combined_subtree_prob,
+            base_threshold=s.base_threshold,
+            effective_threshold=s.effective_threshold,
+            passed_threshold=s.passed_threshold,
+            selected=s.selected,
+            is_conjunctive_peer=s.is_conjunctive_peer,
+            note_tr=s.note_tr,
+        )
+
+    total_ms = round((perf_counter() - t0) * 1000.0, 2)
+    return EvidenceDebugResponse(
+        raw_text=payload.text,
+        active_channels=list(dt.active_channels),
+        threshold_offset=dt.threshold_offset,
+        secondary_branch_ratio=dt.secondary_branch_ratio,
+        sibling_ambiguity_ratio=dt.sibling_ambiguity_ratio,
+        softmax_temperature=payload.softmax_temperature,
+        location_only_mass=dt.location_only_mass,
+        implicit_head_mass=dt.implicit_head_mass,
+        unseen_specialty_mass=dt.unseen_specialty_mass,
+        unseen_specialty_terms=list(dt.unseen_specialty_terms),
+        discovered_subtypes=list(dt.discovered_subtypes),
+        gated_auxiliary_count=dt.gated_auxiliary_count,
+        abstained=dt.abstained,
+        abstain_reason_code=dt.abstain_reason_code,
+        abstain_explanation_tr=dt.abstain_explanation_tr,
+        clauses=[
+            ClauseWorldSummaryDebugDTO(
+                clause_index=cl.clause_index,
+                clause_text=cl.clause_text,
+                start_token=cl.start_token,
+                end_token=cl.end_token,
+                used_relaxed_grammar=cl.used_relaxed_grammar,
+                consensus_kind=cl.consensus_kind,
+                surviving_worlds_count=cl.surviving_worlds_count,
+                named_venue_probability=cl.named_venue_probability,
+                dominant_proper_name=cl.dominant_proper_name,
+                is_location_only=cl.is_location_only,
+                top_world_brackets=cl.top_world_brackets,
+                top_world_gloss_tr=cl.top_world_gloss_tr,
+                subtype_chain=list(cl.subtype_chain),
+                clause_subtree_probs=dict(cl.clause_subtree_probs),
+            )
+            for cl in dt.clauses
+        ],
+        signals=[
+            ChannelSignalDebugDTO(
+                channel=sg.channel,
+                source=sg.source,
+                matched_text=sg.matched_text,
+                raw_concept_id=sg.raw_concept_id,
+                resolved_concept_id=sg.resolved_concept_id,
+                concept_path=list(sg.concept_path),
+                weight=sg.weight,
+                cue_group=sg.cue_group,
+                is_auxiliary=sg.is_auxiliary,
+                was_gated_out=sg.was_gated_out,
+                reason=sg.reason,
+            )
+            for sg in dt.signals
+        ],
+        node_fusions=[
+            NodeNoisyOrDebugDTO(
+                concept_id=nf.concept_id,
+                label=nf.label,
+                depth=nf.depth,
+                category_path=list(nf.category_path),
+                p_name_direct=nf.p_name_direct,
+                p_name_subtree=nf.p_name_subtree,
+                p_ext_direct=nf.p_ext_direct,
+                p_ext_subtree=nf.p_ext_subtree,
+                combined_subtree_prob=nf.combined_subtree_prob,
+                base_threshold=nf.base_threshold,
+                effective_threshold=nf.effective_threshold,
+                passed_threshold=nf.passed_threshold,
+                ext_cue_groups=[
+                    CueGroupFusionDebugDTO(
+                        cue_group_key=cg.cue_group_key,
+                        channel=cg.channel,
+                        max_weight=cg.max_weight,
+                        signal_count=cg.signal_count,
+                        representative_text=cg.representative_text,
+                    )
+                    for cg in nf.ext_cue_groups
+                ],
+                formula_str=nf.formula_str,
+            )
+            for nf in dt.node_fusions
+        ],
+        root_checks=[_ser_sib(rc) for rc in dt.root_checks],
+        descent_steps=[
+            EvidenceDescentStepDebugDTO(
+                depth=st.depth,
+                concept_id=st.concept_id,
+                label=st.label,
+                category_path=list(st.category_path),
+                p_name_subtree=st.p_name_subtree,
+                p_ext_subtree=st.p_ext_subtree,
+                combined_subtree_prob=st.combined_subtree_prob,
+                outcome=st.outcome,
+                outcome_label_tr=st.outcome_label_tr,
+                margin_vs_runner_up=st.margin_vs_runner_up,
+                children_evaluated=[_ser_sib(ch) for ch in st.children_evaluated],
+            )
+            for st in dt.descent_steps
+        ],
+        decisions=decisions_dto,
+        legacy_comparison=legacy_dto,
+        total_ms=total_ms,
+    )

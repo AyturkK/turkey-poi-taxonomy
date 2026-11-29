@@ -6,6 +6,7 @@ import {
   runMorphologyDebug,
 } from '../api/debug'
 import { CYKDebugStage } from './CYKDebugStage'
+import { EvidenceDebugStage } from './EvidenceDebugStage'
 import { SemanticsDebugStage } from './SemanticsDebugStage'
 import './DeveloperDebugPage.css'
 
@@ -58,16 +59,11 @@ const DEBUG_STAGES: StageMeta[] = [
     id: 'evidence',
     num: 'ADIM 04',
     title: 'Kanıt İnişi & Noisy-OR',
-    layerTag: 'Hiyerarşik Sınıflandırıcı',
-    status: 'next',
-    statusLabel: 'SIRADAKİ',
+    layerTag: 'Dünya Marjinalleşmesi · NMLNP',
+    status: 'live',
+    statusLabel: 'AKTİF',
     summary:
-      'İsim + menü + nitelik kanıt vektörleri, Noisy-OR birleşim matematiği ve ağaç inişi durma marjları.',
-    plannedItems: [
-      'Her kanıt kanalının (morfolojik baş, bileşimsel çerçeve, menü, marka/nitelik) düğüm bazlı katkısı',
-      'Kardeş düğüm baskılama (damping) ve derinlik bazlı Noisy-OR olasılık adımları',
-      'Karar durma eşiği, ikincil aday farkı (margin) ve çekinme (abstain) nedeni denetimi',
-    ],
+      'Adım 03 anlamsal dünya marjinalleşmesi, çok-kaynaklı Cue-Grouped Noisy-OR birleşimi ve Silla & Freitas (2011) ağaç inişi.',
   },
   {
     id: 'discovery',
@@ -314,6 +310,11 @@ export function DeveloperDebugPage() {
         />
       ) : activeStage === 'semantics' ? (
         <SemanticsDebugStage
+          sharedText={inputText}
+          onSharedTextChange={setInputText}
+        />
+      ) : activeStage === 'evidence' ? (
+        <EvidenceDebugStage
           sharedText={inputText}
           onSharedTextChange={setInputText}
         />

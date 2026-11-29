@@ -11,21 +11,30 @@ import {
   SystemShowcase,
   type ShowcaseTargetPage,
 } from './components/SystemShowcase'
+import { TaxonomyMapExplorer } from './components/TaxonomyMapExplorer'
 import { TurkishPhraseAnalyzer } from './components/TurkishPhraseAnalyzer'
 import './App.css'
 
 type ApiStatus = 'checking' | 'connected' | 'unavailable'
 type ActivePage =
   | 'overview'
+  | 'map'
   | 'components'
   | 'lab'
   | 'analyzer'
   | 'calibration'
   | 'debug'
 
+function getInitialPage(): ActivePage {
+  if (typeof window !== 'undefined' && window.location.hash === '#map') {
+    return 'map'
+  }
+  return 'overview'
+}
+
 function App() {
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
-  const [activePage, setActivePage] = useState<ActivePage>('overview')
+  const [activePage, setActivePage] = useState<ActivePage>(getInitialPage)
   const [workbenchSeed, setWorkbenchSeed] = useState<{
     module?: WorkbenchModuleId
     nonce: number
@@ -85,6 +94,31 @@ function App() {
     unavailable: 'Backend bağlantısı kurulamadı',
   }[apiStatus]
 
+  useEffect(() => {
+    const syncFromHash = () => {
+      if (window.location.hash === '#map') {
+        setActivePage('map')
+      }
+    }
+    window.addEventListener('hashchange', syncFromHash)
+    return () => window.removeEventListener('hashchange', syncFromHash)
+  }, [])
+
+  const openPage = (page: ActivePage) => {
+    setActivePage(page)
+    if (page === 'map') {
+      if (window.location.hash !== '#map') {
+        window.history.replaceState(null, '', '#map')
+      }
+    } else if (window.location.hash === '#map') {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+  }
+
+  if (activePage === 'map') {
+    return <TaxonomyMapExplorer onBackToApp={() => openPage('overview')} />
+  }
+
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -94,7 +128,7 @@ function App() {
           aria-label="Atlas ana sayfa"
           onClick={(e) => {
             e.preventDefault()
-            setActivePage('overview')
+            openPage('overview')
           }}
         >
           <span className="brand-mark" aria-hidden="true">A</span>
@@ -105,42 +139,49 @@ function App() {
           <button
             type="button"
             className={`nav-link ${activePage === 'overview' ? 'nav-link--active' : ''}`}
-            onClick={() => setActivePage('overview')}
+            onClick={() => openPage('overview')}
           >
             Sistemi Keşfet
           </button>
           <button
             type="button"
+            className="nav-link"
+            onClick={() => openPage('map')}
+          >
+            Harita Gezgini
+          </button>
+          <button
+            type="button"
             className={`nav-link ${activePage === 'components' ? 'nav-link--active' : ''}`}
-            onClick={() => setActivePage('components')}
+            onClick={() => openPage('components')}
           >
             Bileşen Atölyesi
           </button>
           <button
             type="button"
             className={`nav-link ${activePage === 'analyzer' ? 'nav-link--active' : ''}`}
-            onClick={() => setActivePage('analyzer')}
+            onClick={() => openPage('analyzer')}
           >
             Metin Çözümleyici
           </button>
           <button
             type="button"
             className={`nav-link ${activePage === 'lab' ? 'nav-link--active' : ''}`}
-            onClick={() => setActivePage('lab')}
+            onClick={() => openPage('lab')}
           >
             Pipeline Deney Stüdyosu
           </button>
           <button
             type="button"
             className={`nav-link ${activePage === 'calibration' ? 'nav-link--active' : ''}`}
-            onClick={() => setActivePage('calibration')}
+            onClick={() => openPage('calibration')}
           >
             Uzman &amp; Kalibrasyon
           </button>
           <button
             type="button"
             className={`nav-link ${activePage === 'debug' ? 'nav-link--active' : ''}`}
-            onClick={() => setActivePage('debug')}
+            onClick={() => openPage('debug')}
           >
             Geliştirici Debug
           </button>

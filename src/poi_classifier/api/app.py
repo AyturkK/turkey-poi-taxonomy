@@ -34,6 +34,8 @@ from poi_classifier.api.component_workbench import (
 from poi_classifier.api.debug_inspector import (
     CYKDebugRequest,
     CYKDebugResponse,
+    EvidenceDebugRequest,
+    EvidenceDebugResponse,
     MorphologyDebugRequest,
     MorphologyDebugResponse,
     SemanticsBatchDebugRequest,
@@ -43,6 +45,7 @@ from poi_classifier.api.debug_inspector import (
     SemanticsDebugResponse,
     get_semantics_corpus_sample,
     inspect_cyk_debug,
+    inspect_evidence_debug,
     inspect_morphology_debug,
     inspect_semantics_batch_debug,
     inspect_semantics_debug,
@@ -53,6 +56,12 @@ from poi_classifier.api.experiment_lab import (
     LabRunResponse,
     get_lab_catalog,
     run_lab_experiment,
+)
+from poi_classifier.api.map_explorer import (
+    MapTaxonomyCatalogResponse,
+    MapTaxonomyDetailResponse,
+    get_map_taxonomy_catalog,
+    get_map_taxonomy_detail,
 )
 from poi_classifier.api.phrase_analyzer import (
     CorpusDiscoveryRequest,
@@ -364,3 +373,36 @@ def read_debug_semantics_corpus_sample(
     """Return a reproducible sample of real Turkish POI names for Stage 3 batch pattern exploration."""
 
     return get_semantics_corpus_sample(limit=limit, seed=seed)
+
+
+@app.post(
+    "/api/debug/evidence",
+    response_model=EvidenceDebugResponse,
+    tags=["developer-debug"],
+)
+def run_debug_evidence(payload: EvidenceDebugRequest) -> EvidenceDebugResponse:
+    """Developer-grade Stage 4 trace: Semantic World handoff, Cue-Grouped Noisy-OR & NMLNP descent."""
+
+    return inspect_evidence_debug(payload)
+
+
+@app.get(
+    "/api/map/taxonomies",
+    response_model=MapTaxonomyCatalogResponse,
+    tags=["map-explorer"],
+)
+def read_map_taxonomies() -> MapTaxonomyCatalogResponse:
+    """List saved taxonomies available for interactive geospatial map exploration."""
+
+    return get_map_taxonomy_catalog()
+
+
+@app.get(
+    "/api/map/taxonomies/{taxonomy_id:path}",
+    response_model=MapTaxonomyDetailResponse,
+    tags=["map-explorer"],
+)
+def read_map_taxonomy_detail(taxonomy_id: str) -> MapTaxonomyDetailResponse:
+    """Return full taxonomy tree and geolocated POI assignments for map visualization."""
+
+    return get_map_taxonomy_detail(taxonomy_id)

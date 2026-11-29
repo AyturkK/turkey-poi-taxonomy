@@ -1202,3 +1202,176 @@ export async function fetchSemanticsCorpusSample(
   }
   return (await resp.json()) as SemanticsCorpusSampleResponse
 }
+
+
+// ---------------------------------------------------------------------------
+// Stage 4: Evidence Descent, Cue-Grouped Noisy-OR & NMLNP Inspector
+// ---------------------------------------------------------------------------
+
+export interface EvidenceDebugRequest {
+  text: string
+  menu?: string
+  reviews?: string
+  website?: string
+  brand?: string
+  operator?: string
+  enable_name?: boolean
+  enable_menu?: boolean
+  enable_reviews?: boolean
+  enable_website?: boolean
+  enable_brand?: boolean
+  enable_operator?: boolean
+  threshold_offset?: number
+  secondary_branch_ratio?: number
+  sibling_ambiguity_ratio?: number
+  softmax_temperature?: number
+  include_legacy_comparison?: boolean
+}
+
+export interface ClauseWorldSummaryDebug {
+  clause_index: number
+  clause_text: string
+  start_token: number
+  end_token: number
+  used_relaxed_grammar: boolean
+  consensus_kind: string
+  surviving_worlds_count: number
+  named_venue_probability: number
+  dominant_proper_name: string | null
+  is_location_only: boolean
+  top_world_brackets: string
+  top_world_gloss_tr: string
+  subtype_chain: string[]
+  clause_subtree_probs: Record<string, number>
+}
+
+export interface ChannelSignalDebug {
+  channel: string
+  source: string
+  matched_text: string
+  raw_concept_id: string
+  resolved_concept_id: string | null
+  concept_path: string[]
+  weight: number
+  cue_group: string | null
+  is_auxiliary: boolean
+  was_gated_out: boolean
+  reason: string
+}
+
+export interface CueGroupFusionDebug {
+  cue_group_key: string
+  channel: string
+  max_weight: number
+  signal_count: number
+  representative_text: string
+}
+
+export interface NodeNoisyOrDebug {
+  concept_id: string
+  label: string
+  depth: number
+  category_path: string[]
+  p_name_direct: number
+  p_name_subtree: number
+  p_ext_direct: number
+  p_ext_subtree: number
+  combined_subtree_prob: number
+  base_threshold: number
+  effective_threshold: number
+  passed_threshold: boolean
+  ext_cue_groups: CueGroupFusionDebug[]
+  formula_str: string
+}
+
+export interface SiblingCheckDebug {
+  concept_id: string
+  label: string
+  p_name_subtree: number
+  p_ext_subtree: number
+  combined_subtree_prob: number
+  base_threshold: number
+  effective_threshold: number
+  passed_threshold: boolean
+  selected: boolean
+  is_conjunctive_peer: boolean
+  note_tr: string
+}
+
+export interface EvidenceDescentStepDebug {
+  depth: number
+  concept_id: string
+  label: string
+  category_path: string[]
+  p_name_subtree: number
+  p_ext_subtree: number
+  combined_subtree_prob: number
+  outcome: string
+  outcome_label_tr: string
+  margin_vs_runner_up: number | null
+  children_evaluated: SiblingCheckDebug[]
+}
+
+export interface DecisionSignalItemDebug {
+  field: string
+  source: string | null
+  matched_text: string
+  concept_id: string
+  weight: number
+  reason: string
+}
+
+export interface EvidenceDecisionDebug {
+  category_id: string
+  category_path: string[]
+  confidence: number
+  stopping_reason: string
+  stopping_reason_tr: string
+  discovered_subtypes: string[]
+  evidence: DecisionSignalItemDebug[]
+}
+
+export interface LegacyComparisonDebug {
+  abstained: boolean
+  decisions: EvidenceDecisionDebug[]
+  agreement_status: 'identical' | 'refined_or_corrected' | 'diverged'
+  comparison_note_tr: string
+}
+
+export interface EvidenceDebugResponse {
+  raw_text: string
+  active_channels: string[]
+  threshold_offset: number
+  secondary_branch_ratio: number
+  sibling_ambiguity_ratio: number
+  softmax_temperature: number
+  location_only_mass: number
+  implicit_head_mass?: number
+  unseen_specialty_mass: number
+  unseen_specialty_terms: string[]
+  discovered_subtypes: string[]
+  gated_auxiliary_count: number
+  abstained: boolean
+  abstain_reason_code: string
+  abstain_explanation_tr: string
+  clauses: ClauseWorldSummaryDebug[]
+  signals: ChannelSignalDebug[]
+  node_fusions: NodeNoisyOrDebug[]
+  root_checks: SiblingCheckDebug[]
+  descent_steps: EvidenceDescentStepDebug[]
+  decisions: EvidenceDecisionDebug[]
+  legacy_comparison: LegacyComparisonDebug | null
+  total_ms: number
+}
+
+export function runEvidenceDebug(
+  payload: EvidenceDebugRequest,
+  signal?: AbortSignal,
+): Promise<EvidenceDebugResponse> {
+  return postDebugJson<EvidenceDebugResponse>(
+    '/api/debug/evidence',
+    payload,
+    signal,
+    20_000,
+  )
+}

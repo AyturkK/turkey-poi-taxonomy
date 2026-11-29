@@ -1916,3 +1916,184 @@
   background: #e3f0ea;
   color: #134634;
 }
+
+
+/* Stage 4: Multi-Source Noisy-OR & NMLNP Evidence Descent */
+.dbg-ev-channels-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 10px;
+}
+
+.dbg-ev-channel-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #f8fbf9;
+  border: 1px solid #d6e4da;
+}
+
+.dbg-ev-subinput {
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid #c5d7ca;
+  background: #ffffff;
+  color: #153830;
+  font-size: 12px;
+}
+
+.dbg-ev-subinput:focus {
+  outline: none;
+  border-color: #1b5e4a;
+}
+
+.dbg-ev-verdict {
+  padding: 14px 16px;
+  border-radius: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dbg-ev-verdict--ok {
+  background: #eef9f3;
+  border: 1.5px solid #8bd0ac;
+}
+
+.dbg-ev-verdict--abstain {
+  background: #fff9eb;
+  border: 1.5px solid #ecc97b;
+}
+
+.dbg-ev-verdict p {
+  margin: 0;
+  font-size: 13px;
+  color: #5c430d;
+}
+
+.dbg-ev-decision-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dbg-ev-decision-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dbg-ev-path {
+  font-size: 15px;
+  color: #103b2e;
+}
+
+.dbg-ev-cid {
+  font-size: 11px;
+  color: #4f6c60;
+}
+
+.dbg-ev-compare-box {
+  padding: 10px 13px;
+  border-radius: 9px;
+  background: #f4f8fb;
+  border: 1px solid #cddcea;
+  font-size: 12px;
+  color: #1d3c58;
+}
+
+.dbg-ev-tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dbg-ev-sib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dbg-ev-sib-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid #dbe5dc;
+  background: #ffffff;
+}
+
+.dbg-ev-sib-row--selected {
+  border-color: #26825b;
+  background: #f2fbf6;
+}
+
+.dbg-ev-sib-row--below {
+  opacity: 0.82;
+}
+
+.dbg-ev-sib-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.dbg-ev-subprob {
+  font-size: 11px;
+  color: #4b685c;
+}
+
+.dbg-ev-bar-track {
+  position: relative;
+  height: 9px;
+  border-radius: 999px;
+  background: #e9f0eb;
+  overflow: visible;
+}
+
+.dbg-ev-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.dbg-ev-bar-fill--ok {
+  background: linear-gradient(90deg, #1d7a55, #32a877);
+}
+
+.dbg-ev-bar-fill--mid {
+  background: linear-gradient(90deg, #3c78a8, #5c99c9);
+}
+
+.dbg-ev-bar-fill--low {
+  background: #9db3a6;
+}
+
+.dbg-ev-thresh-line {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: #b8442a;
+  border-radius: 2px;
+}
+
+.dbg-ev-sib-note {
+  font-size: 11px;
+  color: #4c665a;
+}
+
+.dbg-ev-leaf-note,
+.dbg-ev-empty {
+  margin: 0;
+  font-size: 12px;
+  color: #557063;
+}
