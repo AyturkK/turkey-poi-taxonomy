@@ -43,3 +43,37 @@ data/processed/
 
 # Personal
 _scratch/
+
+# Python coverage
+.coverage
+htmlcov/
+
+# TypeScript / Vite
+*.tsbuildinfo
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local databases
+*.sqlite3
+*.db
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Python tooling
+.tox/
+.nox/
+
+# Frontend tooling
+.vite/
+
+# IDE
+.idea/
+
+# Jupyter
+.ipynb_checkpoints/
