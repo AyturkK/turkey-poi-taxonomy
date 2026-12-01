@@ -170,6 +170,35 @@ function buildOfflineMapStyle(
   return style
 }
 
+function buildEmptyBasemapStyle(theme: BasemapTheme): StyleSpecification {
+  const bg =
+    theme === 'dark' ? '#0f172a' : theme === 'voyager' ? '#f5f2eb' : '#f8fafc'
+  return {
+    version: 8,
+    sources: {},
+    layers: [
+      {
+        id: 'empty-bg',
+        type: 'background',
+        paint: { 'background-color': bg },
+      },
+    ],
+  }
+}
+
+function resolveDefaultMapSourceMode(
+  localAvailable: boolean,
+  isOnline: boolean,
+): MapSourceMode {
+  if (typeof window !== 'undefined') {
+    if (window.location.hash.includes('source=local')) return 'local'
+    if (window.location.hash.includes('source=online')) return 'online'
+  }
+  // Default to online only when local archive is absent and browser is online;
+  // in all other cases (local available, or offline) default to local.
+  return !localAvailable && isOnline ? 'online' : 'local'
+}
+
 function buildSafeHref(rawUrl: string): string {
   const trimmed = rawUrl.trim()
   if (/^https?:\/\//i.test(trimmed)) return trimmed
@@ -205,14 +234,14 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
   const [selectorOpen, setSelectorOpen] = useState(false)
   const [basemapTheme, setBasemapTheme] = useState<BasemapTheme>('light')
   const [mapSourceMode, setMapSourceMode] = useState<MapSourceMode>(() => {
-    if (typeof window !== 'undefined') {
-      if (window.location.hash.includes('source=local')) return 'local'
-      if (typeof navigator !== 'undefined' && !navigator.onLine) return 'local'
+    if (typeof window !== 'undefined' && window.location.hash.includes('source=online')) {
+      return 'online'
     }
-    return 'online'
+    return 'local'
   })
   const [offlineStatus, setOfflineStatus] = useState<OfflineMapStatus | null>(null)
   const [offlineNoticeOpen, setOfflineNoticeOpen] = useState(false)
+  const userOverrodeSourceRef = useRef(false)
   const [showcaseMode, setShowcaseMode] = useState<boolean>(() => {
     if (typeof window !== 'undefined' && window.location.hash.includes('showcase=1')) {
       return true
@@ -553,30 +582,39 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
     }
   }, [reloadNonce])
 
-  // Check local offline PMTiles availability on mount & auto-switch if browser is offline
+  // Check local offline PMTiles availability on mount & apply default source rule
   useEffect(() => {
     let cancelled = false
+    const applyStatus = (status: OfflineMapStatus) => {
+      setOfflineStatus(status)
+      const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true
+      if (!userOverrodeSourceRef.current) {
+        const resolvedMode = resolveDefaultMapSourceMode(status.available, isOnline)
+        setMapSourceMode(resolvedMode)
+        if (resolvedMode === 'local' && !status.available) {
+          setOfflineNoticeOpen(true)
+        }
+      }
+    }
+
     fetchOfflineMapStatus()
       .then((status) => {
-        if (cancelled) return
-        setOfflineStatus(status)
-        if (status.available && typeof navigator !== 'undefined' && !navigator.onLine) {
-          setMapSourceMode('local')
-        }
+        if (!cancelled) applyStatus(status)
       })
       .catch(() => {
-        // Non-fatal: keep online mode
+        if (!cancelled) applyStatus({ ...DEFAULT_OFFLINE_STATUS, available: false })
       })
     return () => {
       cancelled = true
     }
   }, [])
 
-  // Auto-switch to local map if network drops while exploring and local archive is ready
+  // Auto-switch to local map if network drops while exploring
   useEffect(() => {
     const handleOffline = () => {
-      if (offlineStatus?.available) {
-        setMapSourceMode('local')
+      setMapSourceMode('local')
+      if (offlineStatus && !offlineStatus.available) {
+        setOfflineNoticeOpen(true)
       }
     }
     window.addEventListener('offline', handleOffline)
@@ -633,6 +671,7 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
   const selectedPoiIdRef = useRef(selectedPoiId)
   const basemapThemeRef = useRef(basemapTheme)
   const mapSourceModeRef = useRef(mapSourceMode)
+  const offlineStatusRef = useRef(offlineStatus)
 
   useEffect(() => {
     geoJsonDataRef.current = geoJsonData
@@ -649,6 +688,10 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
   useEffect(() => {
     mapSourceModeRef.current = mapSourceMode
   }, [mapSourceMode])
+
+  useEffect(() => {
+    offlineStatusRef.current = offlineStatus
+  }, [offlineStatus])
 
   const syncMapState = useCallback((map: MapLibreMap) => {
     const strokeColor = basemapThemeRef.current === 'dark' ? '#0f1218' : '#ffffff'
@@ -748,15 +791,23 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
     }
   }, [])
 
-  // Initialize MapLibre GL map once
+  const mapReadyToInit = offlineStatus !== null
+
+  // Initialize MapLibre GL map once offline availability is resolved
   useEffect(() => {
     const container = mapContainerRef.current
-    if (!container) return
+    if (!container || !mapReadyToInit) return
+
+    const currentStatus = offlineStatusRef.current
+    const currentMode = mapSourceModeRef.current
+    const currentTheme = basemapThemeRef.current
 
     const initialStyle =
-      mapSourceModeRef.current === 'local'
-        ? buildOfflineMapStyle(basemapThemeRef.current, DEFAULT_OFFLINE_STATUS)
-        : BASEMAP_STYLE_URLS[basemapThemeRef.current]
+      currentMode === 'online'
+        ? BASEMAP_STYLE_URLS[currentTheme]
+        : currentStatus?.available
+          ? buildOfflineMapStyle(currentTheme, currentStatus)
+          : buildEmptyBasemapStyle(currentTheme)
 
     const map = new MapLibreMap({
       container,
@@ -852,7 +903,7 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
       map.remove()
       mapRef.current = null
     }
-  }, [syncMapState])
+  }, [syncMapState, mapReadyToInit])
 
   // Optional 3D Atmosphere / Globe / Clouds / Water / Day-Night Showcase Mode
   const cycleHourRef = useRef(cycleHour)
@@ -899,32 +950,39 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
         showcaseControllerRef.current = null
       }
     }
-  }, [showcaseMode])
+  }, [showcaseMode, mapReadyToInit])
 
   useEffect(() => {
     showcaseControllerRef.current?.setPlaying(cyclePlaying)
   }, [cyclePlaying])
 
   // Switch vector basemap style cleanly when user changes source mode (online/local) or theme
-  const appliedStyleKeyRef = useRef<string>(`${mapSourceMode}:${basemapTheme}`)
+  const appliedStyleKeyRef = useRef<string>('')
   useEffect(() => {
     const map = mapRef.current
-    if (!map) return
+    if (!map || !offlineStatus) return
 
-    const localAllowed = offlineStatus ? offlineStatus.available : mapSourceMode === 'local'
-    const effectiveMode: MapSourceMode =
-      mapSourceMode === 'local' && localAllowed ? 'local' : 'online'
-    const nextKey = `${effectiveMode}:${basemapTheme}`
+    const styleModeKey =
+      mapSourceMode === 'online'
+        ? 'online'
+        : offlineStatus.available
+          ? 'local-ready'
+          : 'local-empty'
+    const nextKey = `${styleModeKey}:${basemapTheme}`
+    if (!appliedStyleKeyRef.current) {
+      appliedStyleKeyRef.current = nextKey
+      return
+    }
     if (appliedStyleKeyRef.current === nextKey) return
 
     appliedStyleKeyRef.current = nextKey
     mapLoadedRef.current = false
-    if (effectiveMode === 'local') {
-      map.setStyle(
-        buildOfflineMapStyle(basemapTheme, offlineStatus ?? DEFAULT_OFFLINE_STATUS),
-      )
-    } else {
+    if (mapSourceMode === 'online') {
       map.setStyle(BASEMAP_STYLE_URLS[basemapTheme])
+    } else if (offlineStatus.available) {
+      map.setStyle(buildOfflineMapStyle(basemapTheme, offlineStatus))
+    } else {
+      map.setStyle(buildEmptyBasemapStyle(basemapTheme))
     }
   }, [basemapTheme, mapSourceMode, offlineStatus])
 
@@ -935,7 +993,7 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
     if (mapLoadedRef.current || map.isStyleLoaded()) {
       syncMapState(map)
     }
-  }, [geoJsonData, selectedPoiId, syncMapState])
+  }, [geoJsonData, selectedPoiId, syncMapState, mapReadyToInit])
 
   // Close taxonomy popover on outside click
   useEffect(() => {
@@ -1596,6 +1654,7 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
             type="button"
             className={`tme-source-btn ${mapSourceMode === 'online' ? 'tme-source-btn--active' : ''}`}
             onClick={() => {
+              userOverrodeSourceRef.current = true
               setMapSourceMode('online')
               setOfflineNoticeOpen(false)
             }}
@@ -1611,6 +1670,7 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
             }`}
             onClick={() => {
               if (offlineStatus?.available) {
+                userOverrodeSourceRef.current = true
                 setMapSourceMode('local')
                 setOfflineNoticeOpen(false)
               } else {
