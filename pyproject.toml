@@ -17,6 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest",
+    "httpx2>=2.0.0",
 ]
 embedding = [
     "sentence-transformers>=3.0",
