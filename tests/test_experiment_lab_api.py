@@ -1,5 +1,9 @@
-from fastapi.testclient import TestClient
+from pathlib import Path
 
+from fastapi.testclient import TestClient
+import pytest
+
+from poi_classifier.api import experiment_lab, map_explorer
 from poi_classifier.api.app import app
 
 client = TestClient(app)
@@ -207,3 +211,84 @@ def test_lab_api_serializes_grouped_syntactic_constituents() -> None:
     assert [b["category_path"] for b in by_id["c-vakif"]["branch_decisions"]] == [
         ["Kamu ve Yerel Yönetim", "Kamu Hizmetleri", "Federasyon ve Dernekler"]
     ]
+
+
+def test_lab_saved_taxonomies_crud_and_map_explorer_grouping(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    interim_dir = tmp_path / "interim"
+    saved_root = interim_dir / "lab-saved"
+    monkeypatch.setattr(experiment_lab, "DEFAULT_LAB_SAVED_DIR", saved_root)
+    monkeypatch.setattr(map_explorer, "DEFAULT_INTERIM_DIR", interim_dir)
+
+    base_request = {
+        "source": "curated_sample",
+        "seed": 9999,
+        "pipeline_id": "3-morph-lexical-hybrid",
+        "stop_after_stage": 3,
+        "min_support": 2,
+        "min_subsumption": 0.60,
+    }
+
+    # Partial stage (< 3) must be rejected
+    bad_resp = client.post(
+        "/api/lab/saved-taxonomies",
+        json={
+            "title": "Eksik Koşu",
+            "request": {**base_request, "stop_after_stage": 2},
+        },
+    )
+    assert bad_resp.status_code == 400
+
+    # Run Stage 3 first, then save via HTTP endpoint
+    run_resp = client.post("/api/lab/run", json=base_request)
+    assert run_resp.status_code == 200
+    run_hash = run_resp.json()["run_hash"]
+
+    save_resp = client.post(
+        "/api/lab/saved-taxonomies",
+        json={
+            "title": "Özel Morfolojik Deney",
+            "run_hash": run_hash,
+            "request": base_request,
+        },
+    )
+    assert save_resp.status_code == 200
+    saved = save_resp.json()
+    save_id = saved["save_id"]
+    taxonomy_id = saved["taxonomy_id"]
+    assert taxonomy_id == f"lab-saved/{save_id}/3-morph-lexical-hybrid"
+    assert saved["title"] == "Özel Morfolojik Deney"
+    assert saved["node_count"] > 0
+
+    # List saved taxonomies
+    list_resp = client.get("/api/lab/saved-taxonomies")
+    assert list_resp.status_code == 200
+    assert [item["save_id"] for item in list_resp.json()["items"]] == [save_id]
+
+    # Map Explorer catalog separates saved runs under lab-saved group while keeping sample fallback
+    cat = map_explorer.get_map_taxonomy_catalog(
+        interim_dir=interim_dir,
+        sample_dir=map_explorer.DEFAULT_SAMPLE_MAP_DIR,
+    )
+    saved_entries = [item for item in cat.taxonomies if item.origin == "lab_saved"]
+    assert len(saved_entries) == 1
+    assert saved_entries[0].id == taxonomy_id
+    assert saved_entries[0].run_id == "lab-saved"
+    assert saved_entries[0].saved_title == "Özel Morfolojik Deney"
+    assert any(item.origin == "benchmark" for item in cat.taxonomies)
+
+    # Rename saved taxonomy
+    rename_resp = client.patch(
+        f"/api/lab/saved-taxonomies/{save_id}",
+        json={"title": "Güncellenmiş Deney"},
+    )
+    assert rename_resp.status_code == 200
+    assert rename_resp.json()["title"] == "Güncellenmiş Deney"
+
+    # Delete saved taxonomy
+    del_resp = client.delete(f"/api/lab/saved-taxonomies/{save_id}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["deleted_save_id"] == save_id
+    assert del_resp.json()["items"] == []

@@ -8,9 +8,14 @@ import {
   type PipelineId,
   type POIBranchDecision,
   type POIDecisionInspection,
+  type SavedTaxonomyItem,
   type TaxonomyTreeNode,
+  deleteSavedLabTaxonomy,
   fetchLabCatalog,
+  fetchSavedLabTaxonomies,
+  renameSavedLabTaxonomy,
   runLabExperiment,
+  saveLabTaxonomy,
 } from '../api/lab'
 import './PipelineLab.css'
 
@@ -155,7 +160,23 @@ function TreeBranch({
   )
 }
 
-export function PipelineLab() {
+interface PipelineLabProps {
+  onOpenInMap?: (taxonomyId: string) => void
+}
+
+function formatSavedDate(iso: string): string {
+  if (!iso) return ''
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return ''
+  return dt.toLocaleString('tr-TR', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+export function PipelineLab({ onOpenInMap }: PipelineLabProps = {}) {
   const [catalog, setCatalog] = useState<LabCatalogResponse | null>(null)
   const [catalogError, setCatalogError] = useState<string | null>(null)
 
@@ -190,6 +211,19 @@ export function PipelineLab() {
   const [isRunning, setIsRunning] = useState(false)
   const [runError, setRunError] = useState<string | null>(null)
 
+  // Save & saved-record management state
+  const [savedTaxonomies, setSavedTaxonomies] = useState<SavedTaxonomyItem[]>([])
+  const [savedManagerOpen, setSavedManagerOpen] = useState(false)
+  const [saveBoxOpen, setSaveBoxOpen] = useState(false)
+  const [saveTitle, setSaveTitle] = useState('')
+  const [isSaving, setIsSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [lastSavedItem, setLastSavedItem] = useState<SavedTaxonomyItem | null>(null)
+  const [editingSaveId, setEditingSaveId] = useState<string | null>(null)
+  const [editingTitle, setEditingTitle] = useState('')
+  const [confirmDeleteSaveId, setConfirmDeleteSaveId] = useState<string | null>(null)
+  const [managingSaveId, setManagingSaveId] = useState<string | null>(null)
+
   // Inspection UI state
   const [activeStageTab, setActiveStageTab] = useState<1 | 2 | 3>(3)
   const [stage1Query, setStage1Query] = useState('')
@@ -211,6 +245,9 @@ export function PipelineLab() {
   const executeRun = async (overrides?: Partial<LabRunRequest>) => {
     setIsRunning(true)
     setRunError(null)
+    setSaveError(null)
+    setLastSavedItem(null)
+    setSaveBoxOpen(false)
     try {
       const targetStage = overrides?.stop_after_stage ?? stopAfterStage
       const payload: LabRunRequest = {
@@ -287,10 +324,98 @@ export function PipelineLab() {
         }
       })
 
+    fetchSavedLabTaxonomies()
+      .then((res) => {
+        if (!mounted) return
+        setSavedTaxonomies(res.items)
+      })
+      .catch(() => {
+        // Non-fatal: saved manager stays empty until saved or refreshed
+      })
+
     return () => {
       mounted = false
     }
   }, [])
+
+  const openSaveBox = () => {
+    if (!runResult || runResult.stop_after_stage < 3) return
+    setSaveError(null)
+    setLastSavedItem(null)
+    setSaveTitle(
+      `${runResult.pipeline.name} · Seed ${runResult.dataset_summary.seed} (${runResult.dataset_summary.total_pois} POI)`,
+    )
+    setSaveBoxOpen(true)
+  }
+
+  const handleSaveCurrentRun = async () => {
+    if (!runResult || runResult.stop_after_stage < 3) return
+    const trimmed = saveTitle.trim()
+    if (!trimmed) {
+      setSaveError('Lütfen kayıt için kısa bir ad girin.')
+      return
+    }
+    setIsSaving(true)
+    setSaveError(null)
+    try {
+      const saved = await saveLabTaxonomy({
+        title: trimmed,
+        run_hash: runResult.run_hash,
+        request: runResult.config as unknown as LabRunRequest,
+      })
+      setSavedTaxonomies((prev) => [
+        saved,
+        ...prev.filter((item) => item.save_id !== saved.save_id),
+      ])
+      setLastSavedItem(saved)
+      setSaveBoxOpen(false)
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Kayıt başarısız oldu.')
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const handleRenameSaved = async (saveId: string) => {
+    const trimmed = editingTitle.trim()
+    if (!trimmed) {
+      setSaveError('Kayıt adı boş olamaz.')
+      return
+    }
+    setManagingSaveId(saveId)
+    setSaveError(null)
+    try {
+      const updated = await renameSavedLabTaxonomy(saveId, trimmed)
+      setSavedTaxonomies((prev) =>
+        prev.map((item) => (item.save_id === saveId ? updated : item)),
+      )
+      if (lastSavedItem?.save_id === saveId) {
+        setLastSavedItem(updated)
+      }
+      setEditingSaveId(null)
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Ad güncellenemedi.')
+    } finally {
+      setManagingSaveId(null)
+    }
+  }
+
+  const handleDeleteSaved = async (saveId: string) => {
+    setManagingSaveId(saveId)
+    setSaveError(null)
+    try {
+      const res = await deleteSavedLabTaxonomy(saveId)
+      setSavedTaxonomies(res.items)
+      if (lastSavedItem?.save_id === saveId) {
+        setLastSavedItem(null)
+      }
+      setConfirmDeleteSaveId(null)
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Kayıt silinemedi.')
+    } finally {
+      setManagingSaveId(null)
+    }
+  }
 
   const applyPreset = (preset: DatasetPreset) => {
     setSelectedPartitions(preset.partitions)
@@ -930,6 +1055,20 @@ export function PipelineLab() {
 
             <button
               type="button"
+              className="lab-btn lab-btn--secondary"
+              disabled={!runResult || runResult.stop_after_stage < 3 || isSaving}
+              title={
+                runResult && runResult.stop_after_stage < 3
+                  ? 'Kaydetmek için önce Adım 3’e kadar çalıştırın'
+                  : 'Bu koşudan oluşan taksonomiyi Harita Gezgini için kaydet'
+              }
+              onClick={openSaveBox}
+            >
+              Taksonomiyi Kaydet
+            </button>
+
+            <button
+              type="button"
               className="lab-btn lab-btn--ghost"
               disabled={!runResult}
               onClick={handleDownloadManifest}
@@ -937,8 +1076,226 @@ export function PipelineLab() {
               Manifest İndir (JSON)
             </button>
           </div>
+
+          {saveBoxOpen && runResult && runResult.stop_after_stage === 3 && (
+            <div className="lab-save-inline">
+              <input
+                type="text"
+                className="lab-save-input"
+                value={saveTitle}
+                maxLength={120}
+                placeholder="Örn: Kadıköy Yeme-İçme Deneyi"
+                aria-label="Kayıt adı"
+                onChange={(e) => setSaveTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void handleSaveCurrentRun()
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="lab-btn lab-btn--primary"
+                disabled={isSaving}
+                onClick={() => void handleSaveCurrentRun()}
+              >
+                {isSaving ? 'Kaydediliyor…' : 'Kaydet'}
+              </button>
+              <button
+                type="button"
+                className="lab-btn lab-btn--ghost"
+                disabled={isSaving}
+                onClick={() => setSaveBoxOpen(false)}
+              >
+                İptal
+              </button>
+            </div>
+          )}
+
+          {lastSavedItem && (
+            <div className="lab-save-success" role="status">
+              <span>
+                <strong>{lastSavedItem.title}</strong> kaydedildi ({lastSavedItem.node_count}{' '}
+                kategori · {lastSavedItem.unique_poi_count} POI).
+              </span>
+              {onOpenInMap && (
+                <button
+                  type="button"
+                  className="lab-btn lab-btn--primary lab-btn--sm"
+                  onClick={() => onOpenInMap(lastSavedItem.taxonomy_id)}
+                >
+                  Haritada İncele →
+                </button>
+              )}
+            </div>
+          )}
+
+          {saveError && <div className="lab-alert lab-alert--error">{saveError}</div>}
         </section>
       </div>
+
+      {/* Saved Taxonomies Management Strip */}
+      <section className="lab-card lab-saved-card" aria-label="Kaydedilen taksonomiler">
+        <div className="lab-card-head">
+          <div>
+            <span className="lab-card-kicker">HARİTA GEZGİNİ KAYITLARI</span>
+            <h3>
+              Kaydedilen Taksonomiler{' '}
+              <span className="lab-pill">{savedTaxonomies.length} kayıt</span>
+            </h3>
+            <p className="lab-muted">
+              Adım 3 sonunda kaydettiğiniz çıktılar Harita Gezgini menüsünde ayrı bir başlık
+              altında listelenir.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="lab-btn lab-btn--ghost"
+            onClick={() => setSavedManagerOpen((prev) => !prev)}
+          >
+            {savedManagerOpen ? 'Listeyi Gizle' : 'Kayıtları Yönet'}
+          </button>
+        </div>
+
+        {savedManagerOpen && (
+          savedTaxonomies.length === 0 ? (
+            <p className="lab-muted">
+              Henüz kaydedilmiş deney taksonomisi yok. Yukarıdan tüm pipeline&apos;ı çalıştırıp
+              <strong> Taksonomiyi Kaydet</strong> ile ekleyebilirsiniz.
+            </p>
+          ) : (
+            <div className="lab-saved-list">
+              {savedTaxonomies.map((item) => {
+                const isBusy = managingSaveId === item.save_id
+                const isEditing = editingSaveId === item.save_id
+                const isConfirmDelete = confirmDeleteSaveId === item.save_id
+                return (
+                  <div key={item.save_id} className="lab-saved-row">
+                    <div className="lab-saved-info">
+                      {isEditing ? (
+                        <div className="lab-saved-edit-row">
+                          <input
+                            type="text"
+                            className="lab-save-input"
+                            value={editingTitle}
+                            maxLength={120}
+                            aria-label="Yeni kayıt adı"
+                            onChange={(e) => setEditingTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                void handleRenameSaved(item.save_id)
+                              } else if (e.key === 'Escape') {
+                                setEditingSaveId(null)
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="lab-btn lab-btn--primary lab-btn--sm"
+                            disabled={isBusy}
+                            onClick={() => void handleRenameSaved(item.save_id)}
+                          >
+                            Kaydet
+                          </button>
+                          <button
+                            type="button"
+                            className="lab-btn lab-btn--ghost lab-btn--sm"
+                            disabled={isBusy}
+                            onClick={() => setEditingSaveId(null)}
+                          >
+                            İptal
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="lab-saved-title">{item.title}</div>
+                          <div className="lab-saved-meta">
+                            <span>{item.pipeline_name}</span>
+                            <span>·</span>
+                            <span>{item.node_count} kategori</span>
+                            <span>·</span>
+                            <span>{item.unique_poi_count} POI</span>
+                            {item.seed !== null && (
+                              <>
+                                <span>·</span>
+                                <span>Seed {item.seed}</span>
+                              </>
+                            )}
+                            {item.saved_at && (
+                              <>
+                                <span>·</span>
+                                <span>{formatSavedDate(item.saved_at)}</span>
+                              </>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {!isEditing && (
+                      <div className="lab-saved-actions">
+                        {onOpenInMap && (
+                          <button
+                            type="button"
+                            className="lab-btn lab-btn--primary lab-btn--sm"
+                            disabled={isBusy}
+                            onClick={() => onOpenInMap(item.taxonomy_id)}
+                          >
+                            Haritada Aç
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="lab-btn lab-btn--ghost lab-btn--sm"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setEditingSaveId(item.save_id)
+                            setEditingTitle(item.title)
+                            setConfirmDeleteSaveId(null)
+                          }}
+                        >
+                          Adlandır
+                        </button>
+                        {isConfirmDelete ? (
+                          <>
+                            <button
+                              type="button"
+                              className="lab-btn lab-btn--danger lab-btn--sm"
+                              disabled={isBusy}
+                              onClick={() => void handleDeleteSaved(item.save_id)}
+                            >
+                              {isBusy ? 'Siliniyor…' : 'Onayla Sil'}
+                            </button>
+                            <button
+                              type="button"
+                              className="lab-btn lab-btn--ghost lab-btn--sm"
+                              disabled={isBusy}
+                              onClick={() => setConfirmDeleteSaveId(null)}
+                            >
+                              Vazgeç
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="lab-btn lab-btn--ghost lab-btn--sm"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteSaveId(item.save_id)}
+                          >
+                            Sil
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )
+        )}
+      </section>
 
       {runError && <div className="lab-alert lab-alert--error">{runError}</div>}
 

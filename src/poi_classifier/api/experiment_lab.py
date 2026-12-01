@@ -4,13 +4,18 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
+import re
+import shutil
+from threading import Lock
 from time import perf_counter
 from typing import Literal
 from zipfile import ZipFile
 
+from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from poi_classifier.ablation import (
@@ -42,7 +47,14 @@ from poi_classifier.hierarchy import (
     SupportSubsumptionProposer,
 )
 from poi_classifier.models import AttributeObservation, POI, TermCandidate
+from poi_classifier.paths import DATA_DIR
 from poi_classifier.taxonomy import Taxonomy
+from poi_classifier.taxonomy_io import save_taxonomy
+
+DEFAULT_LAB_SAVED_DIR = DATA_DIR / "interim" / "lab-saved"
+_TAXONOMY_CACHE_LOCK = Lock()
+_LAB_TAXONOMY_CACHE: dict[tuple[str, str], Taxonomy] = {}
+_MAX_TAXONOMY_CACHE_ENTRIES = 16
 
 PipelineId = Literal[
     "turkiye-hybrid-engine",
@@ -345,6 +357,55 @@ class LabRunResponse(BaseModel):
     stage3_metrics: QualityMetricsDTO | None = None
     stage3_tree: list[TaxonomyTreeNodeDTO] = Field(default_factory=list)
     stage3_decisions: list[POIDecisionInspectionDTO] = Field(default_factory=list)
+
+
+class SaveLabTaxonomyRequest(BaseModel):
+    """Persist a completed Stage-3 lab experiment taxonomy for Map Explorer."""
+
+    title: str = Field(min_length=1, max_length=120)
+    run_hash: str | None = None
+    request: LabRunRequest
+
+
+class RenameSavedTaxonomyRequest(BaseModel):
+    """Rename a previously saved lab taxonomy."""
+
+    title: str = Field(min_length=1, max_length=120)
+
+
+class SavedTaxonomyItemDTO(BaseModel):
+    """Metadata for one user-saved lab taxonomy available in Map Explorer."""
+
+    save_id: str
+    taxonomy_id: str
+    title: str
+    pipeline_id: str
+    pipeline_name: str
+    saved_at: str
+    run_hash: str
+    node_count: int
+    edge_count: int
+    assignment_count: int
+    unique_poi_count: int
+    source: str
+    seed: int | None = None
+    per_partition: int | None = None
+    total_pois: int | None = None
+    partitions: list[str] = Field(default_factory=list)
+    use_external_observations: bool = False
+
+
+class SavedTaxonomyListResponse(BaseModel):
+    """List of saved lab taxonomies."""
+
+    items: list[SavedTaxonomyItemDTO] = Field(default_factory=list)
+
+
+class DeleteSavedTaxonomyResponse(BaseModel):
+    """Confirmation payload after deleting a saved lab taxonomy."""
+
+    deleted_save_id: str
+    items: list[SavedTaxonomyItemDTO] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -910,7 +971,7 @@ def _run_staged_pipeline(
                     explanation="Bu adımı görmek için yukarıdan Adım 2 veya Adım 3'ü seçip yeniden çalıştırın.",
                 )
             )
-        return stages, candidate_dtos, len(candidates), [], 0, None, [], []
+        return stages, candidate_dtos, len(candidates), [], 0, None, [], [], None
 
     # --- Stage 2: Relation Proposal ---
     t2 = perf_counter()
@@ -1000,6 +1061,7 @@ def _run_staged_pipeline(
             None,
             [],
             [],
+            None,
         )
 
     # --- Stage 3: Hierarchy Induction ---
@@ -1116,6 +1178,7 @@ def _run_staged_pipeline(
         metrics,
         tree,
         decisions,
+        taxonomy,
     )
 
 
@@ -1242,7 +1305,7 @@ def _run_hybrid_pipeline(
                     explanation="Empirical Bayes kalibrasyonu ve kalıp keşfi için Adım 2'yi seçip çalıştırın.",
                 )
             )
-        return stages, stage1_evidence, pois_with_signals, [], [], None, [], []
+        return stages, stage1_evidence, pois_with_signals, [], [], None, [], [], None
 
     # --- Stage 2: Empirical Bayes Calibration & Pattern Mining ---
     t2 = perf_counter()
@@ -1335,6 +1398,7 @@ def _run_hybrid_pipeline(
             None,
             [],
             [],
+            None,
         )
 
     # --- Stage 3: Confidence-Gated Taxonomy Induction ---
@@ -1442,6 +1506,7 @@ def _run_hybrid_pipeline(
         metrics,
         tree,
         decisions,
+        taxonomy,
     )
 
 
@@ -1582,7 +1647,7 @@ def _run_layered_compositional_pipeline(
                     explanation="İki aşamalı örüntü keşfi için Adım 2'yi seçip çalıştırın.",
                 )
             )
-        return stages, stage1_evidence, pois_with_signals, [], [], None, [], []
+        return stages, stage1_evidence, pois_with_signals, [], [], None, [], [], None
 
     # --- Stage 2: Two-Stage Grammatical -> Semantic Pattern Induction ---
     t2 = perf_counter()
@@ -1693,6 +1758,7 @@ def _run_layered_compositional_pipeline(
             None,
             [],
             [],
+            None,
         )
 
     # --- Stage 3: Compositional Taxonomy & Explainable POI Decisions ---
@@ -1822,25 +1888,46 @@ def _run_layered_compositional_pipeline(
         metrics,
         tree,
         decisions,
+        taxonomy,
     )
 
 
-def run_lab_experiment(
-    request: LabRunRequest,
-    *,
-    archive: Path = DEFAULT_ARCHIVE,
-) -> LabRunResponse:
-    """Execute one reproducible step-by-step pipeline experiment."""
-
-    t0 = perf_counter()
-    pipeline_meta = _PIPELINE_BY_ID[request.pipeline_id]
-    pois, dataset_summary = _load_subset_pois(request, archive=archive)
-
+def _compute_run_hash(request: LabRunRequest, selected_partitions: Sequence[str]) -> tuple[str, dict[str, object]]:
     config_payload = request.model_dump()
-    config_payload["effective_partitions"] = dataset_summary.selected_partitions
+    config_payload["effective_partitions"] = list(selected_partitions)
     run_hash = sha256(
         json.dumps(config_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()[:12]
+    return run_hash, config_payload
+
+
+def _cache_lab_taxonomy(run_hash: str, archive: Path, taxonomy: Taxonomy) -> None:
+    key = (run_hash, str(archive.resolve()))
+    with _TAXONOMY_CACHE_LOCK:
+        if key in _LAB_TAXONOMY_CACHE:
+            _LAB_TAXONOMY_CACHE.pop(key)
+        elif len(_LAB_TAXONOMY_CACHE) >= _MAX_TAXONOMY_CACHE_ENTRIES:
+            _LAB_TAXONOMY_CACHE.pop(next(iter(_LAB_TAXONOMY_CACHE)))
+        _LAB_TAXONOMY_CACHE[key] = taxonomy
+
+
+def _get_cached_lab_taxonomy(run_hash: str, archive: Path) -> Taxonomy | None:
+    key = (run_hash, str(archive.resolve()))
+    with _TAXONOMY_CACHE_LOCK:
+        return _LAB_TAXONOMY_CACHE.get(key)
+
+
+def _run_lab_experiment_internal(
+    request: LabRunRequest,
+    *,
+    archive: Path = DEFAULT_ARCHIVE,
+) -> tuple[LabRunResponse, Taxonomy | None]:
+    t0 = perf_counter()
+    pipeline_meta = _PIPELINE_BY_ID[request.pipeline_id]
+    pois, dataset_summary = _load_subset_pois(request, archive=archive)
+    run_hash, config_payload = _compute_run_hash(
+        request, dataset_summary.selected_partitions
+    )
 
     if request.pipeline_id == "layered-compositional-semantics":
         (
@@ -1852,8 +1939,9 @@ def run_lab_experiment(
             s3_metrics,
             s3_tree,
             s3_decs,
+            taxonomy,
         ) = _run_layered_compositional_pipeline(request, pois, pipeline_meta)
-        return LabRunResponse(
+        response = LabRunResponse(
             run_hash=run_hash,
             pipeline=pipeline_meta,
             stop_after_stage=request.stop_after_stage,
@@ -1869,6 +1957,7 @@ def run_lab_experiment(
             stage3_tree=s3_tree,
             stage3_decisions=s3_decs,
         )
+        return response, taxonomy
 
     if pipeline_meta.paradigm == "hybrid":
         (
@@ -1880,8 +1969,9 @@ def run_lab_experiment(
             s3_metrics,
             s3_tree,
             s3_decs,
+            taxonomy,
         ) = _run_hybrid_pipeline(request, pois, pipeline_meta)
-        return LabRunResponse(
+        response = LabRunResponse(
             run_hash=run_hash,
             pipeline=pipeline_meta,
             stop_after_stage=request.stop_after_stage,
@@ -1897,6 +1987,7 @@ def run_lab_experiment(
             stage3_tree=s3_tree,
             stage3_decisions=s3_decs,
         )
+        return response, taxonomy
 
     (
         stages,
@@ -1907,8 +1998,9 @@ def run_lab_experiment(
         s3_metrics,
         s3_tree,
         s3_decs,
+        taxonomy,
     ) = _run_staged_pipeline(request, pois, pipeline_meta)
-    return LabRunResponse(
+    response = LabRunResponse(
         run_hash=run_hash,
         pipeline=pipeline_meta,
         stop_after_stage=request.stop_after_stage,
@@ -1924,3 +2016,275 @@ def run_lab_experiment(
         stage3_tree=s3_tree,
         stage3_decisions=s3_decs,
     )
+    return response, taxonomy
+
+
+def run_lab_experiment(
+    request: LabRunRequest,
+    *,
+    archive: Path = DEFAULT_ARCHIVE,
+) -> LabRunResponse:
+    """Execute one reproducible step-by-step pipeline experiment."""
+
+    response, taxonomy = _run_lab_experiment_internal(request, archive=archive)
+    if taxonomy is not None:
+        _cache_lab_taxonomy(response.run_hash, archive, taxonomy)
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Saved Lab Taxonomies (Persist & Manage for Map Explorer)
+# ---------------------------------------------------------------------------
+
+
+def _slugify_title(title: str) -> str:
+    tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+    ascii_text = title.translate(tr_map).casefold()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text).strip("-")
+    return slug[:36] or "taksonomi"
+
+
+def _resolve_saved_run_dir(saved_root: Path, save_id: str) -> Path:
+    cleaned = save_id.strip()
+    if (
+        not cleaned
+        or cleaned in {".", ".."}
+        or "/" in cleaned
+        or "\\" in cleaned
+    ):
+        raise HTTPException(status_code=400, detail="Geçersiz kayıt kimliği.")
+    root_resolved = saved_root.resolve()
+    candidate = (root_resolved / cleaned).resolve()
+    if candidate.parent != root_resolved:
+        raise HTTPException(status_code=400, detail="Geçersiz kayıt yolu.")
+    if not candidate.is_dir() or not (candidate / "manifest.json").is_file():
+        raise HTTPException(status_code=404, detail="Kayıtlı taksonomi bulunamadı.")
+    return candidate
+
+
+def _read_saved_taxonomy_item(run_dir: Path) -> SavedTaxonomyItemDTO | None:
+    manifest_path = run_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    saved_meta = manifest.get("saved_taxonomy")
+    if not isinstance(saved_meta, dict):
+        return None
+
+    tax_files = sorted((run_dir / "taxonomies").glob("*.json"))
+    if not tax_files:
+        return None
+    tax_path = tax_files[0]
+    try:
+        tax_payload = json.loads(tax_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(tax_payload, dict):
+        return None
+
+    nodes = tax_payload.get("nodes") or []
+    edges = tax_payload.get("edges") or []
+    assignments = tax_payload.get("assignments") or []
+    unique_pois = {
+        a["poi_id"]
+        for a in assignments
+        if isinstance(a, dict) and isinstance(a.get("poi_id"), str)
+    }
+
+    sampling = manifest.get("sampling") if isinstance(manifest.get("sampling"), dict) else {}
+    pipeline_id = str(saved_meta.get("pipeline_id") or tax_path.stem)
+    save_id = str(saved_meta.get("save_id") or run_dir.name)
+    raw_partitions = sampling.get("partitions")
+    partitions = (
+        [str(p) for p in raw_partitions if isinstance(p, str)]
+        if isinstance(raw_partitions, list)
+        else []
+    )
+
+    return SavedTaxonomyItemDTO(
+        save_id=save_id,
+        taxonomy_id=f"lab-saved/{run_dir.name}/{tax_path.stem}",
+        title=str(saved_meta.get("title") or save_id),
+        pipeline_id=pipeline_id,
+        pipeline_name=str(saved_meta.get("pipeline_name") or pipeline_id),
+        saved_at=str(saved_meta.get("saved_at") or ""),
+        run_hash=str(saved_meta.get("run_hash") or ""),
+        node_count=len(nodes),
+        edge_count=len(edges),
+        assignment_count=len(assignments),
+        unique_poi_count=len(unique_pois),
+        source=str(saved_meta.get("source") or "anythingpoi"),
+        seed=sampling.get("seed") if isinstance(sampling.get("seed"), int) else None,
+        per_partition=(
+            sampling.get("per_partition")
+            if isinstance(sampling.get("per_partition"), int)
+            else None
+        ),
+        total_pois=(
+            sampling.get("total_pois")
+            if isinstance(sampling.get("total_pois"), int)
+            else None
+        ),
+        partitions=partitions,
+        use_external_observations=bool(sampling.get("use_external_observations", False)),
+    )
+
+
+def list_saved_lab_taxonomies(
+    *,
+    saved_root: Path | None = None,
+) -> SavedTaxonomyListResponse:
+    """List all user-saved lab taxonomies sorted newest first."""
+
+    root = DEFAULT_LAB_SAVED_DIR if saved_root is None else saved_root
+    if not root.exists():
+        return SavedTaxonomyListResponse(items=[])
+    items: list[SavedTaxonomyItemDTO] = []
+    for entry in sorted(root.iterdir()):
+        if not entry.is_dir():
+            continue
+        dto = _read_saved_taxonomy_item(entry)
+        if dto is not None:
+            items.append(dto)
+    items.sort(key=lambda item: (item.saved_at, item.save_id), reverse=True)
+    return SavedTaxonomyListResponse(items=items)
+
+
+def save_lab_taxonomy(
+    payload: SaveLabTaxonomyRequest,
+    *,
+    archive: Path = DEFAULT_ARCHIVE,
+    saved_root: Path | None = None,
+) -> SavedTaxonomyItemDTO:
+    """Persist a Stage-3 lab taxonomy run under data/interim/lab-saved/."""
+
+    root = DEFAULT_LAB_SAVED_DIR if saved_root is None else saved_root
+    clean_title = " ".join(payload.title.split())
+    if not clean_title:
+        raise HTTPException(status_code=400, detail="Kayıt adı boş olamaz.")
+
+    request = payload.request
+    if request.stop_after_stage < 3:
+        raise HTTPException(
+            status_code=400,
+            detail="Harita için yalnızca Adım 3 tamamlanmış deneyler kaydedilebilir.",
+        )
+
+    pipeline_meta = _PIPELINE_BY_ID[request.pipeline_id]
+    _, dataset_summary = _load_subset_pois(request, archive=archive)
+    computed_hash, config_payload = _compute_run_hash(
+        request, dataset_summary.selected_partitions
+    )
+    run_hash = payload.run_hash or computed_hash
+
+    taxonomy = _get_cached_lab_taxonomy(run_hash, archive)
+    if taxonomy is None:
+        response, taxonomy = _run_lab_experiment_internal(request, archive=archive)
+        run_hash = response.run_hash
+        dataset_summary = response.dataset_summary
+        config_payload = response.config
+        if taxonomy is not None:
+            _cache_lab_taxonomy(run_hash, archive, taxonomy)
+
+    if taxonomy is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Deney çıktısı oluşturulamadı; lütfen Adım 3'ü tamamlayın.",
+        )
+
+    now = datetime.now(timezone.utc)
+    stamp = now.strftime("%Y%m%d-%H%M%S")
+    base_id = f"{stamp}-{_slugify_title(clean_title)}-{run_hash[:6]}"
+    save_id = base_id
+    counter = 2
+    while (root / save_id).exists():
+        save_id = f"{base_id}-{counter}"
+        counter += 1
+
+    run_dir = root / save_id
+    tax_path = run_dir / "taxonomies" / f"{request.pipeline_id}.json"
+    save_taxonomy(taxonomy, tax_path)
+
+    manifest = {
+        "experiment_id": "lab-saved-taxonomy",
+        "saved_taxonomy": {
+            "save_id": save_id,
+            "title": clean_title,
+            "saved_at": now.isoformat(),
+            "run_hash": run_hash,
+            "pipeline_id": request.pipeline_id,
+            "pipeline_name": pipeline_meta.name,
+            "source": dataset_summary.source,
+            "config": config_payload,
+        },
+        "sampling": {
+            "seed": dataset_summary.seed,
+            "per_partition": dataset_summary.per_partition,
+            "total_pois": dataset_summary.total_pois,
+            "partitions": dataset_summary.selected_partitions,
+            "use_external_observations": dataset_summary.use_external_observations,
+        },
+    }
+    manifest_path = run_dir / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    dto = _read_saved_taxonomy_item(run_dir)
+    if dto is None:
+        raise HTTPException(status_code=500, detail="Kaydedilen taksonomi okunamadı.")
+    return dto
+
+
+def rename_saved_lab_taxonomy(
+    save_id: str,
+    payload: RenameSavedTaxonomyRequest,
+    *,
+    saved_root: Path | None = None,
+) -> SavedTaxonomyItemDTO:
+    """Rename one user-saved lab taxonomy."""
+
+    root = DEFAULT_LAB_SAVED_DIR if saved_root is None else saved_root
+    clean_title = " ".join(payload.title.split())
+    if not clean_title:
+        raise HTTPException(status_code=400, detail="Yeni kayıt adı boş olamaz.")
+
+    run_dir = _resolve_saved_run_dir(root, save_id)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    saved_meta = manifest.get("saved_taxonomy")
+    if not isinstance(saved_meta, dict):
+        raise HTTPException(status_code=404, detail="Kayıtlı taksonomi bulunamadı.")
+
+    saved_meta["title"] = clean_title
+    tmp_path = manifest_path.with_suffix(".tmp")
+    tmp_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    tmp_path.replace(manifest_path)
+
+    dto = _read_saved_taxonomy_item(run_dir)
+    if dto is None:
+        raise HTTPException(status_code=500, detail="Güncellenen kayıt okunamadı.")
+    return dto
+
+
+def delete_saved_lab_taxonomy(
+    save_id: str,
+    *,
+    saved_root: Path | None = None,
+) -> DeleteSavedTaxonomyResponse:
+    """Delete one user-saved lab taxonomy from disk."""
+
+    root = DEFAULT_LAB_SAVED_DIR if saved_root is None else saved_root
+    run_dir = _resolve_saved_run_dir(root, save_id)
+    shutil.rmtree(run_dir)
+    remaining = list_saved_lab_taxonomies(saved_root=root).items
+    return DeleteSavedTaxonomyResponse(deleted_save_id=save_id, items=remaining)

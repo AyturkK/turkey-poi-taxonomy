@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 import struct
 from threading import Lock
-from typing import Any
+from typing import Any, Literal
 from zipfile import ZipFile
 
 from fastapi import HTTPException
@@ -32,6 +32,8 @@ _MISSING_STRINGS = frozenset({"", "nan", "none", "null", "<na>"})
 
 _PIPELINE_LABELS: dict[str, str] = {
     "6-turkiye-hybrid-engine": "Türkiye Hibrit Motoru",
+    "turkiye-hybrid-engine": "Türkiye Hibrit Motoru",
+    "layered-compositional-semantics": "Katmanlı Bileşimsel Anlam",
     "5-direct-clustering": "Doğrudan Kümeleme",
     "4-seeded-expansion": "Tohum Tabanlı Genişletme",
     "3-morph-lexical-hybrid": "Morfolojik + Sözlüksel Hibrit",
@@ -41,12 +43,17 @@ _PIPELINE_LABELS: dict[str, str] = {
 
 _PIPELINE_PRIORITY: dict[str, int] = {
     "6-turkiye-hybrid-engine": 0,
+    "turkiye-hybrid-engine": 0,
+    "layered-compositional-semantics": 1,
     "3-morph-lexical-hybrid": 1,
     "4-seeded-expansion": 2,
     "2-morph-subsumption": 3,
     "1-ngram-subsumption": 4,
     "5-direct-clustering": 5,
 }
+
+_LAB_SAVED_GROUP_ID = "lab-saved"
+_LAB_SAVED_GROUP_LABEL = "Kaydedilen Deneyler · Pipeline Stüdyosu"
 
 _PARQUET_COLUMNS = (
     "id",
@@ -101,6 +108,10 @@ class MapTaxonomyCatalogItemDTO(BaseModel):
     per_partition: int | None = None
     total_sample_pois: int | None = None
     relative_path: str
+    origin: Literal["benchmark", "lab_saved"] = "benchmark"
+    saved_title: str | None = None
+    saved_at: str | None = None
+    dataset_label: str | None = None
 
 
 class MapTaxonomyCatalogResponse(BaseModel):
@@ -368,8 +379,37 @@ def _scan_taxonomy_root(
         )
 
         pipeline_name = json_path.stem
-        run_id = run_dir.name
-        taxonomy_id = f"{run_id}/{pipeline_name}"
+        saved_meta = (
+            manifest.get("saved_taxonomy")
+            if isinstance(manifest, dict) and isinstance(manifest.get("saved_taxonomy"), dict)
+            else None
+        )
+        is_lab_saved = saved_meta is not None
+        dataset_label = _friendly_run_label(run_dir.name, manifest)
+
+        if is_lab_saved and saved_meta is not None:
+            run_id = _LAB_SAVED_GROUP_ID
+            run_label = _LAB_SAVED_GROUP_LABEL
+            taxonomy_id = f"lab-saved/{run_dir.name}/{pipeline_name}"
+            saved_title = (
+                str(saved_meta.get("title"))
+                if saved_meta.get("title")
+                else run_dir.name
+            )
+            saved_at = (
+                str(saved_meta.get("saved_at"))
+                if saved_meta.get("saved_at")
+                else None
+            )
+            origin: Literal["benchmark", "lab_saved"] = "lab_saved"
+        else:
+            run_id = run_dir.name
+            run_label = dataset_label
+            taxonomy_id = f"{run_id}/{pipeline_name}"
+            saved_title = None
+            saved_at = None
+            origin = "benchmark"
+
         unique_pois = {
             item["poi_id"]
             for item in assignments
@@ -388,7 +428,7 @@ def _scan_taxonomy_root(
             ),
             pipeline_name=pipeline_name,
             run_id=run_id,
-            run_label=_friendly_run_label(run_id, manifest),
+            run_label=run_label,
             node_count=len(nodes),
             edge_count=len(edges),
             assignment_count=len(assignments),
@@ -399,18 +439,34 @@ def _scan_taxonomy_root(
                 total_sample_pois if isinstance(total_sample_pois, int) else None
             ),
             relative_path=rel_path,
+            origin=origin,
+            saved_title=saved_title,
+            saved_at=saved_at,
+            dataset_label=dataset_label if is_lab_saved else None,
         )
         discovered.append((item, json_path))
 
-    discovered.sort(
-        key=lambda entry: (
-            _PIPELINE_PRIORITY.get(entry[0].pipeline_name, 50),
-            -entry[0].unique_poi_count,
-            -entry[0].edge_count,
-            entry[0].id,
-        )
+    return _sort_catalog_entries(discovered)
+
+
+def _sort_catalog_entries(
+    entries: list[tuple[MapTaxonomyCatalogItemDTO, Path]],
+) -> list[tuple[MapTaxonomyCatalogItemDTO, Path]]:
+    benchmarks = sorted(
+        (e for e in entries if e[0].origin != "lab_saved"),
+        key=lambda e: (
+            _PIPELINE_PRIORITY.get(e[0].pipeline_name, 50),
+            -e[0].unique_poi_count,
+            -e[0].edge_count,
+            e[0].id,
+        ),
     )
-    return discovered
+    saved = sorted(
+        (e for e in entries if e[0].origin == "lab_saved"),
+        key=lambda e: (e[0].saved_at or "", e[0].id),
+        reverse=True,
+    )
+    return benchmarks + saved
 
 
 def _discover_taxonomy_files(
@@ -419,16 +475,23 @@ def _discover_taxonomy_files(
     sample_dir: Path | None = None,
 ) -> list[tuple[MapTaxonomyCatalogItemDTO, Path]]:
     discovered = _scan_taxonomy_root(interim_dir)
-    if discovered:
+    has_non_lab = any(item.origin != "lab_saved" for item, _ in discovered)
+    if has_non_lab:
         return discovered
+
     fallback_dir = (
         DEFAULT_SAMPLE_MAP_DIR
         if sample_dir is None and interim_dir == DEFAULT_INTERIM_DIR
         else sample_dir
     )
     if fallback_dir is not None:
-        return _scan_taxonomy_root(fallback_dir)
-    return []
+        sample_entries = _scan_taxonomy_root(fallback_dir)
+        seen_ids = {item.id for item, _ in discovered}
+        for entry in sample_entries:
+            if entry[0].id not in seen_ids:
+                discovered.append(entry)
+        return _sort_catalog_entries(discovered)
+    return discovered
 
 
 def _load_disk_geo_cache(cache_path: Path) -> None:

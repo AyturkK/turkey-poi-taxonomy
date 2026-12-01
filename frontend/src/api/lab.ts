@@ -235,6 +235,35 @@ export interface LabRunResponse {
   stage3_decisions: POIDecisionInspection[]
 }
 
+export interface SavedTaxonomyItem {
+  save_id: string
+  taxonomy_id: string
+  title: string
+  pipeline_id: string
+  pipeline_name: string
+  saved_at: string
+  run_hash: string
+  node_count: number
+  edge_count: number
+  assignment_count: number
+  unique_poi_count: number
+  source: string
+  seed: number | null
+  per_partition: number | null
+  total_pois: number | null
+  partitions: string[]
+  use_external_observations: boolean
+}
+
+export interface SavedTaxonomyListResponse {
+  items: SavedTaxonomyItem[]
+}
+
+export interface DeleteSavedTaxonomyResponse {
+  deleted_save_id: string
+  items: SavedTaxonomyItem[]
+}
+
 export async function fetchLabCatalog(): Promise<LabCatalogResponse> {
   const response = await fetch('/api/lab/catalog')
   if (!response.ok) {
@@ -254,6 +283,66 @@ export async function runLabExperiment(
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
     throw new Error(`Deney çalıştırılamadı (HTTP ${response.status}): ${detail}`)
+  }
+  return response.json()
+}
+
+export async function fetchSavedLabTaxonomies(): Promise<SavedTaxonomyListResponse> {
+  const response = await fetch('/api/lab/saved-taxonomies')
+  if (!response.ok) {
+    throw new Error(`Kayıtlı taksonomiler alınamadı (HTTP ${response.status})`)
+  }
+  return response.json()
+}
+
+export async function saveLabTaxonomy(payload: {
+  title: string
+  run_hash?: string
+  request: LabRunRequest
+}): Promise<SavedTaxonomyItem> {
+  const response = await fetch('/api/lab/saved-taxonomies', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '')
+    throw new Error(`Taksonomi kaydedilemedi (HTTP ${response.status}): ${detail}`)
+  }
+  return response.json()
+}
+
+export async function renameSavedLabTaxonomy(
+  saveId: string,
+  title: string,
+): Promise<SavedTaxonomyItem> {
+  const response = await fetch(
+    `/api/lab/saved-taxonomies/${encodeURIComponent(saveId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    },
+  )
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '')
+    throw new Error(`Kayıt güncellenemedi (HTTP ${response.status}): ${detail}`)
+  }
+  return response.json()
+}
+
+export async function deleteSavedLabTaxonomy(
+  saveId: string,
+): Promise<DeleteSavedTaxonomyResponse> {
+  const response = await fetch(
+    `/api/lab/saved-taxonomies/${encodeURIComponent(saveId)}`,
+    {
+      method: 'DELETE',
+    },
+  )
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '')
+    throw new Error(`Kayıt silinemedi (HTTP ${response.status}): ${detail}`)
   }
   return response.json()
 }

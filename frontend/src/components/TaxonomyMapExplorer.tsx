@@ -69,6 +69,7 @@ type MapSourceMode = 'online' | 'local'
 
 interface TaxonomyMapExplorerProps {
   onBackToApp: () => void
+  initialTaxonomyId?: string | null
 }
 
 interface HoverState {
@@ -215,7 +216,10 @@ if (typeof window !== 'undefined') {
   addProtocol('pmtiles', pmtilesProtocol.tile)
 }
 
-export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
+export function TaxonomyMapExplorer({
+  onBackToApp,
+  initialTaxonomyId = null,
+}: TaxonomyMapExplorerProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const mapLoadedRef = useRef(false)
@@ -473,22 +477,34 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
     }
   }, [detail, normalizedQuery, nodeById])
 
-  // Group catalog items by benchmark run for clean dropdown display
+  // Group catalog items by benchmark run (with user-saved experiments in their own section)
   const groupedCatalog = useMemo(() => {
-    const groups = new Map<string, { runLabel: string; items: MapTaxonomyCatalogItem[] }>()
+    const groups = new Map<
+      string,
+      { runLabel: string; isLabSaved: boolean; items: MapTaxonomyCatalogItem[] }
+    >()
     for (const item of catalog) {
-      const existing = groups.get(item.run_id)
+      const isLabSaved = item.origin === 'lab_saved'
+      const groupId = isLabSaved ? '__lab_saved__' : item.run_id
+      const existing = groups.get(groupId)
       if (existing) {
         existing.items.push(item)
       } else {
-        groups.set(item.run_id, { runLabel: item.run_label, items: [item] })
+        groups.set(groupId, {
+          runLabel: item.run_label,
+          isLabSaved,
+          items: [item],
+        })
       }
     }
-    return Array.from(groups.entries()).map(([runId, group]) => ({
-      runId,
-      runLabel: group.runLabel,
-      items: group.items,
-    }))
+    return Array.from(groups.entries())
+      .map(([runId, group]) => ({
+        runId,
+        runLabel: group.runLabel,
+        isLabSaved: group.isLabSaved,
+        items: group.items,
+      }))
+      .sort((a, b) => Number(b.isLabSaved) - Number(a.isLabSaved))
   }, [catalog])
 
   const activeCatalogItem = useMemo(
@@ -564,8 +580,24 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
       .then((response) => {
         if (cancelled) return
         setCatalog(response.taxonomies)
-        if (response.default_taxonomy_id) {
-          setSelectedTaxonomyId((prev) => prev ?? response.default_taxonomy_id)
+        let requestedId = initialTaxonomyId
+        if (!requestedId && typeof window !== 'undefined') {
+          const queryPart = window.location.hash.split('?')[1]
+          const paramId = queryPart
+            ? new URLSearchParams(queryPart).get('taxonomy')
+            : null
+          if (paramId) requestedId = paramId
+        }
+        const matchedRequested =
+          requestedId &&
+          response.taxonomies.some((item) => item.id === requestedId)
+            ? requestedId
+            : null
+        const targetId = matchedRequested ?? response.default_taxonomy_id
+        if (targetId) {
+          setSelectedTaxonomyId((prev) =>
+            matchedRequested ? matchedRequested : (prev ?? targetId),
+          )
         }
       })
       .catch((error) => {
@@ -580,7 +612,7 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
     return () => {
       cancelled = true
     }
-  }, [reloadNonce])
+  }, [reloadNonce, initialTaxonomyId])
 
   // Check local offline PMTiles availability on mount & apply default source rule
   useEffect(() => {
@@ -1341,11 +1373,19 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
                 <span className="tme-selector-name">
                   {loadingCatalog
                     ? 'Yükleniyor...'
-                    : activeCatalogItem?.label ?? 'Taksonomi bulunamadı'}
+                    : (activeCatalogItem?.saved_title ?? activeCatalogItem?.label) ??
+                      'Taksonomi bulunamadı'}
                 </span>
                 {activeCatalogItem && (
                   <span className="tme-selector-sub">
-                    {activeCatalogItem.run_label} · {formatNumber(activeCatalogItem.node_count)} kategori
+                    {activeCatalogItem.origin === 'lab_saved'
+                      ? `${activeCatalogItem.label}${
+                          activeCatalogItem.dataset_label
+                            ? ` · ${activeCatalogItem.dataset_label}`
+                            : ''
+                        }`
+                      : activeCatalogItem.run_label}{' '}
+                    · {formatNumber(activeCatalogItem.node_count)} kategori
                   </span>
                 )}
               </div>
@@ -1372,9 +1412,15 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
                           onClick={() => handleChooseTaxonomy(item.id)}
                         >
                           <div className="tme-selector-option-main">
-                            <span className="tme-selector-option-name">{item.label}</span>
+                            <span className="tme-selector-option-name">
+                              {item.saved_title ?? item.label}
+                            </span>
                             <span className="tme-selector-option-stats">
-                              {formatNumber(item.node_count)} kategori · {formatNumber(item.unique_poi_count)} POI
+                              {item.origin === 'lab_saved'
+                                ? `${item.label}${item.dataset_label ? ` · ${item.dataset_label}` : ''} · `
+                                : ''}
+                              {formatNumber(item.node_count)} kategori ·{' '}
+                              {formatNumber(item.unique_poi_count)} POI
                             </span>
                           </div>
                           {isCurrent && <Check size={14} className="tme-selector-check" />}

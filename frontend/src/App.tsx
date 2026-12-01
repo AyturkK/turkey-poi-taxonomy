@@ -35,6 +35,9 @@ function getInitialPage(): ActivePage {
 function App() {
   const [apiStatus, setApiStatus] = useState<ApiStatus>('checking')
   const [activePage, setActivePage] = useState<ActivePage>(getInitialPage)
+  const [mapInitialTaxonomyId, setMapInitialTaxonomyId] = useState<string | null>(
+    null,
+  )
   const [workbenchSeed, setWorkbenchSeed] = useState<{
     module?: WorkbenchModuleId
     nonce: number
@@ -104,19 +107,29 @@ function App() {
     return () => window.removeEventListener('hashchange', syncFromHash)
   }, [])
 
-  const openPage = (page: ActivePage) => {
+  const openPage = (page: ActivePage, taxonomyId?: string | null) => {
     setActivePage(page)
     if (page === 'map') {
-      if (window.location.hash !== '#map') {
-        window.history.replaceState(null, '', '#map')
+      setMapInitialTaxonomyId(taxonomyId ?? null)
+      const nextHash = taxonomyId
+        ? `#map?taxonomy=${encodeURIComponent(taxonomyId)}`
+        : '#map'
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(null, '', nextHash)
       }
-    } else if (window.location.hash === '#map') {
+    } else if (window.location.hash.startsWith('#map')) {
+      setMapInitialTaxonomyId(null)
       window.history.replaceState(null, '', window.location.pathname)
     }
   }
 
   if (activePage === 'map') {
-    return <TaxonomyMapExplorer onBackToApp={() => openPage('overview')} />
+    return (
+      <TaxonomyMapExplorer
+        initialTaxonomyId={mapInitialTaxonomyId}
+        onBackToApp={() => openPage('overview')}
+      />
+    )
   }
 
   return (
@@ -198,7 +211,7 @@ function App() {
       ) : activePage === 'debug' ? (
         <DeveloperDebugPage />
       ) : activePage === 'lab' ? (
-        <PipelineLab />
+        <PipelineLab onOpenInMap={(taxonomyId) => openPage('map', taxonomyId)} />
       ) : activePage === 'analyzer' ? (
         <TurkishPhraseAnalyzer
           initialPhrase={analyzerSeed.phrase}

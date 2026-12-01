@@ -52,11 +52,20 @@ from poi_classifier.api.debug_inspector import (
     inspect_semantics_debug,
 )
 from poi_classifier.api.experiment_lab import (
+    DeleteSavedTaxonomyResponse,
     LabCatalogResponse,
     LabRunRequest,
     LabRunResponse,
+    RenameSavedTaxonomyRequest,
+    SaveLabTaxonomyRequest,
+    SavedTaxonomyItemDTO,
+    SavedTaxonomyListResponse,
+    delete_saved_lab_taxonomy,
     get_lab_catalog,
+    list_saved_lab_taxonomies,
+    rename_saved_lab_taxonomy,
     run_lab_experiment,
+    save_lab_taxonomy,
 )
 from poi_classifier.api.map_explorer import (
     MapTaxonomyCatalogResponse,
@@ -149,6 +158,55 @@ def run_experiment(payload: LabRunRequest) -> LabRunResponse:
     """Execute a reproducible step-by-step pipeline run up to stop_after_stage."""
 
     return run_lab_experiment(payload)
+
+
+@app.get(
+    "/api/lab/saved-taxonomies",
+    response_model=SavedTaxonomyListResponse,
+    tags=["experiment-lab"],
+)
+def read_saved_lab_taxonomies() -> SavedTaxonomyListResponse:
+    """List user-saved taxonomies created from Pipeline Lab runs."""
+
+    return list_saved_lab_taxonomies()
+
+
+@app.post(
+    "/api/lab/saved-taxonomies",
+    response_model=SavedTaxonomyItemDTO,
+    tags=["experiment-lab"],
+)
+def create_saved_lab_taxonomy(
+    payload: SaveLabTaxonomyRequest,
+) -> SavedTaxonomyItemDTO:
+    """Save a completed Stage-3 Pipeline Lab taxonomy to disk for Map Explorer."""
+
+    return save_lab_taxonomy(payload)
+
+
+@app.patch(
+    "/api/lab/saved-taxonomies/{save_id}",
+    response_model=SavedTaxonomyItemDTO,
+    tags=["experiment-lab"],
+)
+def update_saved_lab_taxonomy(
+    save_id: str,
+    payload: RenameSavedTaxonomyRequest,
+) -> SavedTaxonomyItemDTO:
+    """Rename an existing saved Pipeline Lab taxonomy."""
+
+    return rename_saved_lab_taxonomy(save_id, payload)
+
+
+@app.delete(
+    "/api/lab/saved-taxonomies/{save_id}",
+    response_model=DeleteSavedTaxonomyResponse,
+    tags=["experiment-lab"],
+)
+def remove_saved_lab_taxonomy(save_id: str) -> DeleteSavedTaxonomyResponse:
+    """Delete a saved Pipeline Lab taxonomy from disk."""
+
+    return delete_saved_lab_taxonomy(save_id)
 
 
 @app.post(

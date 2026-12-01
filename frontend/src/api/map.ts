@@ -12,6 +12,10 @@ export interface MapTaxonomyCatalogItem {
   per_partition: number | null
   total_sample_pois: number | null
   relative_path: string
+  origin?: 'benchmark' | 'lab_saved'
+  saved_title?: string | null
+  saved_at?: string | null
+  dataset_label?: string | null
 }
 
 export interface MapTaxonomyCatalogResponse {
