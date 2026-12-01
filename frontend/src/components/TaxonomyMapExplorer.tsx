@@ -1559,6 +1559,24 @@ export function TaxonomyMapExplorer({ onBackToApp }: TaxonomyMapExplorerProps) {
                   </div>
                 ) : detail && detail.root_ids.length > 0 ? (
                   detail.root_ids.map((rootId) => renderTreeNode(rootId, 0))
+                ) : catalog.length === 0 && !loadingCatalog && !errorMessage ? (
+                  <div className="tme-empty-state">
+                    <FolderTree size={20} strokeWidth={1.6} />
+                    <p>
+                      Kayıtlı taksonomi bulunamadı. Örnek üretmek için{' '}
+                      <code>python -m poi_classifier.benchmark</code> çalıştırıp yenileyin.
+                    </p>
+                    <button
+                      type="button"
+                      className="tme-error-retry"
+                      onClick={() => {
+                        setLoadingCatalog(true)
+                        setReloadNonce((n) => n + 1)
+                      }}
+                    >
+                      Yenile
+                    </button>
+                  </div>
                 ) : (
                   <div className="tme-empty-state">
                     <FolderTree size={20} strokeWidth={1.6} />

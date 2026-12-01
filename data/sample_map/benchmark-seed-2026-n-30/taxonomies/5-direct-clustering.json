@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "nodes": [
+    {
+      "id": "cluster:0:d03cc77b2812d18e",
+      "label": "Ziraat Bankası"
+    },
+    {
+      "id": "cluster:0:8572ea71fc491452",
+      "label": "Otomotiv"
+    },
+    {
+      "id": "cluster:0:403a1978d0d522a3",
+      "label": "Muhtarlığı"
+    },
+    {
+      "id": "cluster:0:96e521bac5fc1d1e",
+      "label": "Lunapark"
+    },
+    {
+      "id": "cluster:0:c43a26fb74693e5f",
+      "label": "Ağız"
+    },
+    {
+      "id": "cluster:0:b0aa96620ceaac30",
+      "label": "Federasyonu"
+    },
+    {
+      "id": "cluster:0:dceb2319b4b9d33f",
+      "label": "Rent A Car"
+    },
+    {
+      "id": "cluster:0:aa70fed7ff5c56e1",
+      "label": "Noter"
+    },
+    {
+      "id": "cluster:0:c419a0a05da3d727",
+      "label": "Sigorta Aracılık"
+    },
+    {
+      "id": "cluster:0:904453dbedb84368",
+      "label": "Sokak"
+    }
+  ],
+  "edges": [],
+  "assignments": [
+    {
+      "poi_id": "at_17e57ce963445023ba37c8cfb42e434f",
+      "category_id": "cluster:0:d03cc77b2812d18e"
+    },
+    {
+      "poi_id": "at_18b4adf9ca675d0cadacca0d2fb6ad50",
+      "category_id": "cluster:0:8572ea71fc491452"
+    },
+    {
+      "poi_id": "at_28135cce102d51e7af4fc4104e928abe",
+      "category_id": "cluster:0:403a1978d0d522a3"
+    },
+    {
+      "poi_id": "at_2f421b436b745911a7ebca2e10ec5575",
+      "category_id": "cluster:0:403a1978d0d522a3"
+    },
+    {
+      "poi_id": "at_30bc8f36c24d5e2399d34e262e689a5f",
+      "category_id": "cluster:0:8572ea71fc491452"
+    },
+    {
+      "poi_id": "at_35e868663c1653d28a3f015d02f27fe9",
+      "category_id": "cluster:0:8572ea71fc491452"
+    },
+    {
+      "poi_id": "at_3e5a68c5a1aa511e8ff9df6fbfd71543",
+      "category_id": "cluster:0:c43a26fb74693e5f"
+    },
+    {
+      "poi_id": "at_42dfd167169558c591bae7de032c510b",
+      "category_id": "cluster:0:b0aa96620ceaac30"
+    },
+    {
+      "poi_id": "at_460a7dc193cd5373bbd678dcbfc4425c",
+      "category_id": "cluster:0:dceb2319b4b9d33f"
+    },
+    {
+      "poi_id": "at_4f50b41b68265da48ee3b2066b523fc1",
+      "category_id": "cluster:0:403a1978d0d522a3"
+    },
+    {
+      "poi_id": "at_50d0039c1eba589eb47f9f091f49e180",
+      "category_id": "cluster:0:96e521bac5fc1d1e"
+    },
+    {
+      "poi_id": "at_62d673245e8350988f1d48fea0a505b3",
+      "category_id": "cluster:0:aa70fed7ff5c56e1"
+    },
+    {
+      "poi_id": "at_630d0d55a0385de5bb3450cc51bcbde1",
+      "category_id": "cluster:0:96e521bac5fc1d1e"
+    },
+    {
+      "poi_id": "at_6a9c3685f0f158c580f3ccf13adbac8d",
+      "category_id": "cluster:0:d03cc77b2812d18e"
+    },
+    {
+      "poi_id": "at_6cecdd387c20553f995f5316c694ddd6",
+      "category_id": "cluster:0:c43a26fb74693e5f"
+    },
+    {
+      "poi_id": "at_7470b374eced504cba5c625b1e834d4b",
+      "category_id": "cluster:0:403a1978d0d522a3"
+    },
+    {
+      "poi_id": "at_7e745a29bf785787901ac54484c21ba8",
+      "category_id": "cluster:0:aa70fed7ff5c56e1"
+    },
+    {
+      "poi_id": "at_835d1525f7c55fe9badb63fd1418d7ce",
+      "category_id": "cluster:0:d03cc77b2812d18e"
+    },
+    {
+      "poi_id": "at_98499bab766e5d6c844df0673e573d41",
+      "category_id": "cluster:0:dceb2319b4b9d33f"
+    },
+    {
+      "poi_id": "at_9987ecd9885e54a8ae0fed15d4eedaa9",
+      "category_id": "cluster:0:8572ea71fc491452"
+    },
+    {
+      "poi_id": "at_a75b9eccf4a555a7ac3fa2c68c2a7881",
+      "category_id": "cluster:0:c419a0a05da3d727"
+    },
+    {
+      "poi_id": "at_a8a2e5c3255f5324827bb77472a54a5a",
+      "category_id": "cluster:0:c43a26fb74693e5f"
+    },
+    {
+      "poi_id": "at_b475a214ef7d55a1bfa6fa46a5c37bf8",
+      "category_id": "cluster:0:dceb2319b4b9d33f"
+    },
+    {
+      "poi_id": "at_be469910da585517b28a95f6884a1e08",
+      "category_id": "cluster:0:904453dbedb84368"
+    },
+    {
+      "poi_id": "at_c58e5ad5843b56048b500f601c77d4db",
+      "category_id": "cluster:0:d03cc77b2812d18e"
+    },
+    {
+      "poi_id": "at_c5a7717d0e775923852dfd4886f95f91",
+      "category_id": "cluster:0:b0aa96620ceaac30"
+    },
+    {
+      "poi_id": "at_c8bfaf3799f858a9aa5021d22a2c5754",
+      "category_id": "cluster:0:904453dbedb84368"
+    },
+    {
+      "poi_id": "at_cdd59cfc1d2c58c9b0d55bbd27cb8de4",
+      "category_id": "cluster:0:aa70fed7ff5c56e1"
+    },
+    {
+      "poi_id": "at_d72f2501fced5846b992bab60e098844",
+      "category_id": "cluster:0:96e521bac5fc1d1e"
+    },
+    {
+      "poi_id": "at_d9568e4dc4dd54958572688a1d04eda0",
+      "category_id": "cluster:0:904453dbedb84368"
+    },
+    {
+      "poi_id": "at_db18b8e48ec05a4e8827fe127473e9c7",
+      "category_id": "cluster:0:c419a0a05da3d727"
+    },
+    {
+      "poi_id": "at_e2d362d46088540ca5fa21325390b574",
+      "category_id": "cluster:0:b0aa96620ceaac30"
+    },
+    {
+      "poi_id": "at_e916d908cace52b792d99a1fd48552f8",
+      "category_id": "cluster:0:c419a0a05da3d727"
+    },
+    {
+      "poi_id": "at_ff596e1236835247973adb03d0b5fd3b",
+      "category_id": "cluster:0:96e521bac5fc1d1e"
+    }
+  ]
+}

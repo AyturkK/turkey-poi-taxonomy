@@ -1,0 +1,8 @@
+{
+  "experiment_id": "multi-partition-blind-benchmark",
+  "sampling": {
+    "seed": 2026,
+    "per_partition": 30,
+    "total_pois": 540
+  }
+}

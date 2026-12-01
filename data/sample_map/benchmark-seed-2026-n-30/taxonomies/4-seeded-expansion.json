@@ -1,0 +1,373 @@
+{
+  "schema_version": 1,
+  "nodes": [
+    {
+      "id": "root:food",
+      "label": "Yeme & İçme"
+    },
+    {
+      "id": "root:lodging",
+      "label": "Konaklama"
+    },
+    {
+      "id": "root:education",
+      "label": "Eğitim"
+    },
+    {
+      "id": "root:health",
+      "label": "Sağlık"
+    },
+    {
+      "id": "root:retail_service",
+      "label": "Alışveriş & Hizmet"
+    },
+    {
+      "id": "root:culture",
+      "label": "Kültür & İbadet"
+    },
+    {
+      "id": "root:transport",
+      "label": "Ulaşım & Açık Alan"
+    },
+    {
+      "id": "seed:restoran",
+      "label": "Restoran"
+    },
+    {
+      "id": "seed:kafe",
+      "label": "Kafe"
+    },
+    {
+      "id": "seed:otel",
+      "label": "Otel"
+    },
+    {
+      "id": "seed:okul",
+      "label": "Okul"
+    },
+    {
+      "id": "seed:lise",
+      "label": "Lise"
+    },
+    {
+      "id": "seed:eczane",
+      "label": "Eczane"
+    },
+    {
+      "id": "seed:hastane",
+      "label": "Hastane"
+    },
+    {
+      "id": "seed:market",
+      "label": "Market"
+    },
+    {
+      "id": "seed:kuafor",
+      "label": "Kuaför"
+    },
+    {
+      "id": "seed:banka",
+      "label": "Banka"
+    },
+    {
+      "id": "seed:cami",
+      "label": "Cami"
+    },
+    {
+      "id": "seed:muze",
+      "label": "Müze"
+    },
+    {
+      "id": "seed:park",
+      "label": "Park"
+    },
+    {
+      "id": "seed:istasyon",
+      "label": "İstasyon"
+    },
+    {
+      "id": "morph-phrase:f7001e17c5b4977e",
+      "label": "Anadolu"
+    }
+  ],
+  "edges": [
+    {
+      "parent_id": "root:culture",
+      "child_id": "seed:cami"
+    },
+    {
+      "parent_id": "root:culture",
+      "child_id": "seed:muze"
+    },
+    {
+      "parent_id": "root:education",
+      "child_id": "seed:lise"
+    },
+    {
+      "parent_id": "root:education",
+      "child_id": "seed:okul"
+    },
+    {
+      "parent_id": "root:food",
+      "child_id": "seed:kafe"
+    },
+    {
+      "parent_id": "root:food",
+      "child_id": "seed:restoran"
+    },
+    {
+      "parent_id": "root:health",
+      "child_id": "seed:eczane"
+    },
+    {
+      "parent_id": "root:health",
+      "child_id": "seed:hastane"
+    },
+    {
+      "parent_id": "root:lodging",
+      "child_id": "seed:otel"
+    },
+    {
+      "parent_id": "root:retail_service",
+      "child_id": "seed:banka"
+    },
+    {
+      "parent_id": "root:retail_service",
+      "child_id": "seed:kuafor"
+    },
+    {
+      "parent_id": "root:retail_service",
+      "child_id": "seed:market"
+    },
+    {
+      "parent_id": "root:transport",
+      "child_id": "seed:istasyon"
+    },
+    {
+      "parent_id": "root:transport",
+      "child_id": "seed:park"
+    },
+    {
+      "parent_id": "seed:lise",
+      "child_id": "morph-phrase:f7001e17c5b4977e"
+    }
+  ],
+  "assignments": [
+    {
+      "poi_id": "at_017e2c81671550b8b7d45a53fae4352d",
+      "category_id": "seed:hastane"
+    },
+    {
+      "poi_id": "at_0637202d85905bbbb8b9274dccaef097",
+      "category_id": "root:health"
+    },
+    {
+      "poi_id": "at_0b57c40d3dd856e599739caea30cbf56",
+      "category_id": "seed:kuafor"
+    },
+    {
+      "poi_id": "at_0f5d337d621052259c25bc7fcf380815",
+      "category_id": "seed:cami"
+    },
+    {
+      "poi_id": "at_12e000d987e25f43aab7dd1ac553987d",
+      "category_id": "seed:eczane"
+    },
+    {
+      "poi_id": "at_17e57ce963445023ba37c8cfb42e434f",
+      "category_id": "seed:banka"
+    },
+    {
+      "poi_id": "at_29731eb64ed4551dbdfaaaf71ff339d2",
+      "category_id": "seed:otel"
+    },
+    {
+      "poi_id": "at_2f45d55d0e7559c0b5b3b3bd1f3a10ae",
+      "category_id": "seed:park"
+    },
+    {
+      "poi_id": "at_314ff69a90645dd78dba6f1299665eda",
+      "category_id": "seed:eczane"
+    },
+    {
+      "poi_id": "at_33ef25ec4ce45515bb8398d276967370",
+      "category_id": "seed:cami"
+    },
+    {
+      "poi_id": "at_34192e07d8ef5fb2a66cae6f90c3f40b",
+      "category_id": "seed:kuafor"
+    },
+    {
+      "poi_id": "at_3e5a68c5a1aa511e8ff9df6fbfd71543",
+      "category_id": "root:health"
+    },
+    {
+      "poi_id": "at_41ee1f68ce8753d0aaa96294eab2ce7f",
+      "category_id": "seed:kuafor"
+    },
+    {
+      "poi_id": "at_42a798a92d755c309be732d836733bfe",
+      "category_id": "seed:banka"
+    },
+    {
+      "poi_id": "at_46bd87f0d6865c28812633c7d6ab4642",
+      "category_id": "seed:otel"
+    },
+    {
+      "poi_id": "at_4900d726f5795ec6b086c89ffa2fcc2d",
+      "category_id": "seed:park"
+    },
+    {
+      "poi_id": "at_499d906e77f552498056ee20d8504755",
+      "category_id": "morph-phrase:f7001e17c5b4977e"
+    },
+    {
+      "poi_id": "at_4a80a2476e9a50e0a6f39950a77ed558",
+      "category_id": "seed:eczane"
+    },
+    {
+      "poi_id": "at_4f190d145ea35463bd078ad4aeafd24d",
+      "category_id": "seed:hastane"
+    },
+    {
+      "poi_id": "at_4f23dbab36445468a525aaa50a0d2467",
+      "category_id": "root:health"
+    },
+    {
+      "poi_id": "at_5e6a43f038e058559d3ce6cf749fdd3e",
+      "category_id": "seed:eczane"
+    },
+    {
+      "poi_id": "at_5f4237a668615e498bb9308131a25438",
+      "category_id": "seed:park"
+    },
+    {
+      "poi_id": "at_6a9c3685f0f158c580f3ccf13adbac8d",
+      "category_id": "seed:banka"
+    },
+    {
+      "poi_id": "at_7734eca7cc2d5621bedbe7bef94a382c",
+      "category_id": "seed:park"
+    },
+    {
+      "poi_id": "at_7961a5bc345e5850bb5b98ad274ae3b4",
+      "category_id": "root:education"
+    },
+    {
+      "poi_id": "at_7961a5bc345e5850bb5b98ad274ae3b4",
+      "category_id": "seed:hastane"
+    },
+    {
+      "poi_id": "at_7db27edb2c715024814fa5fc9993c505",
+      "category_id": "root:education"
+    },
+    {
+      "poi_id": "at_82ec0648736e57cc851a930e2f3ae2e3",
+      "category_id": "seed:park"
+    },
+    {
+      "poi_id": "at_835d1525f7c55fe9badb63fd1418d7ce",
+      "category_id": "seed:banka"
+    },
+    {
+      "poi_id": "at_84ade93d567f583bbc5f6e30fa7050e5",
+      "category_id": "seed:cami"
+    },
+    {
+      "poi_id": "at_9022028f83005005965aa1493fd3ec8a",
+      "category_id": "seed:lise"
+    },
+    {
+      "poi_id": "at_936cda81a3c255e0bf5ac35ddab6aa57",
+      "category_id": "seed:cami"
+    },
+    {
+      "poi_id": "at_98794be7c0f658e48c1da5e512d750e3",
+      "category_id": "seed:eczane"
+    },
+    {
+      "poi_id": "at_9d8c1409d5b65697947b3ea916b9e852",
+      "category_id": "seed:kuafor"
+    },
+    {
+      "poi_id": "at_a686ee5424c553c587414ecf732deebe",
+      "category_id": "seed:cami"
+    },
+    {
+      "poi_id": "at_ae7e30890a595ecb95d4a065eebd730c",
+      "category_id": "seed:eczane"
+    },
+    {
+      "poi_id": "at_b02c2cb264da5f31b85bd5f82b44d9ef",
+      "category_id": "seed:park"
+    },
+    {
+      "poi_id": "at_b7e8e30837db55c2aa2710c0dc3539dd",
+      "category_id": "morph-phrase:f7001e17c5b4977e"
+    },
+    {
+      "poi_id": "at_b87fa032a4825ae599005124a5014c14",
+      "category_id": "seed:park"
+    },
+    {
+      "poi_id": "at_bc998894086c5e4e9bca01afc385a74c",
+      "category_id": "seed:park"
+    },
+    {
+      "poi_id": "at_c58e5ad5843b56048b500f601c77d4db",
+      "category_id": "seed:banka"
+    },
+    {
+      "poi_id": "at_c7de8610832256c5b2b7886940c136c8",
+      "category_id": "seed:otel"
+    },
+    {
+      "poi_id": "at_cb7759b37d855387828e8663c49b8513",
+      "category_id": "seed:eczane"
+    },
+    {
+      "poi_id": "at_ce7fffb83295526083ee7c43e934afa4",
+      "category_id": "seed:kuafor"
+    },
+    {
+      "poi_id": "at_d2f9b67c74675e64a022f92804107f51",
+      "category_id": "morph-phrase:f7001e17c5b4977e"
+    },
+    {
+      "poi_id": "at_d4edd669f5555b3b83f958dbd21775cb",
+      "category_id": "seed:park"
+    },
+    {
+      "poi_id": "at_dae2afc42e0f58d38e8347da09ea533c",
+      "category_id": "seed:kuafor"
+    },
+    {
+      "poi_id": "at_e07193fb574355e2b42923b140b29566",
+      "category_id": "seed:eczane"
+    },
+    {
+      "poi_id": "at_e9580d255ad85066919cfb228ace2fb9",
+      "category_id": "seed:kuafor"
+    },
+    {
+      "poi_id": "at_f07a97d13a78539fbf0b74c518adf8f8",
+      "category_id": "root:education"
+    },
+    {
+      "poi_id": "at_f0bb73e946235f6d86f07b008c8681e1",
+      "category_id": "seed:kuafor"
+    },
+    {
+      "poi_id": "at_f12d8216d8ae5c5986daf60a4068b84c",
+      "category_id": "root:education"
+    },
+    {
+      "poi_id": "at_f1ebc0a7ca1d54de8109940bd96de637",
+      "category_id": "seed:eczane"
+    },
+    {
+      "poi_id": "at_fa54678f3ea95a1380a62c6e93f8a272",
+      "category_id": "seed:park"
+    }
+  ]
+}

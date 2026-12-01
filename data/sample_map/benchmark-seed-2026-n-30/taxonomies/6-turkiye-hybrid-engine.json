@@ -1,0 +1,1813 @@
+{
+  "schema_version": 1,
+  "nodes": [
+    {
+      "id": "food",
+      "label": "Yeme & İçme"
+    },
+    {
+      "id": "food.restaurants",
+      "label": "Restoranlar"
+    },
+    {
+      "id": "food.restaurants.kebab",
+      "label": "Kebap ve Et Restoranları"
+    },
+    {
+      "id": "food.restaurants.kebab.donerci",
+      "label": "Dönerci"
+    },
+    {
+      "id": "food.restaurants.kebab.kokorecci",
+      "label": "Kokoreççi"
+    },
+    {
+      "id": "food.restaurants.pide",
+      "label": "Pide ve Lahmacun Salonları"
+    },
+    {
+      "id": "food.restaurants.lokanta",
+      "label": "Ev Yemekleri ve Lokantalar"
+    },
+    {
+      "id": "food.restaurants.lokanta.corbaci",
+      "label": "Çorbacı"
+    },
+    {
+      "id": "food.cafe",
+      "label": "Kafe ve Çay Mekanları"
+    },
+    {
+      "id": "food.cafe.cafes",
+      "label": "Kafeler"
+    },
+    {
+      "id": "food.cafe.tea_gardens",
+      "label": "Çay Bahçeleri"
+    },
+    {
+      "id": "food.cafe.kiraathane",
+      "label": "Kıraathaneler"
+    },
+    {
+      "id": "food.bakery_dessert",
+      "label": "Tatlı ve Pastaneler"
+    },
+    {
+      "id": "food.bakery_dessert.baklavaci",
+      "label": "Baklavacı"
+    },
+    {
+      "id": "culture",
+      "label": "Kültür"
+    },
+    {
+      "id": "culture.religious",
+      "label": "Dini Mekanlar"
+    },
+    {
+      "id": "culture.religious.islamic",
+      "label": "İslami Mekanlar"
+    },
+    {
+      "id": "culture.religious.islamic.mosques",
+      "label": "Camiler"
+    },
+    {
+      "id": "culture.religious.islamic.turbe",
+      "label": "Türbeler"
+    },
+    {
+      "id": "culture.religious.churches",
+      "label": "Kiliseler"
+    },
+    {
+      "id": "culture.heritage",
+      "label": "Müzeler ve Tarihi Mekanlar"
+    },
+    {
+      "id": "culture.heritage.museums",
+      "label": "Müzeler"
+    },
+    {
+      "id": "culture.arts",
+      "label": "Sanat ve Gösteri Merkezleri"
+    },
+    {
+      "id": "culture.arts.theaters",
+      "label": "Tiyatrolar"
+    },
+    {
+      "id": "culture.arts.cultural_centers",
+      "label": "Kültür Merkezleri"
+    },
+    {
+      "id": "health",
+      "label": "Sağlık"
+    },
+    {
+      "id": "health.hospitals",
+      "label": "Hastaneler"
+    },
+    {
+      "id": "health.hospitals.state",
+      "label": "Devlet Hastaneleri"
+    },
+    {
+      "id": "health.hospitals.training",
+      "label": "Eğitim ve Araştırma Hastaneleri"
+    },
+    {
+      "id": "health.clinics",
+      "label": "Poliklinikler ve Merkezler"
+    },
+    {
+      "id": "health.clinics.dental",
+      "label": "Ağız ve Diş Sağlığı Poliklinikleri"
+    },
+    {
+      "id": "health.clinics.family_health",
+      "label": "Aile Sağlığı Merkezleri"
+    },
+    {
+      "id": "health.clinics.rehab",
+      "label": "Rehabilitasyon Merkezleri"
+    },
+    {
+      "id": "health.pharmacy_medical",
+      "label": "Eczaneler ve Medikal"
+    },
+    {
+      "id": "health.pharmacy_medical.pharmacies",
+      "label": "Eczaneler"
+    },
+    {
+      "id": "education",
+      "label": "Eğitim"
+    },
+    {
+      "id": "education.schools",
+      "label": "Okullar"
+    },
+    {
+      "id": "education.schools.high_schools",
+      "label": "Liseler"
+    },
+    {
+      "id": "education.schools.high_schools.anadolu",
+      "label": "Anadolu Liseleri"
+    },
+    {
+      "id": "education.schools.high_schools.vocational",
+      "label": "Mesleki ve Teknik Liseler"
+    },
+    {
+      "id": "education.schools.high_schools.imam_hatip",
+      "label": "İmam Hatip Liseleri"
+    },
+    {
+      "id": "education.schools.middle",
+      "label": "Ortaokullar"
+    },
+    {
+      "id": "education.schools.primary",
+      "label": "İlkokullar"
+    },
+    {
+      "id": "education.schools.kindergarten",
+      "label": "Anaokulları"
+    },
+    {
+      "id": "education.higher",
+      "label": "Yükseköğretim"
+    },
+    {
+      "id": "education.higher.universities",
+      "label": "Üniversiteler ve Fakülteler"
+    },
+    {
+      "id": "education.higher.dormitories",
+      "label": "Öğrenci Yurtları"
+    },
+    {
+      "id": "education.courses",
+      "label": "Kurslar"
+    },
+    {
+      "id": "education.courses.driving",
+      "label": "Sürücü Kursları"
+    },
+    {
+      "id": "education.courses.language",
+      "label": "Dil ve Eğitim Kursları"
+    },
+    {
+      "id": "lodging",
+      "label": "Konaklama"
+    },
+    {
+      "id": "lodging.hotels",
+      "label": "Oteller"
+    },
+    {
+      "id": "lodging.pensions",
+      "label": "Pansiyonlar ve Konukevleri"
+    },
+    {
+      "id": "retail",
+      "label": "Alışveriş"
+    },
+    {
+      "id": "retail.grocery",
+      "label": "Market ve Gıda"
+    },
+    {
+      "id": "retail.grocery.supermarkets",
+      "label": "Süpermarketler"
+    },
+    {
+      "id": "retail.stores",
+      "label": "Mağazalar"
+    },
+    {
+      "id": "retail.stores.clothing",
+      "label": "Giyim ve Tekstil"
+    },
+    {
+      "id": "retail.stores.furniture",
+      "label": "Mobilya ve Halı"
+    },
+    {
+      "id": "retail.stores.stationery_books",
+      "label": "Kırtasiye ve Kitapçılar"
+    },
+    {
+      "id": "retail.stores.electronics",
+      "label": "Elektronik"
+    },
+    {
+      "id": "services",
+      "label": "Hizmetler"
+    },
+    {
+      "id": "services.personal_care",
+      "label": "Kişisel Bakım"
+    },
+    {
+      "id": "services.personal_care.hair",
+      "label": "Kuaförler ve Berberler"
+    },
+    {
+      "id": "services.personal_care.hair.mens",
+      "label": "Erkek Berberleri"
+    },
+    {
+      "id": "services.personal_care.beauty",
+      "label": "Güzellik Salonları"
+    },
+    {
+      "id": "services.personal_care.hamam",
+      "label": "Hamam ve Spa"
+    },
+    {
+      "id": "services.automotive",
+      "label": "Otomotiv"
+    },
+    {
+      "id": "services.automotive.repair",
+      "label": "Oto Servis ve Tamir"
+    },
+    {
+      "id": "services.automotive.rental",
+      "label": "Araç Kiralama (Rent a Car)"
+    },
+    {
+      "id": "services.automotive.wash_tire",
+      "label": "Oto Yıkama ve Lastik"
+    },
+    {
+      "id": "services.automotive.fuel",
+      "label": "Akaryakıt İstasyonları"
+    },
+    {
+      "id": "services.finance_legal",
+      "label": "Finans ve Hukuk"
+    },
+    {
+      "id": "services.finance_legal.banks",
+      "label": "Bankalar"
+    },
+    {
+      "id": "services.finance_legal.banks.ziraat",
+      "label": "Ziraat Bankası"
+    },
+    {
+      "id": "services.finance_legal.banks.isbank",
+      "label": "İş Bankası"
+    },
+    {
+      "id": "services.finance_legal.banks.halkbank",
+      "label": "Halkbank"
+    },
+    {
+      "id": "services.finance_legal.banks.vakifbank",
+      "label": "Vakıfbank"
+    },
+    {
+      "id": "services.finance_legal.banks.garanti",
+      "label": "Garanti BBVA"
+    },
+    {
+      "id": "services.finance_legal.banks.akbank",
+      "label": "Akbank"
+    },
+    {
+      "id": "services.finance_legal.banks.yapikredi",
+      "label": "Yapı Kredi"
+    },
+    {
+      "id": "services.finance_legal.notaries",
+      "label": "Noterler"
+    },
+    {
+      "id": "services.finance_legal.insurance",
+      "label": "Sigorta Acenteleri"
+    },
+    {
+      "id": "services.finance_legal.real_estate",
+      "label": "Emlak Ofisleri"
+    },
+    {
+      "id": "public",
+      "label": "Kamu ve Yerel Yönetim"
+    },
+    {
+      "id": "public.local_gov",
+      "label": "Yerel Yönetim"
+    },
+    {
+      "id": "public.local_gov.municipalities",
+      "label": "Belediyeler"
+    },
+    {
+      "id": "public.local_gov.muhtarlik",
+      "label": "Muhtarlıklar"
+    },
+    {
+      "id": "public.services",
+      "label": "Kamu Hizmetleri"
+    },
+    {
+      "id": "public.services.post",
+      "label": "PTT ve Kargo"
+    },
+    {
+      "id": "public.services.police",
+      "label": "Polis ve Güvenlik"
+    },
+    {
+      "id": "public.services.associations",
+      "label": "Federasyon ve Dernekler"
+    },
+    {
+      "id": "sports_outdoors",
+      "label": "Spor ve Açık Alan"
+    },
+    {
+      "id": "sports_outdoors.parks",
+      "label": "Parklar ve Rekreasyon"
+    },
+    {
+      "id": "sports_outdoors.parks.parks",
+      "label": "Parklar"
+    },
+    {
+      "id": "sports_outdoors.parks.picnic",
+      "label": "Mesire Alanları"
+    },
+    {
+      "id": "sports_outdoors.parks.amusement",
+      "label": "Lunaparklar"
+    },
+    {
+      "id": "sports_outdoors.facilities",
+      "label": "Spor Tesisleri"
+    },
+    {
+      "id": "sports_outdoors.facilities.turf",
+      "label": "Halı Sahalar"
+    },
+    {
+      "id": "sports_outdoors.facilities.gyms",
+      "label": "Spor Salonları ve Kulüpleri"
+    },
+    {
+      "id": "transport",
+      "label": "Ulaşım"
+    },
+    {
+      "id": "transport.hubs",
+      "label": "İstasyon ve Duraklar"
+    },
+    {
+      "id": "transport.hubs.bus",
+      "label": "Otobüs ve Minibüs Durakları"
+    },
+    {
+      "id": "transport.hubs.rail",
+      "label": "Tren ve Metro İstasyonları"
+    },
+    {
+      "id": "transport.hubs.ports",
+      "label": "İskele ve Limanlar"
+    },
+    {
+      "id": "transport.hubs.taxi_parking",
+      "label": "Taksi ve Otoparklar"
+    }
+  ],
+  "edges": [
+    {
+      "parent_id": "culture",
+      "child_id": "culture.arts"
+    },
+    {
+      "parent_id": "culture",
+      "child_id": "culture.heritage"
+    },
+    {
+      "parent_id": "culture",
+      "child_id": "culture.religious"
+    },
+    {
+      "parent_id": "culture.arts",
+      "child_id": "culture.arts.cultural_centers"
+    },
+    {
+      "parent_id": "culture.arts",
+      "child_id": "culture.arts.theaters"
+    },
+    {
+      "parent_id": "culture.heritage",
+      "child_id": "culture.heritage.museums"
+    },
+    {
+      "parent_id": "culture.religious",
+      "child_id": "culture.religious.churches"
+    },
+    {
+      "parent_id": "culture.religious",
+      "child_id": "culture.religious.islamic"
+    },
+    {
+      "parent_id": "culture.religious.islamic",
+      "child_id": "culture.religious.islamic.mosques"
+    },
+    {
+      "parent_id": "culture.religious.islamic",
+      "child_id": "culture.religious.islamic.turbe"
+    },
+    {
+      "parent_id": "education",
+      "child_id": "education.courses"
+    },
+    {
+      "parent_id": "education",
+      "child_id": "education.higher"
+    },
+    {
+      "parent_id": "education",
+      "child_id": "education.schools"
+    },
+    {
+      "parent_id": "education.courses",
+      "child_id": "education.courses.driving"
+    },
+    {
+      "parent_id": "education.courses",
+      "child_id": "education.courses.language"
+    },
+    {
+      "parent_id": "education.higher",
+      "child_id": "education.higher.dormitories"
+    },
+    {
+      "parent_id": "education.higher",
+      "child_id": "education.higher.universities"
+    },
+    {
+      "parent_id": "education.schools",
+      "child_id": "education.schools.high_schools"
+    },
+    {
+      "parent_id": "education.schools",
+      "child_id": "education.schools.kindergarten"
+    },
+    {
+      "parent_id": "education.schools",
+      "child_id": "education.schools.middle"
+    },
+    {
+      "parent_id": "education.schools",
+      "child_id": "education.schools.primary"
+    },
+    {
+      "parent_id": "education.schools.high_schools",
+      "child_id": "education.schools.high_schools.anadolu"
+    },
+    {
+      "parent_id": "education.schools.high_schools",
+      "child_id": "education.schools.high_schools.imam_hatip"
+    },
+    {
+      "parent_id": "education.schools.high_schools",
+      "child_id": "education.schools.high_schools.vocational"
+    },
+    {
+      "parent_id": "food",
+      "child_id": "food.bakery_dessert"
+    },
+    {
+      "parent_id": "food",
+      "child_id": "food.cafe"
+    },
+    {
+      "parent_id": "food",
+      "child_id": "food.restaurants"
+    },
+    {
+      "parent_id": "food.bakery_dessert",
+      "child_id": "food.bakery_dessert.baklavaci"
+    },
+    {
+      "parent_id": "food.cafe",
+      "child_id": "food.cafe.cafes"
+    },
+    {
+      "parent_id": "food.cafe",
+      "child_id": "food.cafe.kiraathane"
+    },
+    {
+      "parent_id": "food.cafe",
+      "child_id": "food.cafe.tea_gardens"
+    },
+    {
+      "parent_id": "food.restaurants",
+      "child_id": "food.restaurants.kebab"
+    },
+    {
+      "parent_id": "food.restaurants",
+      "child_id": "food.restaurants.lokanta"
+    },
+    {
+      "parent_id": "food.restaurants",
+      "child_id": "food.restaurants.pide"
+    },
+    {
+      "parent_id": "food.restaurants.kebab",
+      "child_id": "food.restaurants.kebab.donerci"
+    },
+    {
+      "parent_id": "food.restaurants.kebab",
+      "child_id": "food.restaurants.kebab.kokorecci"
+    },
+    {
+      "parent_id": "food.restaurants.lokanta",
+      "child_id": "food.restaurants.lokanta.corbaci"
+    },
+    {
+      "parent_id": "health",
+      "child_id": "health.clinics"
+    },
+    {
+      "parent_id": "health",
+      "child_id": "health.hospitals"
+    },
+    {
+      "parent_id": "health",
+      "child_id": "health.pharmacy_medical"
+    },
+    {
+      "parent_id": "health.clinics",
+      "child_id": "health.clinics.dental"
+    },
+    {
+      "parent_id": "health.clinics",
+      "child_id": "health.clinics.family_health"
+    },
+    {
+      "parent_id": "health.clinics",
+      "child_id": "health.clinics.rehab"
+    },
+    {
+      "parent_id": "health.hospitals",
+      "child_id": "health.hospitals.state"
+    },
+    {
+      "parent_id": "health.hospitals",
+      "child_id": "health.hospitals.training"
+    },
+    {
+      "parent_id": "health.pharmacy_medical",
+      "child_id": "health.pharmacy_medical.pharmacies"
+    },
+    {
+      "parent_id": "lodging",
+      "child_id": "lodging.hotels"
+    },
+    {
+      "parent_id": "lodging",
+      "child_id": "lodging.pensions"
+    },
+    {
+      "parent_id": "public",
+      "child_id": "public.local_gov"
+    },
+    {
+      "parent_id": "public",
+      "child_id": "public.services"
+    },
+    {
+      "parent_id": "public.local_gov",
+      "child_id": "public.local_gov.muhtarlik"
+    },
+    {
+      "parent_id": "public.local_gov",
+      "child_id": "public.local_gov.municipalities"
+    },
+    {
+      "parent_id": "public.services",
+      "child_id": "public.services.associations"
+    },
+    {
+      "parent_id": "public.services",
+      "child_id": "public.services.police"
+    },
+    {
+      "parent_id": "public.services",
+      "child_id": "public.services.post"
+    },
+    {
+      "parent_id": "retail",
+      "child_id": "retail.grocery"
+    },
+    {
+      "parent_id": "retail",
+      "child_id": "retail.stores"
+    },
+    {
+      "parent_id": "retail.grocery",
+      "child_id": "retail.grocery.supermarkets"
+    },
+    {
+      "parent_id": "retail.stores",
+      "child_id": "retail.stores.clothing"
+    },
+    {
+      "parent_id": "retail.stores",
+      "child_id": "retail.stores.electronics"
+    },
+    {
+      "parent_id": "retail.stores",
+      "child_id": "retail.stores.furniture"
+    },
+    {
+      "parent_id": "retail.stores",
+      "child_id": "retail.stores.stationery_books"
+    },
+    {
+      "parent_id": "services",
+      "child_id": "services.automotive"
+    },
+    {
+      "parent_id": "services",
+      "child_id": "services.finance_legal"
+    },
+    {
+      "parent_id": "services",
+      "child_id": "services.personal_care"
+    },
+    {
+      "parent_id": "services.automotive",
+      "child_id": "services.automotive.fuel"
+    },
+    {
+      "parent_id": "services.automotive",
+      "child_id": "services.automotive.rental"
+    },
+    {
+      "parent_id": "services.automotive",
+      "child_id": "services.automotive.repair"
+    },
+    {
+      "parent_id": "services.automotive",
+      "child_id": "services.automotive.wash_tire"
+    },
+    {
+      "parent_id": "services.finance_legal",
+      "child_id": "services.finance_legal.banks"
+    },
+    {
+      "parent_id": "services.finance_legal",
+      "child_id": "services.finance_legal.insurance"
+    },
+    {
+      "parent_id": "services.finance_legal",
+      "child_id": "services.finance_legal.notaries"
+    },
+    {
+      "parent_id": "services.finance_legal",
+      "child_id": "services.finance_legal.real_estate"
+    },
+    {
+      "parent_id": "services.finance_legal.banks",
+      "child_id": "services.finance_legal.banks.akbank"
+    },
+    {
+      "parent_id": "services.finance_legal.banks",
+      "child_id": "services.finance_legal.banks.garanti"
+    },
+    {
+      "parent_id": "services.finance_legal.banks",
+      "child_id": "services.finance_legal.banks.halkbank"
+    },
+    {
+      "parent_id": "services.finance_legal.banks",
+      "child_id": "services.finance_legal.banks.isbank"
+    },
+    {
+      "parent_id": "services.finance_legal.banks",
+      "child_id": "services.finance_legal.banks.vakifbank"
+    },
+    {
+      "parent_id": "services.finance_legal.banks",
+      "child_id": "services.finance_legal.banks.yapikredi"
+    },
+    {
+      "parent_id": "services.finance_legal.banks",
+      "child_id": "services.finance_legal.banks.ziraat"
+    },
+    {
+      "parent_id": "services.personal_care",
+      "child_id": "services.personal_care.beauty"
+    },
+    {
+      "parent_id": "services.personal_care",
+      "child_id": "services.personal_care.hair"
+    },
+    {
+      "parent_id": "services.personal_care",
+      "child_id": "services.personal_care.hamam"
+    },
+    {
+      "parent_id": "services.personal_care.hair",
+      "child_id": "services.personal_care.hair.mens"
+    },
+    {
+      "parent_id": "sports_outdoors",
+      "child_id": "sports_outdoors.facilities"
+    },
+    {
+      "parent_id": "sports_outdoors",
+      "child_id": "sports_outdoors.parks"
+    },
+    {
+      "parent_id": "sports_outdoors.facilities",
+      "child_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "parent_id": "sports_outdoors.facilities",
+      "child_id": "sports_outdoors.facilities.turf"
+    },
+    {
+      "parent_id": "sports_outdoors.parks",
+      "child_id": "sports_outdoors.parks.amusement"
+    },
+    {
+      "parent_id": "sports_outdoors.parks",
+      "child_id": "sports_outdoors.parks.parks"
+    },
+    {
+      "parent_id": "sports_outdoors.parks",
+      "child_id": "sports_outdoors.parks.picnic"
+    },
+    {
+      "parent_id": "transport",
+      "child_id": "transport.hubs"
+    },
+    {
+      "parent_id": "transport.hubs",
+      "child_id": "transport.hubs.bus"
+    },
+    {
+      "parent_id": "transport.hubs",
+      "child_id": "transport.hubs.ports"
+    },
+    {
+      "parent_id": "transport.hubs",
+      "child_id": "transport.hubs.rail"
+    },
+    {
+      "parent_id": "transport.hubs",
+      "child_id": "transport.hubs.taxi_parking"
+    }
+  ],
+  "assignments": [
+    {
+      "poi_id": "at_017e2c81671550b8b7d45a53fae4352d",
+      "category_id": "health.hospitals.state"
+    },
+    {
+      "poi_id": "at_024310a2608f59fe8e7ad8b01381c185",
+      "category_id": "education.courses.language"
+    },
+    {
+      "poi_id": "at_0349f582d1215cf6b6dd4590b92289e4",
+      "category_id": "transport.hubs.taxi_parking"
+    },
+    {
+      "poi_id": "at_04d84cc8b9685234922feb972ceda143",
+      "category_id": "public.services"
+    },
+    {
+      "poi_id": "at_054d4bf119b1539abfdcc6aea9703c9c",
+      "category_id": "services.personal_care.hamam"
+    },
+    {
+      "poi_id": "at_055c0c8854175cb897302d1491994204",
+      "category_id": "food.restaurants.kebab"
+    },
+    {
+      "poi_id": "at_05ab85d02a895bce85d0d4b6484adee1",
+      "category_id": "food.restaurants.lokanta"
+    },
+    {
+      "poi_id": "at_0637202d85905bbbb8b9274dccaef097",
+      "category_id": "education.higher.universities"
+    },
+    {
+      "poi_id": "at_06e3ac16c2b6591ea7e0f1c676854d60",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_06ebb160a7585a38b3ba9d5b6d84cf4d",
+      "category_id": "education.schools.primary"
+    },
+    {
+      "poi_id": "at_0747bb0868f658aa923de67917f68fb0",
+      "category_id": "services.automotive.wash_tire"
+    },
+    {
+      "poi_id": "at_08c07eca7ccf51e4a127d2b4716b64d3",
+      "category_id": "retail.stores.stationery_books"
+    },
+    {
+      "poi_id": "at_09810d5abee151d485c6e0e1f5fe89ed",
+      "category_id": "food.restaurants"
+    },
+    {
+      "poi_id": "at_09c21c1272665e15a86b14558fa751fd",
+      "category_id": "retail.stores"
+    },
+    {
+      "poi_id": "at_0b0fc8229f3c5313a8aa90054efd8576",
+      "category_id": "health.clinics"
+    },
+    {
+      "poi_id": "at_0b57c40d3dd856e599739caea30cbf56",
+      "category_id": "services.personal_care.hair"
+    },
+    {
+      "poi_id": "at_0bf57fe2416252f7afe342f057d2bea2",
+      "category_id": "food.restaurants"
+    },
+    {
+      "poi_id": "at_0f5d337d621052259c25bc7fcf380815",
+      "category_id": "culture.religious.islamic.mosques"
+    },
+    {
+      "poi_id": "at_0f8d550ed4dd5539af6b08853847818d",
+      "category_id": "services.finance_legal.banks.akbank"
+    },
+    {
+      "poi_id": "at_10e8f7669f3f5d1cb8d9c82b3c47d3ed",
+      "category_id": "services.finance_legal.banks.akbank"
+    },
+    {
+      "poi_id": "at_11756c8ea9e751b6b5385d6497d01062",
+      "category_id": "lodging.hotels"
+    },
+    {
+      "poi_id": "at_12e000d987e25f43aab7dd1ac553987d",
+      "category_id": "health.pharmacy_medical.pharmacies"
+    },
+    {
+      "poi_id": "at_13b84b5f28da58388179b827c8bed89b",
+      "category_id": "education.schools"
+    },
+    {
+      "poi_id": "at_13fa3bc1ce685c13889f2ed378f2342e",
+      "category_id": "retail.grocery"
+    },
+    {
+      "poi_id": "at_13fa3bc1ce685c13889f2ed378f2342e",
+      "category_id": "transport.hubs"
+    },
+    {
+      "poi_id": "at_17e57ce963445023ba37c8cfb42e434f",
+      "category_id": "services.finance_legal.banks.ziraat"
+    },
+    {
+      "poi_id": "at_18b4adf9ca675d0cadacca0d2fb6ad50",
+      "category_id": "services.automotive"
+    },
+    {
+      "poi_id": "at_1bc8cc8a03295cb4b08fb49150a89c65",
+      "category_id": "services.automotive.rental"
+    },
+    {
+      "poi_id": "at_1bdc955c7ec9534bb153095f735e9edc",
+      "category_id": "public.local_gov.municipalities"
+    },
+    {
+      "poi_id": "at_1bdc955c7ec9534bb153095f735e9edc",
+      "category_id": "public.services"
+    },
+    {
+      "poi_id": "at_1def2cd54b5959b6aaebed57aa9d93b7",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_1f6cbfa6ec085aceb37d7bb26511191e",
+      "category_id": "food.cafe.cafes"
+    },
+    {
+      "poi_id": "at_1fc8297b79d05af6a6d9b2c61a58d260",
+      "category_id": "sports_outdoors.facilities"
+    },
+    {
+      "poi_id": "at_204906be52e859cb8db84d3dd783b470",
+      "category_id": "services.personal_care.hamam"
+    },
+    {
+      "poi_id": "at_2060c332f62157459d20b7212f6ed994",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_25c13e20abe151fbb76dbffffa2bfb7a",
+      "category_id": "public.services.post"
+    },
+    {
+      "poi_id": "at_25c13e20abe151fbb76dbffffa2bfb7a",
+      "category_id": "transport.hubs"
+    },
+    {
+      "poi_id": "at_28040e1943305554867f87eada0a29d6",
+      "category_id": "public.services.police"
+    },
+    {
+      "poi_id": "at_28135cce102d51e7af4fc4104e928abe",
+      "category_id": "public.local_gov.muhtarlik"
+    },
+    {
+      "poi_id": "at_29731eb64ed4551dbdfaaaf71ff339d2",
+      "category_id": "lodging.hotels"
+    },
+    {
+      "poi_id": "at_2c383d10b8d65f239c81738ea3a97bf1",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_2ee5994d295b5c7aaf203f7ea0cb1513",
+      "category_id": "retail.stores.clothing"
+    },
+    {
+      "poi_id": "at_2f421b436b745911a7ebca2e10ec5575",
+      "category_id": "public.local_gov.muhtarlik"
+    },
+    {
+      "poi_id": "at_2f45d55d0e7559c0b5b3b3bd1f3a10ae",
+      "category_id": "sports_outdoors.parks.parks"
+    },
+    {
+      "poi_id": "at_30bc8f36c24d5e2399d34e262e689a5f",
+      "category_id": "services.automotive"
+    },
+    {
+      "poi_id": "at_314ff69a90645dd78dba6f1299665eda",
+      "category_id": "health.pharmacy_medical.pharmacies"
+    },
+    {
+      "poi_id": "at_33b0c363aa585e33816147a0c2792930",
+      "category_id": "lodging.hotels"
+    },
+    {
+      "poi_id": "at_33ef25ec4ce45515bb8398d276967370",
+      "category_id": "culture.religious.islamic.mosques"
+    },
+    {
+      "poi_id": "at_34192e07d8ef5fb2a66cae6f90c3f40b",
+      "category_id": "services.personal_care.beauty"
+    },
+    {
+      "poi_id": "at_34192e07d8ef5fb2a66cae6f90c3f40b",
+      "category_id": "services.personal_care.hair"
+    },
+    {
+      "poi_id": "at_359378232707503bb74d4d9658cac04e",
+      "category_id": "culture.arts.cultural_centers"
+    },
+    {
+      "poi_id": "at_35e868663c1653d28a3f015d02f27fe9",
+      "category_id": "services.automotive"
+    },
+    {
+      "poi_id": "at_35fb044ce56555399461c9151063010e",
+      "category_id": "retail.stores.clothing"
+    },
+    {
+      "poi_id": "at_3648a5ca7f4c516facffcb1b48a3c18b",
+      "category_id": "services.automotive.wash_tire"
+    },
+    {
+      "poi_id": "at_367c7909c53655798fc2ffe88d11a774",
+      "category_id": "retail.stores.clothing"
+    },
+    {
+      "poi_id": "at_394a9430432f5637a4035c1a9e47431b",
+      "category_id": "services.finance_legal.real_estate"
+    },
+    {
+      "poi_id": "at_3b9dfda00354572b8f603a1d29eebbb5",
+      "category_id": "services.automotive"
+    },
+    {
+      "poi_id": "at_3d55038b2717555e90745aafdfeb095e",
+      "category_id": "services.personal_care.beauty"
+    },
+    {
+      "poi_id": "at_3d75d480bf37510e9fb1874e81f463b3",
+      "category_id": "public.services.police"
+    },
+    {
+      "poi_id": "at_3d75d480bf37510e9fb1874e81f463b3",
+      "category_id": "sports_outdoors.facilities"
+    },
+    {
+      "poi_id": "at_3dabd87645885b70900cd7bb8fec0a10",
+      "category_id": "services.automotive.fuel"
+    },
+    {
+      "poi_id": "at_3e5a68c5a1aa511e8ff9df6fbfd71543",
+      "category_id": "health.clinics.dental"
+    },
+    {
+      "poi_id": "at_3e766e844b9c5e0b830c3e9c9a9da497",
+      "category_id": "retail.grocery.supermarkets"
+    },
+    {
+      "poi_id": "at_3e766e844b9c5e0b830c3e9c9a9da497",
+      "category_id": "retail.stores.electronics"
+    },
+    {
+      "poi_id": "at_41ee1f68ce8753d0aaa96294eab2ce7f",
+      "category_id": "services.personal_care.hair.mens"
+    },
+    {
+      "poi_id": "at_42a798a92d755c309be732d836733bfe",
+      "category_id": "services.finance_legal.banks.isbank"
+    },
+    {
+      "poi_id": "at_42dfd167169558c591bae7de032c510b",
+      "category_id": "public.services.associations"
+    },
+    {
+      "poi_id": "at_460a7dc193cd5373bbd678dcbfc4425c",
+      "category_id": "services.automotive.rental"
+    },
+    {
+      "poi_id": "at_465d5e6aaf555559bc93fa4fc36716eb",
+      "category_id": "public.services.post"
+    },
+    {
+      "poi_id": "at_46bd87f0d6865c28812633c7d6ab4642",
+      "category_id": "lodging.hotels"
+    },
+    {
+      "poi_id": "at_475c3c00cbf452c0a0276b70fc296877",
+      "category_id": "health.pharmacy_medical"
+    },
+    {
+      "poi_id": "at_4900d726f5795ec6b086c89ffa2fcc2d",
+      "category_id": "food.cafe.tea_gardens"
+    },
+    {
+      "poi_id": "at_4900d726f5795ec6b086c89ffa2fcc2d",
+      "category_id": "sports_outdoors.parks.parks"
+    },
+    {
+      "poi_id": "at_499d906e77f552498056ee20d8504755",
+      "category_id": "education.schools.high_schools.anadolu"
+    },
+    {
+      "poi_id": "at_4a23d0deab3a5645906a2e8c84b2fdd8",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_4a80a2476e9a50e0a6f39950a77ed558",
+      "category_id": "health.pharmacy_medical.pharmacies"
+    },
+    {
+      "poi_id": "at_4acb8a0c477656e9a808992016a4db24",
+      "category_id": "education.courses.language"
+    },
+    {
+      "poi_id": "at_4ea1102f3cca5a9cbd3c4ba94c5edadd",
+      "category_id": "education.higher.dormitories"
+    },
+    {
+      "poi_id": "at_4f190d145ea35463bd078ad4aeafd24d",
+      "category_id": "health.hospitals.state"
+    },
+    {
+      "poi_id": "at_4f23dbab36445468a525aaa50a0d2467",
+      "category_id": "health.clinics.family_health"
+    },
+    {
+      "poi_id": "at_4f50b41b68265da48ee3b2066b523fc1",
+      "category_id": "public.local_gov.muhtarlik"
+    },
+    {
+      "poi_id": "at_4ffe97e611aa5df6ba4f32bfd09e9786",
+      "category_id": "retail.stores.electronics"
+    },
+    {
+      "poi_id": "at_50d0039c1eba589eb47f9f091f49e180",
+      "category_id": "sports_outdoors.parks.amusement"
+    },
+    {
+      "poi_id": "at_54da419907de5c648dd57a2d2650436b",
+      "category_id": "education.schools.primary"
+    },
+    {
+      "poi_id": "at_589d62f2e8a0500b9c50b6e460bd7936",
+      "category_id": "public.services"
+    },
+    {
+      "poi_id": "at_5a0a99240dc05aa5ae628722bda76d93",
+      "category_id": "transport.hubs.taxi_parking"
+    },
+    {
+      "poi_id": "at_5a73d3987c075e78b2537fca5522237b",
+      "category_id": "health.clinics.rehab"
+    },
+    {
+      "poi_id": "at_5c6b5977f8dd5f75b139c4813047c762",
+      "category_id": "education.courses.language"
+    },
+    {
+      "poi_id": "at_5e6a43f038e058559d3ce6cf749fdd3e",
+      "category_id": "health.pharmacy_medical.pharmacies"
+    },
+    {
+      "poi_id": "at_5f2391b7e53556cda8e0805775c3a2d1",
+      "category_id": "culture.heritage.museums"
+    },
+    {
+      "poi_id": "at_5f4237a668615e498bb9308131a25438",
+      "category_id": "sports_outdoors.parks.parks"
+    },
+    {
+      "poi_id": "at_5fac504d8c0954c2ab17985554d71f15",
+      "category_id": "food.cafe.cafes"
+    },
+    {
+      "poi_id": "at_5fbc8e60c2925a90bc407a245c4762a2",
+      "category_id": "education.courses"
+    },
+    {
+      "poi_id": "at_5fc1c0da6a3b5771a471e4f5a36bb79f",
+      "category_id": "services.finance_legal.banks.vakifbank"
+    },
+    {
+      "poi_id": "at_60cd5f6ca52054a3bb88ea10af307d4e",
+      "category_id": "services.automotive"
+    },
+    {
+      "poi_id": "at_61afb14bc2275feb8394f5078162495a",
+      "category_id": "education.courses.language"
+    },
+    {
+      "poi_id": "at_62d673245e8350988f1d48fea0a505b3",
+      "category_id": "services.finance_legal.notaries"
+    },
+    {
+      "poi_id": "at_630d0d55a0385de5bb3450cc51bcbde1",
+      "category_id": "sports_outdoors.parks.amusement"
+    },
+    {
+      "poi_id": "at_69482b897fcf560db13e3d1f50ea709c",
+      "category_id": "retail.stores.electronics"
+    },
+    {
+      "poi_id": "at_6a9c3685f0f158c580f3ccf13adbac8d",
+      "category_id": "services.finance_legal.banks.ziraat"
+    },
+    {
+      "poi_id": "at_6c5f8d5b0e235ff1b87fa1bf42d8aa55",
+      "category_id": "food.restaurants.kebab.donerci"
+    },
+    {
+      "poi_id": "at_6cecdd387c20553f995f5316c694ddd6",
+      "category_id": "health.clinics.dental"
+    },
+    {
+      "poi_id": "at_6d8a9c919ce05714871e97a54d778826",
+      "category_id": "retail.stores.electronics"
+    },
+    {
+      "poi_id": "at_6f4e5a95a8ab5199a687779da4cfab5d",
+      "category_id": "lodging.hotels"
+    },
+    {
+      "poi_id": "at_712d1aeaa6c6510b935e7e4686b7b2e3",
+      "category_id": "services.finance_legal.banks.yapikredi"
+    },
+    {
+      "poi_id": "at_7275cf9e9b805ec786d046ad98cf125f",
+      "category_id": "services.personal_care.hamam"
+    },
+    {
+      "poi_id": "at_7275cf9e9b805ec786d046ad98cf125f",
+      "category_id": "sports_outdoors.facilities"
+    },
+    {
+      "poi_id": "at_7470b374eced504cba5c625b1e834d4b",
+      "category_id": "public.local_gov.muhtarlik"
+    },
+    {
+      "poi_id": "at_748ee60d6e5757bb98b279087ebaf0c3",
+      "category_id": "services.automotive.rental"
+    },
+    {
+      "poi_id": "at_755f330344c15bce85c164c9f932a604",
+      "category_id": "food.restaurants.kebab"
+    },
+    {
+      "poi_id": "at_755f330344c15bce85c164c9f932a604",
+      "category_id": "food.restaurants.pide"
+    },
+    {
+      "poi_id": "at_766008d74ba055aba750ea9cf205dd89",
+      "category_id": "retail.grocery"
+    },
+    {
+      "poi_id": "at_7734eca7cc2d5621bedbe7bef94a382c",
+      "category_id": "sports_outdoors.parks.parks"
+    },
+    {
+      "poi_id": "at_77a9885b7ff8573b9cabd09643dc7baa",
+      "category_id": "retail.grocery.supermarkets"
+    },
+    {
+      "poi_id": "at_77bec196046f57d6a211f2f8fbf09160",
+      "category_id": "food.restaurants.kebab"
+    },
+    {
+      "poi_id": "at_77bec196046f57d6a211f2f8fbf09160",
+      "category_id": "food.restaurants.pide"
+    },
+    {
+      "poi_id": "at_78dffd71349f5e448bd258268acc42a2",
+      "category_id": "transport.hubs.taxi_parking"
+    },
+    {
+      "poi_id": "at_795b3959ddc15b1eaedb79f71a4a6e2e",
+      "category_id": "transport.hubs.ports"
+    },
+    {
+      "poi_id": "at_7961a5bc345e5850bb5b98ad274ae3b4",
+      "category_id": "health.hospitals.training"
+    },
+    {
+      "poi_id": "at_7bf7ac62691a521bbb3645aebb2cdde6",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_7cbe26d450735fd39adf46694edfd6ea",
+      "category_id": "retail.stores.clothing"
+    },
+    {
+      "poi_id": "at_7db27edb2c715024814fa5fc9993c505",
+      "category_id": "education.courses.language"
+    },
+    {
+      "poi_id": "at_7e39b72ca4fb549f9a0a613aeffb7729",
+      "category_id": "transport.hubs.bus"
+    },
+    {
+      "poi_id": "at_7e3c16c2bd815b68b7439e9cdfa24c11",
+      "category_id": "education.schools.high_schools.imam_hatip"
+    },
+    {
+      "poi_id": "at_7e3c16c2bd815b68b7439e9cdfa24c11",
+      "category_id": "education.schools.middle"
+    },
+    {
+      "poi_id": "at_7e745a29bf785787901ac54484c21ba8",
+      "category_id": "services.finance_legal.notaries"
+    },
+    {
+      "poi_id": "at_7e7d93ace8b95733a154ce07acc21d0d",
+      "category_id": "lodging.hotels"
+    },
+    {
+      "poi_id": "at_7efed7483ddc50dbadafbb7d5116c97b",
+      "category_id": "sports_outdoors.parks.picnic"
+    },
+    {
+      "poi_id": "at_826b17f4f1a85f18bc0de25cc30060ba",
+      "category_id": "culture.heritage"
+    },
+    {
+      "poi_id": "at_82ec0648736e57cc851a930e2f3ae2e3",
+      "category_id": "sports_outdoors.parks.parks"
+    },
+    {
+      "poi_id": "at_835d1525f7c55fe9badb63fd1418d7ce",
+      "category_id": "services.finance_legal.banks.ziraat"
+    },
+    {
+      "poi_id": "at_839ea00a28675c10b67ef344054a7aa0",
+      "category_id": "lodging.hotels"
+    },
+    {
+      "poi_id": "at_84ade93d567f583bbc5f6e30fa7050e5",
+      "category_id": "culture.religious.islamic.mosques"
+    },
+    {
+      "poi_id": "at_8a78bb6e27ba56f2a198c6ded60312d9",
+      "category_id": "services.personal_care.hair"
+    },
+    {
+      "poi_id": "at_8bb7d944dc9d52df921a6e71e1bda1de",
+      "category_id": "culture.religious.churches"
+    },
+    {
+      "poi_id": "at_8db1fe69766958f48a297602e393da76",
+      "category_id": "services.personal_care.hamam"
+    },
+    {
+      "poi_id": "at_8e6ecdfdc5d850cabb066a0af1b67fb8",
+      "category_id": "lodging.hotels"
+    },
+    {
+      "poi_id": "at_8f1928e64e7e5228b6bc6603d0fe256e",
+      "category_id": "food.restaurants.lokanta.corbaci"
+    },
+    {
+      "poi_id": "at_9022028f83005005965aa1493fd3ec8a",
+      "category_id": "education.schools.high_schools.vocational"
+    },
+    {
+      "poi_id": "at_909fa2dd855355c3b8637e564114f081",
+      "category_id": "food.cafe.cafes"
+    },
+    {
+      "poi_id": "at_91fd6785ccb153bba0f267bdb33dd8e2",
+      "category_id": "services.finance_legal.banks.garanti"
+    },
+    {
+      "poi_id": "at_928e65eb33e750ebac0e8275b4e2cd10",
+      "category_id": "food.restaurants"
+    },
+    {
+      "poi_id": "at_936cda81a3c255e0bf5ac35ddab6aa57",
+      "category_id": "culture.religious.islamic.mosques"
+    },
+    {
+      "poi_id": "at_94ddd809cea55c678a5fc389711dae6e",
+      "category_id": "sports_outdoors.facilities.turf"
+    },
+    {
+      "poi_id": "at_95b1e56a65b352cda8e173bb8f4c6ed4",
+      "category_id": "culture.arts.theaters"
+    },
+    {
+      "poi_id": "at_95fc821c0d7550afa090fbe6f0b6767e",
+      "category_id": "education.schools.middle"
+    },
+    {
+      "poi_id": "at_968f55e9b568596aa79021c6f64f7ece",
+      "category_id": "services.personal_care.hair"
+    },
+    {
+      "poi_id": "at_98499bab766e5d6c844df0673e573d41",
+      "category_id": "services.automotive.rental"
+    },
+    {
+      "poi_id": "at_98794be7c0f658e48c1da5e512d750e3",
+      "category_id": "health.pharmacy_medical.pharmacies"
+    },
+    {
+      "poi_id": "at_9987ecd9885e54a8ae0fed15d4eedaa9",
+      "category_id": "services.automotive"
+    },
+    {
+      "poi_id": "at_9a935acd599d59ac917e2ec66da1a947",
+      "category_id": "services.finance_legal.insurance"
+    },
+    {
+      "poi_id": "at_9bc50d0db46a5135afd8fedbc1238eb8",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_9be297b672c35dfba57b5f952243aacc",
+      "category_id": "education.higher.universities"
+    },
+    {
+      "poi_id": "at_9d8c1409d5b65697947b3ea916b9e852",
+      "category_id": "services.personal_care.hair"
+    },
+    {
+      "poi_id": "at_9dd542c714cb5e71b9b6ec73d82cef78",
+      "category_id": "food.bakery_dessert.baklavaci"
+    },
+    {
+      "poi_id": "at_9f8a4b3ea5355af6ad8cbfd2d92ea751",
+      "category_id": "food.restaurants.pide"
+    },
+    {
+      "poi_id": "at_a1faa6b72bb9517db15eb3797266f069",
+      "category_id": "sports_outdoors.parks.picnic"
+    },
+    {
+      "poi_id": "at_a32d7ce0f29f507bb5949270b3adbd10",
+      "category_id": "sports_outdoors.parks"
+    },
+    {
+      "poi_id": "at_a3f0be9ccc7356819d4289e5cefcc00b",
+      "category_id": "retail.stores"
+    },
+    {
+      "poi_id": "at_a686ee5424c553c587414ecf732deebe",
+      "category_id": "culture.religious.islamic.mosques"
+    },
+    {
+      "poi_id": "at_a69c943ed65a5951b6784a5df2ce362d",
+      "category_id": "services.finance_legal.banks"
+    },
+    {
+      "poi_id": "at_a70eb8d116c75e008769e2567abc576b",
+      "category_id": "culture.heritage.museums"
+    },
+    {
+      "poi_id": "at_a75b9eccf4a555a7ac3fa2c68c2a7881",
+      "category_id": "services.finance_legal.insurance"
+    },
+    {
+      "poi_id": "at_a75b9eccf4a555a7ac3fa2c68c2a7881",
+      "category_id": "services.finance_legal.real_estate"
+    },
+    {
+      "poi_id": "at_a7fb7b61649d57768b5b2ccb62934aca",
+      "category_id": "lodging.pensions"
+    },
+    {
+      "poi_id": "at_a8a2e5c3255f5324827bb77472a54a5a",
+      "category_id": "health.clinics.dental"
+    },
+    {
+      "poi_id": "at_ac22a64f197852b5bcbb88d99507f64d",
+      "category_id": "lodging.pensions"
+    },
+    {
+      "poi_id": "at_ac9a095dc0ec5198bee657fc9014fe9a",
+      "category_id": "public.services.post"
+    },
+    {
+      "poi_id": "at_acd02f65bd545beba57c8d8a05d86efc",
+      "category_id": "public.services"
+    },
+    {
+      "poi_id": "at_ae7e30890a595ecb95d4a065eebd730c",
+      "category_id": "health.pharmacy_medical.pharmacies"
+    },
+    {
+      "poi_id": "at_af12fbf62c21529fa99ba26c972f6804",
+      "category_id": "services.personal_care.beauty"
+    },
+    {
+      "poi_id": "at_b02c2cb264da5f31b85bd5f82b44d9ef",
+      "category_id": "sports_outdoors.parks.parks"
+    },
+    {
+      "poi_id": "at_b178e92b67225903b12ad9c17a200d2d",
+      "category_id": "public.services.associations"
+    },
+    {
+      "poi_id": "at_b249818c2c3f5826bcbedf0510216b6e",
+      "category_id": "food.restaurants"
+    },
+    {
+      "poi_id": "at_b29b8b8b2a4f5d7ab87c7d51828fc25c",
+      "category_id": "culture.religious.islamic.turbe"
+    },
+    {
+      "poi_id": "at_b475a214ef7d55a1bfa6fa46a5c37bf8",
+      "category_id": "services.automotive.rental"
+    },
+    {
+      "poi_id": "at_b7e8e30837db55c2aa2710c0dc3539dd",
+      "category_id": "education.schools.high_schools.anadolu"
+    },
+    {
+      "poi_id": "at_b7e8e30837db55c2aa2710c0dc3539dd",
+      "category_id": "education.schools.high_schools.vocational"
+    },
+    {
+      "poi_id": "at_b87fa032a4825ae599005124a5014c14",
+      "category_id": "sports_outdoors.parks.parks"
+    },
+    {
+      "poi_id": "at_ba0abbfc1e9e51f8a04357770fe05733",
+      "category_id": "transport.hubs.taxi_parking"
+    },
+    {
+      "poi_id": "at_bc998894086c5e4e9bca01afc385a74c",
+      "category_id": "sports_outdoors.parks.parks"
+    },
+    {
+      "poi_id": "at_bd53aaa706eb52d2b0e0e431f9015719",
+      "category_id": "food.restaurants.pide"
+    },
+    {
+      "poi_id": "at_bec8c69c4c415567b2b701a0547c1f31",
+      "category_id": "food.restaurants.kebab"
+    },
+    {
+      "poi_id": "at_bfac891c0ac655049fc3a087d9cd7931",
+      "category_id": "food.restaurants.kebab.kokorecci"
+    },
+    {
+      "poi_id": "at_c065b36b0b9f5842a600d81de54e533d",
+      "category_id": "education.schools.kindergarten"
+    },
+    {
+      "poi_id": "at_c0893eef8a6652538a5962dcde1c9193",
+      "category_id": "food.cafe.cafes"
+    },
+    {
+      "poi_id": "at_c3fa8565a01f5a169f2071913662ecd2",
+      "category_id": "health.clinics.family_health"
+    },
+    {
+      "poi_id": "at_c484558d7e7455cabcb564bb4f31748d",
+      "category_id": "food.cafe.cafes"
+    },
+    {
+      "poi_id": "at_c58e5ad5843b56048b500f601c77d4db",
+      "category_id": "services.finance_legal.banks.ziraat"
+    },
+    {
+      "poi_id": "at_c5a7717d0e775923852dfd4886f95f91",
+      "category_id": "public.services.associations"
+    },
+    {
+      "poi_id": "at_c6db428ce21c51c39decfafe97b25ab2",
+      "category_id": "education.courses.driving"
+    },
+    {
+      "poi_id": "at_c7de8610832256c5b2b7886940c136c8",
+      "category_id": "lodging.hotels"
+    },
+    {
+      "poi_id": "at_c9e4b0e2bf4f5811bc0815addae50816",
+      "category_id": "retail.stores.furniture"
+    },
+    {
+      "poi_id": "at_cad72dd08abf54c4928f7a08d710345b",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_cb571af27e725813af3af4c2dbaf0364",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_cb7759b37d855387828e8663c49b8513",
+      "category_id": "health.pharmacy_medical.pharmacies"
+    },
+    {
+      "poi_id": "at_ccccb5f19b915b8680d0cb2f6c7b6d3e",
+      "category_id": "retail.grocery.supermarkets"
+    },
+    {
+      "poi_id": "at_ccd0413d1c595849b42741a37e57d688",
+      "category_id": "lodging.pensions"
+    },
+    {
+      "poi_id": "at_cdd59cfc1d2c58c9b0d55bbd27cb8de4",
+      "category_id": "services.finance_legal.notaries"
+    },
+    {
+      "poi_id": "at_ce7fffb83295526083ee7c43e934afa4",
+      "category_id": "services.personal_care.hair"
+    },
+    {
+      "poi_id": "at_d10e2e3ba0eb5a88975834e342516e70",
+      "category_id": "services.finance_legal.insurance"
+    },
+    {
+      "poi_id": "at_d2f9b67c74675e64a022f92804107f51",
+      "category_id": "education.schools.high_schools.imam_hatip"
+    },
+    {
+      "poi_id": "at_d3b68817dc465190908d039dc6f03854",
+      "category_id": "food.cafe.tea_gardens"
+    },
+    {
+      "poi_id": "at_d49416ea547d5a199eb98f05b4fbd6d0",
+      "category_id": "education.schools"
+    },
+    {
+      "poi_id": "at_d4ea19fc1e50514483205bec15c81533",
+      "category_id": "retail.stores.furniture"
+    },
+    {
+      "poi_id": "at_d4edd669f5555b3b83f958dbd21775cb",
+      "category_id": "sports_outdoors.parks.parks"
+    },
+    {
+      "poi_id": "at_d4ff308ffec252b6b4e61fe8f7d570f9",
+      "category_id": "education.courses.language"
+    },
+    {
+      "poi_id": "at_d4ff308ffec252b6b4e61fe8f7d570f9",
+      "category_id": "sports_outdoors.facilities"
+    },
+    {
+      "poi_id": "at_d72f2501fced5846b992bab60e098844",
+      "category_id": "sports_outdoors.parks.amusement"
+    },
+    {
+      "poi_id": "at_d8cb8a24192c5e1cb013e32079edda39",
+      "category_id": "food.cafe.tea_gardens"
+    },
+    {
+      "poi_id": "at_da5ecd1de6b35d8a88ba2673ce39c68f",
+      "category_id": "lodging.pensions"
+    },
+    {
+      "poi_id": "at_dae2afc42e0f58d38e8347da09ea533c",
+      "category_id": "services.personal_care.hair"
+    },
+    {
+      "poi_id": "at_db18b8e48ec05a4e8827fe127473e9c7",
+      "category_id": "services.finance_legal.insurance"
+    },
+    {
+      "poi_id": "at_dc11d35ad7915b14a1ab0e8a9c193879",
+      "category_id": "services.finance_legal.banks.vakifbank"
+    },
+    {
+      "poi_id": "at_de066405c2695651b85de412690d8bd3",
+      "category_id": "services.automotive.repair"
+    },
+    {
+      "poi_id": "at_dff13317c5a35f779ed2b5d5ffd270c9",
+      "category_id": "public.services.associations"
+    },
+    {
+      "poi_id": "at_e07193fb574355e2b42923b140b29566",
+      "category_id": "health.pharmacy_medical.pharmacies"
+    },
+    {
+      "poi_id": "at_e2d362d46088540ca5fa21325390b574",
+      "category_id": "public.services.associations"
+    },
+    {
+      "poi_id": "at_e5b505f1c57c5255abee3e431d90f2b9",
+      "category_id": "services.finance_legal.insurance"
+    },
+    {
+      "poi_id": "at_e60ee523531d5aa3be788002c0b6f460",
+      "category_id": "retail.stores.clothing"
+    },
+    {
+      "poi_id": "at_e916d908cace52b792d99a1fd48552f8",
+      "category_id": "services.finance_legal.insurance"
+    },
+    {
+      "poi_id": "at_e9580d255ad85066919cfb228ace2fb9",
+      "category_id": "services.personal_care.hair.mens"
+    },
+    {
+      "poi_id": "at_e9fa91fd367056d6bebe27d1389b2f50",
+      "category_id": "food.cafe.kiraathane"
+    },
+    {
+      "poi_id": "at_ea608ce023ee5232b88a2772baf3beca",
+      "category_id": "education.schools.primary"
+    },
+    {
+      "poi_id": "at_ed3616d27ee5560e9ca19d9210946003",
+      "category_id": "food.restaurants"
+    },
+    {
+      "poi_id": "at_ed5ba3b916565deaac1be6fbd005631f",
+      "category_id": "public.services.associations"
+    },
+    {
+      "poi_id": "at_ed5ba3b916565deaac1be6fbd005631f",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_edf5161035d259519b8a0b8a05a94ee0",
+      "category_id": "public.services"
+    },
+    {
+      "poi_id": "at_ef14815014a7580f8ea1305d30e8d137",
+      "category_id": "public.local_gov.municipalities"
+    },
+    {
+      "poi_id": "at_efaa6ab3af9658f2bfa5bdd0fc98830d",
+      "category_id": "services.finance_legal.insurance"
+    },
+    {
+      "poi_id": "at_f07a97d13a78539fbf0b74c518adf8f8",
+      "category_id": "services.finance_legal.real_estate"
+    },
+    {
+      "poi_id": "at_f0bb73e946235f6d86f07b008c8681e1",
+      "category_id": "services.personal_care.hair"
+    },
+    {
+      "poi_id": "at_f11ae2ca908f5eb8979adf4b1db83ec2",
+      "category_id": "lodging.pensions"
+    },
+    {
+      "poi_id": "at_f12d8216d8ae5c5986daf60a4068b84c",
+      "category_id": "education.courses.language"
+    },
+    {
+      "poi_id": "at_f1a7fe3a580b55d998d612202244889c",
+      "category_id": "sports_outdoors.parks"
+    },
+    {
+      "poi_id": "at_f1ebc0a7ca1d54de8109940bd96de637",
+      "category_id": "health.pharmacy_medical.pharmacies"
+    },
+    {
+      "poi_id": "at_f1f7f552a2b35e0b9f53a10151aa1a13",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_f3db5b16cef459bbb3908b1f5a3953e7",
+      "category_id": "services.finance_legal.banks.halkbank"
+    },
+    {
+      "poi_id": "at_f5d1fe25447156e8a112d2a5c4b95e70",
+      "category_id": "sports_outdoors.parks.picnic"
+    },
+    {
+      "poi_id": "at_f732cf44cd215580b02b05cc0f54cf1a",
+      "category_id": "food.restaurants"
+    },
+    {
+      "poi_id": "at_f7d9925697175ab8bce0973db33b3915",
+      "category_id": "sports_outdoors.facilities.gyms"
+    },
+    {
+      "poi_id": "at_f9594fb58825522ab7593af86ebe640d",
+      "category_id": "transport.hubs.rail"
+    },
+    {
+      "poi_id": "at_f9b5fd48a6fb58f48ea094da6dc520a3",
+      "category_id": "services.automotive.fuel"
+    },
+    {
+      "poi_id": "at_fa54678f3ea95a1380a62c6e93f8a272",
+      "category_id": "food.cafe.cafes"
+    },
+    {
+      "poi_id": "at_fa54678f3ea95a1380a62c6e93f8a272",
+      "category_id": "sports_outdoors.parks.parks"
+    },
+    {
+      "poi_id": "at_fd16b77fce8b575f90966707629ffc98",
+      "category_id": "sports_outdoors.parks"
+    },
+    {
+      "poi_id": "at_fd81ddb0c16f58f9b646b7c65cf7d381",
+      "category_id": "lodging.hotels"
+    },
+    {
+      "poi_id": "at_fd81ddb0c16f58f9b646b7c65cf7d381",
+      "category_id": "sports_outdoors.parks.amusement"
+    },
+    {
+      "poi_id": "at_ff596e1236835247973adb03d0b5fd3b",
+      "category_id": "sports_outdoors.parks.amusement"
+    }
+  ]
+}

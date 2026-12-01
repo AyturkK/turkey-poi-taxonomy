@@ -14,6 +14,8 @@ import pytest
 
 from poi_classifier.api.app import app
 from poi_classifier.api.map_explorer import (
+    DEFAULT_SAMPLE_GEO_CACHE_PATH,
+    DEFAULT_SAMPLE_MAP_DIR,
     decode_wkb_point,
     get_map_taxonomy_catalog,
     get_map_taxonomy_detail,
@@ -173,3 +175,33 @@ def test_offline_map_status_and_path_safety(tmp_path: Path) -> None:
     status_resp = client.get("/api/map/offline/status")
     assert status_resp.status_code == 200
     assert "available" in status_resp.json()
+
+
+def test_map_explorer_falls_back_to_bundled_sample_without_archive(
+    tmp_path: Path,
+) -> None:
+    empty_interim = tmp_path / "interim"
+    empty_interim.mkdir()
+    missing_archive = tmp_path / "missing.zip"
+    empty_cache = tmp_path / ".cache.json"
+
+    catalog = get_map_taxonomy_catalog(
+        interim_dir=empty_interim,
+        archive_path=missing_archive,
+        sample_dir=DEFAULT_SAMPLE_MAP_DIR,
+    )
+    assert catalog.archive_available is False
+    assert catalog.default_taxonomy_id is not None
+    assert len(catalog.taxonomies) >= 1
+
+    detail = get_map_taxonomy_detail(
+        catalog.default_taxonomy_id,
+        interim_dir=empty_interim,
+        archive_path=missing_archive,
+        cache_path=empty_cache,
+        sample_dir=DEFAULT_SAMPLE_MAP_DIR,
+        sample_cache_path=DEFAULT_SAMPLE_GEO_CACHE_PATH,
+    )
+    assert detail.taxonomy.geolocated_poi_count > 0
+    assert len(detail.pois) == detail.taxonomy.geolocated_poi_count
+    assert len(detail.root_ids) > 0

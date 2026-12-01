@@ -23,7 +23,9 @@ from poi_classifier.taxonomy import Taxonomy
 from poi_classifier.taxonomy_io import load_taxonomy
 
 DEFAULT_INTERIM_DIR = DATA_DIR / "interim"
+DEFAULT_SAMPLE_MAP_DIR = DATA_DIR / "sample_map"
 DEFAULT_GEO_CACHE_PATH = DEFAULT_INTERIM_DIR / ".map_poi_geo_cache.json"
+DEFAULT_SAMPLE_GEO_CACHE_PATH = DEFAULT_SAMPLE_MAP_DIR / "poi_geo_cache.json"
 DEFAULT_OFFLINE_MAP_DIR = DATA_DIR / "raw" / "offline_map"
 
 _MISSING_STRINGS = frozenset({"", "nan", "none", "null", "<na>"})
@@ -314,16 +316,16 @@ def _friendly_run_label(run_dir_name: str, manifest: dict[str, Any] | None) -> s
     return run_dir_name.replace("-", " ").replace("_", " ").title()
 
 
-def _discover_taxonomy_files(
-    interim_dir: Path = DEFAULT_INTERIM_DIR,
+def _scan_taxonomy_root(
+    base_dir: Path,
 ) -> list[tuple[MapTaxonomyCatalogItemDTO, Path]]:
-    if not interim_dir.exists():
+    if not base_dir.exists():
         return []
 
     discovered: list[tuple[MapTaxonomyCatalogItemDTO, Path]] = []
     manifest_cache: dict[Path, dict[str, Any] | None] = {}
 
-    for json_path in sorted(interim_dir.rglob("taxonomies/*.json")):
+    for json_path in sorted(base_dir.rglob("taxonomies/*.json")):
         try:
             payload = json.loads(json_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -374,7 +376,7 @@ def _discover_taxonomy_files(
             if isinstance(item, dict) and isinstance(item.get("poi_id"), str)
         }
         try:
-            rel_path = json_path.relative_to(interim_dir).as_posix()
+            rel_path = json_path.relative_to(base_dir).as_posix()
         except ValueError:
             rel_path = json_path.name
 
@@ -409,6 +411,24 @@ def _discover_taxonomy_files(
         )
     )
     return discovered
+
+
+def _discover_taxonomy_files(
+    interim_dir: Path = DEFAULT_INTERIM_DIR,
+    *,
+    sample_dir: Path | None = None,
+) -> list[tuple[MapTaxonomyCatalogItemDTO, Path]]:
+    discovered = _scan_taxonomy_root(interim_dir)
+    if discovered:
+        return discovered
+    fallback_dir = (
+        DEFAULT_SAMPLE_MAP_DIR
+        if sample_dir is None and interim_dir == DEFAULT_INTERIM_DIR
+        else sample_dir
+    )
+    if fallback_dir is not None:
+        return _scan_taxonomy_root(fallback_dir)
+    return []
 
 
 def _load_disk_geo_cache(cache_path: Path) -> None:
@@ -488,12 +508,21 @@ def _resolve_poi_geo_records(
     *,
     archive_path: Path = DEFAULT_ARCHIVE,
     cache_path: Path = DEFAULT_GEO_CACHE_PATH,
+    sample_cache_path: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     if not poi_ids:
         return {}
 
+    bundled_cache = (
+        DEFAULT_SAMPLE_GEO_CACHE_PATH
+        if sample_cache_path is None and cache_path == DEFAULT_GEO_CACHE_PATH
+        else sample_cache_path
+    )
+
     with _GEO_CACHE_LOCK:
         _load_disk_geo_cache(cache_path)
+        if bundled_cache is not None:
+            _load_disk_geo_cache(bundled_cache)
         missing = sorted(pid for pid in poi_ids if pid not in _GEO_MEMORY_CACHE)
 
     if missing and archive_path.exists():
@@ -687,10 +716,11 @@ def get_map_taxonomy_catalog(
     *,
     interim_dir: Path = DEFAULT_INTERIM_DIR,
     archive_path: Path = DEFAULT_ARCHIVE,
+    sample_dir: Path | None = None,
 ) -> MapTaxonomyCatalogResponse:
     """List all saved taxonomies available for interactive map visualization."""
 
-    discovered = _discover_taxonomy_files(interim_dir=interim_dir)
+    discovered = _discover_taxonomy_files(interim_dir=interim_dir, sample_dir=sample_dir)
     items = [entry[0] for entry in discovered]
     default_id = items[0].id if items else None
     return MapTaxonomyCatalogResponse(
@@ -706,10 +736,12 @@ def get_map_taxonomy_detail(
     interim_dir: Path = DEFAULT_INTERIM_DIR,
     archive_path: Path = DEFAULT_ARCHIVE,
     cache_path: Path = DEFAULT_GEO_CACHE_PATH,
+    sample_dir: Path | None = None,
+    sample_cache_path: Path | None = None,
 ) -> MapTaxonomyDetailResponse:
     """Load one taxonomy and resolve coordinates & metadata for all assigned POIs."""
 
-    discovered = _discover_taxonomy_files(interim_dir=interim_dir)
+    discovered = _discover_taxonomy_files(interim_dir=interim_dir, sample_dir=sample_dir)
     match = next((entry for entry in discovered if entry[0].id == taxonomy_id), None)
     if match is None:
         raise HTTPException(
@@ -724,6 +756,7 @@ def get_map_taxonomy_detail(
         poi_ids,
         archive_path=archive_path,
         cache_path=cache_path,
+        sample_cache_path=sample_cache_path,
     )
     return _build_taxonomy_map_response(catalog_item, taxonomy, geo_records)
 
